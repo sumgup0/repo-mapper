@@ -39,6 +39,22 @@ _STDLIB_FALLBACK: frozenset = frozenset(
         "dis", "gc", "weakref", "operator", "queue", "heapq", "bisect",
         "array", "decimal", "fractions", "statistics", "uuid", "secrets",
         "platform", "getpass", "ctypes",
+        # Expanded post-M3-review (still non-exhaustive-but-reasonable; a miss
+        # here degrades to "unresolved", never a false "resolved" — see
+        # _classify_unresolved_or_external / _resolve_from_import_name).
+        "asyncio", "concurrent", "email", "gzip", "zipfile", "tarfile",
+        "signal", "shlex", "ipaddress", "difflib", "hmac", "ssl",
+        "mimetypes", "pdb", "sched", "selectors", "bz2", "lzma", "zlib",
+        "codecs", "locale", "gettext", "calendar", "zoneinfo", "numbers",
+        "cmath", "graphlib", "reprlib", "pprint", "types", "copyreg",
+        "atexit", "faulthandler", "tracemalloc", "site", "sysconfig",
+        "venv", "runpy", "trace", "timeit", "doctest", "pkgutil",
+        "modulefinder", "zipapp", "wave", "colorsys", "fnmatch",
+        "linecache", "tokenize", "keyword", "token", "symtable",
+        "py_compile", "compileall", "webbrowser", "cgi", "wsgiref",
+        "xmlrpc", "ftplib", "poplib", "imaplib", "smtplib", "telnetlib",
+        "uu", "quopri", "html", "unicodedata", "stringprep", "readline",
+        "curses", "mmap", "resource", "syslog", "posix",
     }
 )
 

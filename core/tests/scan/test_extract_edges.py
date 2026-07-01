@@ -197,6 +197,23 @@ def test_stdlib_import_is_external(tmp_path):
     assert warnings == []
 
 
+def test_stdlib_fallback_set_covers_common_post_review_additions(tmp_path):
+    # Regression for the post-M3-review expansion of _STDLIB_FALLBACK: these
+    # names were flagged as missing (common stdlib modules that would have
+    # under-drawn to "unresolved" on Python <3.10, where sys.stdlib_module_names
+    # doesn't exist). Exercised through the real extract_edges pipeline, not
+    # the raw set, so this catches drift regardless of which classification
+    # path (sys.stdlib_module_names vs _STDLIB_FALLBACK) is active on the
+    # interpreter running the tests.
+    names = ["asyncio", "concurrent", "email", "gzip", "zipfile", "signal", "tarfile"]
+    _write(tmp_path, "user.py", "".join(f"import {n}\n" for n in names))
+    files = ["user.py"]
+    edges, warnings = _edges_for(tmp_path, files)
+    assert warnings == []
+    assert [e["raw_specifier"] for e in edges] == sorted(names)
+    assert all(e["resolution"] == "external" and e["confidence"] == "high" for e in edges)
+
+
 def test_nonexistent_import_is_unresolved(tmp_path):
     _write(tmp_path, "user.py", "import totally_nonexistent_thing\n")
     files = ["user.py"]
