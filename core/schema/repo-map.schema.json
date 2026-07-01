@@ -28,7 +28,7 @@
     },
     "git_ref": {
       "type": "string",
-      "description": "The git ref this scan represents, or the placeholder \"HEAD\" when no meaningful ref could be resolved (e.g. --plain-dir mode)."
+      "description": "The git ref this scan represents, or the placeholder \"HEAD\" when no meaningful ref could be resolved (e.g. --plain-dir mode, or a real git repo whose HEAD lookup failed). WARNING: this placeholder is a sentinel meaning 'no real ref could be determined', not necessarily a symbolic reference to a checked-out commit -- it collides textually with git's own \"HEAD\" symbolic-ref name. A consumer that runs `git show <git_ref>` or similar against this value without first checking whether it came from a real resolution should not assume it will resolve to anything meaningful on a --plain-dir scan or a non-git directory."
     },
     "generated_at": {
       "type": "string",
@@ -187,7 +187,10 @@
                 "required": ["from_path", "to_path", "raw_specifier", "lang", "resolution", "confidence"],
                 "properties": {
                   "from_path": { "type": "string" },
-                  "to_path": { "type": ["string", "null"] },
+                  "to_path": {
+                    "type": ["string", "null"],
+                    "description": "null is a normal, expected value -- it means resolution is \"unresolved\" or \"external\" (the target isn't a file in the scanned set), not a data-quality problem. A consumer walking this array should treat null to_path as 'no target file', never as missing/invalid data."
+                  },
                   "raw_specifier": { "type": "string" },
                   "lang": { "type": "string" },
                   "resolution": { "type": "string", "enum": ["resolved", "unresolved", "external"] },
@@ -200,7 +203,10 @@
                 "required": ["from_module", "to_module", "count"],
                 "properties": {
                   "from_module": { "type": "string" },
-                  "to_module": { "type": "string" },
+                  "to_module": {
+                    "type": "string",
+                    "description": "The literal string \"(external)\" is a synthetic sentinel value (not a real module name) used when the collapsed edge's target has no resolvable module -- i.e. it aggregates edges whose full-shape to_path would have been null. It will NOT appear in detail.modules[]; a consumer cross-referencing to_module against the real module list should expect this one value to be absent there by design, not treat it as a dangling reference."
+                  },
                   "count": { "type": "integer" }
                 }
               }
@@ -209,7 +215,7 @@
         },
         "modules": {
           "type": "array",
-          "description": "Top-level module/package groupings of files[].",
+          "description": "Top-level module/package groupings of files[]. Consumers: check truncation_applied before assuming import_edges[]'s item shape (see that property) -- the two arrays' shapes are correlated by that one flag, not independently discoverable from either array alone.",
           "items": {
             "type": "object",
             "required": ["name", "files"],

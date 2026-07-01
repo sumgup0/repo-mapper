@@ -221,6 +221,7 @@ Each diagram must earn its place with a one-line "what this reveals." The refere
 - **PR-level mode** — Phase 0 gains a `--pr <n>` path (diff the PR), Phase 3 scopes to changed subsystems + impact/risk. Reuses scanner + renderer. Likely a sibling skill sharing `core/`.
 - **Deep mode** — Phase 3 per-section deep dives swap from inline to parallel subagents behind the same interface; no change to gates or rendering. (Blueprint: Cursor `agent-compatibility` "one subagent per task, don't collapse".)
 - **Codex adapter** — `adapters/codex/AGENTS.md` drives the same `core/` with stdin-based gates and subprocess script calls.
+- **`validate.py` DRY cleanup (non-blocking, from M6 review).** `_validate_files`/`_validate_entrypoints`/`_validate_stubs`/`_validate_config_files` each hand-roll the same "for each item, check required keys present" loop instead of sharing one helper (unlike `import_edges[]`/`manifests[]`, which correctly share `_validate_truncation_conditional_array`). Extracting a `_validate_required_fields_array(items, *, required, array_label)` would cut ~50 duplicated lines to one shared helper + four one-line callers, behavior-preserving by construction. Low priority — do opportunistically if `validate.py` is touched again, not urgent enough to warrant its own pass.
 
 ---
 

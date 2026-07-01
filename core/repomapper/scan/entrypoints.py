@@ -59,6 +59,15 @@ _DOCKER_ENTRYPOINT_RE = re.compile(r"^\s*ENTRYPOINT\b", re.IGNORECASE | re.MULTI
 # - manage.py / cli.py: command-dispatch entrypoints (manage.py is Django's
 #   CLI dispatcher by convention; cli.py names itself).
 # - server.py: self-describing server entrypoint.
+#
+# NOTE for anyone adding a new kind here: only "main"/"cli"/"server" are
+# valid -- validate.py's _VALID_ENTRYPOINT_KINDS and the JSON schema both
+# enforce exactly this set. A fourth kind, "build" (e.g. for Makefile/CI
+# entrypoints), was sketched in an early design draft but deliberately
+# descoped before anything here or in validate.py implemented it -- it was
+# never "forgotten," so don't reintroduce the literal string "build" without
+# also updating validate.py and core/schema/repo-map.schema.json in the same
+# change.
 _FILENAME_KIND: Dict[str, str] = {
     "main.py": "main",
     "app.py": "server",
