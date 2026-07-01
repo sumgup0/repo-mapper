@@ -43,6 +43,40 @@ _STDLIB_FALLBACK: frozenset = frozenset(
 )
 
 
+# Languages that count as "source" for the v1-scope warning below: real
+# programming languages with an import/module concept, where a user could
+# plausibly expect cross-file dependency edges. Deliberately excludes
+# config/doc/build-ish classifications from languages.py (yaml, toml, json,
+# markdown, dockerfile, make) so a stray README or config file never
+# triggers a false "cross-language resolution out of scope" note -- only
+# genuine non-Python *code* does.
+_NON_PYTHON_SOURCE_LANGUAGES = frozenset(
+    {
+        "javascript",
+        "typescript",
+        "go",
+        "rust",
+        "java",
+        "ruby",
+        "php",
+        "csharp",
+        "kotlin",
+        "swift",
+        "c",
+        "cpp",
+        "shell",
+    }
+)
+
+# Emitted at most once per extract_edges call when the scanned file set
+# contains non-Python source (see _NON_PYTHON_SOURCE_LANGUAGES): those files
+# are never processed for import edges at all in v1 (C4 -- Python-only
+# resolved graph), so this makes the omission explicit rather than silent.
+_CROSS_LANGUAGE_SCOPE_WARNING = (
+    "cross-language import resolution not implemented (python only, v1 scope)"
+)
+
+
 def _stdlib_module_names() -> frozenset:
     """Return the set of top-level stdlib module names for this interpreter.
 
@@ -340,6 +374,16 @@ def extract_edges(
     file's edges are skipped — the whole run never aborts because one file in
     a large repo fails to parse (expected messiness, not a crash condition).
 
+    Non-Python source files (JS/TS/Go/Rust/Java/etc. — see
+    ``_NON_PYTHON_SOURCE_LANGUAGES``) are never processed for edges at all
+    (v1 scope, design §3 C4): resolving their imports would require
+    per-language parsers this tool does not have, and a best-effort guess
+    would risk exactly the false-edge failure mode this scanner exists to
+    prevent. When such files are present in ``files``, a single scope
+    warning is appended (once per call, not once per file) rather than
+    silently omitting them. Config/doc-ish files (YAML, JSON, TOML, Markdown)
+    do not count as "source" for this warning.
+
     Returns ``(edges, warnings)``. Edges are sorted by ``(from_path,
     raw_specifier)`` for deterministic output regardless of dict/AST walk
     order. See the module docstring and the ``_resolve_from_import_name`` /
@@ -350,9 +394,15 @@ def extract_edges(
     edges: List[Dict[str, Any]] = []
     warnings: List[str] = []
 
+    if any(detect_language(f) in _NON_PYTHON_SOURCE_LANGUAGES for f in files):
+        # Once per call, not once per file: this is a scope statement about
+        # the run as a whole, not a per-file diagnostic.
+        warnings.append(_CROSS_LANGUAGE_SCOPE_WARNING)
+
     for relpath in files:
         if detect_language(relpath) != "python":
-            continue
+            continue  # non-Python files (source or otherwise) are never
+            # processed for edges at all in v1 -- see the scope warning above.
         source = _read_source_guarded(root_path, relpath)
         if source is None:
             continue  # binary or unreadable; nothing to parse
