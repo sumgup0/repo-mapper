@@ -47,6 +47,23 @@ deduplicated, sorted union Task 33 validates strictly (a citation or a
 diagram-node reference is a deliberate, explicit claim; an unresolved one is
 the exact fabrication this oracle exists to catch). ``prose_backticks`` never
 contributes to ``hard``.
+
+Note on ``Claims``/``Report`` being ``@dataclass``: every other M1-M7 module
+returns a plain ``dict``, a ``List[Dict[str, Any]]``, or a bare tuple (e.g.
+``extract_edges`` -> ``(edges, warnings)``, ``prune`` -> ``(detail,
+truncation_applied, pruning_notes)``, ``validate`` -> ``List[str]``). This
+module deliberately departs from that convention: a bare tuple of
+(``hard_failures``, ``soft_flags``, ``ok``) is exactly the kind of
+positional-return shape that's easy to destructure in the wrong order at a
+call site with no error until the wrong field is misread as the wrong thing
+-- and given this module's entire job is being a trustworthy pass/fail
+signal, that's a worse risk here than the convenience of matching every
+other module's shape. Named dataclass fields make a misordering a
+type/attribute error at the call site instead of a silent logic bug. This is
+a one-off exception, not a signal that dataclasses are now preferred
+project-wide -- keep using the established tuple/dict/list conventions
+elsewhere unless a future module has the same "wrong-field-read would be
+dangerous" property this one does.
 """
 
 from __future__ import annotations
