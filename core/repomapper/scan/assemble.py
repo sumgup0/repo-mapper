@@ -551,6 +551,18 @@ def prune(
     order and each step's transform is itself deterministic (see the
     individual ``_prune_*``/``_collapse_*`` helpers).
 
+    Note: the budget check below estimates ``{"summary": summary, "detail":
+    current}``, but the CLI's actual written artifact wraps these under a
+    flatter top-level envelope (``schema_version``, ``repo_root``,
+    ``git_ref``, ``generated_at``, ``tool_versions``, ``truncation_applied``,
+    ``pruning_notes``, plus ``summary``/``detail`` themselves -- see
+    ``core/scripts/build_repo_map.py``). That envelope is a few hundred bytes
+    at most, negligible against realistic ``max_tokens`` ceilings, so it does
+    not change truncation *decisions* in practice -- but this estimate is not
+    byte-exact against the final artifact on disk. Don't reverse-engineer
+    this gap when tuning ``max_tokens`` near a hard boundary; the envelope is
+    the reason for a small discrepancy, not a bug.
+
     Args:
         detail: The full detail-tier dict, as returned by ``build_detail``
             (or a prior call to ``prune`` -- the return value's first

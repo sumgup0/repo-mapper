@@ -75,6 +75,15 @@ def _resolve_ref(root: Path, requested_ref: Optional[str], *, plain_dir: bool) -
     check out or diff anything (``build_detail`` always reads the working
     tree as it stands), so a placeholder is honest rather than misleading:
     it says "whatever was on disk," which is exactly what was scanned.
+
+    Note: this function's own git-repo-detection here is NOT the authoritative
+    "is this actually a git repo" check -- it only affects the ref *label*.
+    The real, user-facing failure for "not a git repo without --plain-dir" is
+    raised later and separately, by ``list_files``'s ``GitInventoryError``
+    inside ``build_detail``. These two checks are independent by design (this
+    one degrades silently to a placeholder; that one raises), so if either's
+    swallow/raise behavior ever changes, re-verify the CLI's error-reporting
+    story end-to-end rather than assuming the other one still covers it.
     """
     if requested_ref is not None:
         return requested_ref
