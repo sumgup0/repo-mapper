@@ -200,3 +200,25 @@ def test_build_detail_git_inventory_error_propagates(tmp_path):
 
     with pytest.raises(GitInventoryError):
         build_detail(tmp_path, "HEAD")
+
+
+def test_build_detail_plain_dir_true_succeeds_on_non_git_directory(tmp_path):
+    """plain_dir=True forwards to inventory.list_files and makes no git
+    calls, so a directory that is not a git repo at all still scans
+    successfully (this is the seam Task 24's --plain-dir flag needs)."""
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    assert any(f["path"] == "a.py" for f in detail["files"])
+
+
+def test_build_detail_plain_dir_false_is_the_default(tmp_path):
+    """The default (plain_dir omitted) still raises GitInventoryError on a
+    non-git directory -- plain_dir=True must be requested explicitly, never
+    silently inferred."""
+    import pytest
+
+    from repomapper.scan.inventory import GitInventoryError
+
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    with pytest.raises(GitInventoryError):
+        build_detail(tmp_path, "HEAD")

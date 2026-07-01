@@ -1,8 +1,235 @@
 """Build the deterministic ``repo-map.json`` ground-truth oracle for a repo.
 
-Placeholder entrypoint for Milestone 0. Scanning logic lands in a later milestone.
+This is the actual entry point users and ``SKILL.md`` invoke (design doc
+§5): resolve the repo/ref, run the full scan (``repomapper.scan.assemble``),
+and write a schema-shaped ``repo-map.json``. Runtime code stays stdlib-only
+per the project conventions; only ``sys.path`` needs adjusting so
+``repomapper`` (living under ``core/``, a sibling of this ``scripts/``
+directory) is importable when this file is run directly.
+
+Usage::
+
+    python core/scripts/build_repo_map.py [repo] [--ref REF] [--out PATH]
+        [--plain-dir] [--max-tokens N] [--dry-run]
+
+See ``python core/scripts/build_repo_map.py --help`` for the full flag
+reference and worked examples (the ``_EPILOG`` constant below, shown as the
+CLI's own ``--help`` epilog).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import platform
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import List, Optional
+
+# ``repomapper`` lives under ``core/repomapper``; this script lives under
+# ``core/scripts``. Insert core/ (this file's parent's parent) at the front
+# of sys.path so `import repomapper` resolves the same way
+# core/tests/conftest.py already makes it resolve for the test suite,
+# without requiring repomapper to be pip-installed.
+_CORE_DIR = Path(__file__).resolve().parent.parent
+if str(_CORE_DIR) not in sys.path:
+    sys.path.insert(0, str(_CORE_DIR))
+
+from repomapper.scan.assemble import build_map  # noqa: E402  (see sys.path setup above)
+from repomapper.scan.inventory import GitInventoryError  # noqa: E402
+
+SCHEMA_VERSION = "1.0"
+DEFAULT_MAX_TOKENS = 120_000
+_PLACEHOLDER_REF = "HEAD"
+
+_EPILOG = """\
+examples:
+  # Scan the current directory at its current HEAD, write to the default
+  # artifacts/repo-guide/<repo-name>-<ref>/repo-map.json location.
+  python core/scripts/build_repo_map.py .
+
+  # Scan a specific repo at a specific ref, to an explicit path.
+  python core/scripts/build_repo_map.py /path/to/repo --ref v1.2.3 \\
+      --out /tmp/repo-map.json
+
+  # Scan a plain directory that is not a git repository at all.
+  python core/scripts/build_repo_map.py /path/to/dir --plain-dir
+
+  # Preview the resolved output path without writing anything.
+  python core/scripts/build_repo_map.py . --dry-run
 """
 
 
+def _resolve_ref(root: Path, requested_ref: Optional[str], *, plain_dir: bool) -> str:
+    """Resolve the git ref this scan represents.
+
+    If the caller passed ``--ref`` explicitly, that value is used verbatim
+    (the user knows what they asked for). Otherwise: in git mode, resolve
+    the repo's current HEAD via ``git -C <root> rev-parse HEAD``; if that
+    fails for any reason (not a repo, git not on PATH, detached weirdness)
+    or ``plain_dir`` is set (where a git ref is not even a meaningful
+    concept), fall back to the placeholder ``"HEAD"`` string per the task
+    brief -- this is a label in the output, not something the scan uses to
+    check out or diff anything (``build_detail`` always reads the working
+    tree as it stands), so a placeholder is honest rather than misleading:
+    it says "whatever was on disk," which is exactly what was scanned.
+    """
+    if requested_ref is not None:
+        return requested_ref
+    if plain_dir:
+        return _PLACEHOLDER_REF
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD"],
+            capture_output=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return _PLACEHOLDER_REF
+    if proc.returncode != 0:
+        return _PLACEHOLDER_REF
+    return proc.stdout.decode("utf-8", "replace").strip() or _PLACEHOLDER_REF
+
+
+def _git_version() -> str:
+    """Best-effort ``git --version`` string, or ``"unknown"`` if unavailable."""
+    try:
+        proc = subprocess.run(["git", "--version"], capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+    if proc.returncode != 0:
+        return "unknown"
+    return proc.stdout.decode("utf-8", "replace").strip() or "unknown"
+
+
+def _default_out_path(root: Path, ref: str) -> Path:
+    """The default ``--out`` location: ``artifacts/repo-guide/<repo-name>-<ref>/repo-map.json``.
+
+    ``<repo-name>`` is ``root``'s resolved directory name; ``<ref>`` is the
+    resolved ref exactly as ``_resolve_ref`` returned it (a full SHA by
+    default). Rooted under the *current working directory*'s
+    ``artifacts/`` (matching the repo's own convention of an untracked,
+    gitignored ``artifacts/`` directory for generated output -- see
+    ``.gitignore``), not under the scanned repo itself, since the scanned
+    repo may be read-only, unrelated to this tool, or simply not the place
+    generated tool output should land.
+    """
+    repo_name = Path(root).resolve().name
+    return Path("artifacts") / "repo-guide" / f"{repo_name}-{ref}" / "repo-map.json"
+
+
+def _build_argument_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="build_repo_map.py",
+        description=(
+            "Build the deterministic repo-map.json ground-truth oracle for a "
+            "repository: a stdlib-only, schema-shaped scan covering files, "
+            "languages, manifests, entrypoints, the Python import graph, "
+            "stubs, and redacted secrets."
+        ),
+        epilog=_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "repo",
+        nargs="?",
+        default=".",
+        help="Path to the repository to scan (default: current directory).",
+    )
+    parser.add_argument(
+        "--ref",
+        default=None,
+        help=(
+            "Git ref this scan represents, recorded as-is in the output. "
+            "Default: the repo's current HEAD (via `git rev-parse HEAD`), "
+            "or the placeholder \"HEAD\" if that cannot be resolved (e.g. "
+            "--plain-dir mode)."
+        ),
+    )
+    parser.add_argument(
+        "--out",
+        default=None,
+        type=Path,
+        help=(
+            "Output path for repo-map.json. Default: "
+            "artifacts/repo-guide/<repo-name>-<ref>/repo-map.json"
+        ),
+    )
+    parser.add_argument(
+        "--plain-dir",
+        action="store_true",
+        help=(
+            "Scan a plain directory instead of a git repository: walks the "
+            "filesystem and makes no git calls at all. Required when `repo` "
+            "is not a git repository."
+        ),
+    )
+    parser.add_argument(
+        "--max-tokens",
+        type=int,
+        default=DEFAULT_MAX_TOKENS,
+        help=(
+            "Token ceiling for the detail tier; the map is progressively "
+            f"pruned (see pruning_notes in the output) if it would exceed "
+            f"this. Default: {DEFAULT_MAX_TOKENS}."
+        ),
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the resolved output path without scanning or writing anything.",
+    )
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = _build_argument_parser()
+    args = parser.parse_args(argv)
+
+    root = Path(args.repo)
+    ref = _resolve_ref(root, args.ref, plain_dir=args.plain_dir)
+    out_path = args.out if args.out is not None else _default_out_path(root, ref)
+
+    if args.dry_run:
+        print(str(out_path))
+        return 0
+
+    try:
+        result = build_map(root, ref, max_tokens=args.max_tokens, plain_dir=args.plain_dir)
+    except GitInventoryError as exc:
+        print(
+            f"error: {root} does not look like a git repository ({exc}).\n"
+            "If you intended to scan a plain directory (not a git repo), "
+            "pass --plain-dir to disable git-based file discovery.",
+            file=sys.stderr,
+        )
+        return 1
+
+    repo_map = {
+        "schema_version": SCHEMA_VERSION,
+        "repo_root": str(Path(root).resolve()),
+        "git_ref": ref,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "tool_versions": {
+            "python": platform.python_version(),
+            "git": _git_version(),
+        },
+        "truncation_applied": result["truncation_applied"],
+        "pruning_notes": result["pruning_notes"],
+        "summary": result["summary"],
+        "detail": result["detail"],
+    }
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(repo_map, indent=2, sort_keys=False)
+    if not text.endswith("\n"):
+        text += "\n"
+    out_path.write_text(text, encoding="utf-8", newline="\n")
+
+    return 0
+
+
 if __name__ == "__main__":
-    raise SystemExit("TODO: implement repo-map builder")
+    raise SystemExit(main())

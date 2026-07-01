@@ -206,7 +206,7 @@ def _is_config_path(relpath: str, config_file_paths: Any) -> bool:
     return relpath in config_file_paths
 
 
-def build_detail(root: StrPath, ref: str) -> Dict[str, Any]:
+def build_detail(root: StrPath, ref: str, *, plain_dir: bool = False) -> Dict[str, Any]:
     """Assemble the full "detail" tier of ``repo-map.json`` for ``root`` at ``ref``.
 
     Orchestrates every M1-M4 scanner module in one deterministic pass:
@@ -227,6 +227,17 @@ def build_detail(root: StrPath, ref: str) -> Dict[str, Any]:
             through if a future revision needs it, and because ``ref``
             travels alongside ``root`` conceptually even though today's
             scan is ref-agnostic (it inspects whatever is on disk).
+        plain_dir: Forwarded to ``inventory.list_files`` unchanged. When
+            ``True``, the file inventory is built by walking the
+            filesystem and makes **no** git calls at all (for a directory
+            that either is not a git repository or should be scanned
+            without relying on git); when ``False`` (default),
+            ``list_files`` uses ``git ls-files`` and raises
+            ``GitInventoryError`` if that fails. This is the one seam
+            ``plain_dir`` needs to reach in this whole orchestration --
+            every other M1-M4 call in this function takes the already-
+            resolved ``files`` list and has no git-vs-filesystem
+            distinction of its own.
 
     Returns:
         A dict with every key the schema's detail tier requires: ``files``,
@@ -237,14 +248,15 @@ def build_detail(root: StrPath, ref: str) -> Dict[str, Any]:
 
     Raises:
         GitInventoryError: Propagated unchanged from ``list_files`` when
-            ``root`` is not a git repository. This function does not catch
-            it -- turning that into an actionable, non-crashing CLI message
-            is Task 24's job (the CLI), not this orchestration function's.
+            ``plain_dir`` is ``False`` and ``root`` is not a git
+            repository. This function does not catch it -- turning that
+            into an actionable, non-crashing CLI message is Task 24's job
+            (the CLI), not this orchestration function's.
     """
     del ref  # accepted for interface symmetry with the CLI; scan is ref-agnostic today
 
     root_path = Path(root)
-    files = list_files(root_path)  # GitInventoryError propagates to the caller
+    files = list_files(root_path, plain_dir=plain_dir)  # GitInventoryError propagates (git mode only)
 
     languages = language_stats(root_path, files)
 
@@ -571,7 +583,9 @@ def prune(
     return current, True, notes
 
 
-def build_map(root: StrPath, ref: str, *, max_tokens: int) -> Dict[str, Any]:
+def build_map(
+    root: StrPath, ref: str, *, max_tokens: int, plain_dir: bool = False
+) -> Dict[str, Any]:
     """Build the full two-tier map (detail + summary), pruned under ``max_tokens``.
 
     This is the map-building entry point Task 23's brief refers to: it
@@ -582,15 +596,23 @@ def build_map(root: StrPath, ref: str, *, max_tokens: int) -> Dict[str, Any]:
     (``schema_version``, ``generated_at``, ``tool_versions``, ...), and
     file writing.
 
+    Args:
+        root: Repository root to scan.
+        ref: The git ref this scan represents (see ``build_detail``).
+        max_tokens: Token ceiling passed to ``prune``.
+        plain_dir: Forwarded unchanged to ``build_detail`` (and, in turn,
+            ``inventory.list_files``) -- see ``build_detail``'s docstring.
+
     Returns a dict with ``detail`` (possibly pruned), ``summary`` (always
     intact -- ``prune`` never touches it), ``truncation_applied: bool``, and
     ``pruning_notes: List[str]``.
 
     Raises:
         GitInventoryError: Propagated unchanged from ``build_detail`` (and,
-            in turn, ``list_files``) when ``root`` is not a git repository.
+            in turn, ``list_files``) when ``plain_dir`` is ``False`` and
+            ``root`` is not a git repository.
     """
-    detail = build_detail(root, ref)
+    detail = build_detail(root, ref, plain_dir=plain_dir)
     summary = summarize(detail)
     pruned_detail, truncation_applied, pruning_notes = prune(detail, summary, max_tokens)
     return {

@@ -1,0 +1,151 @@
+"""Tests for the ``build_repo_map.py`` CLI entrypoint (Task 24).
+
+Invoked as a real subprocess, never by importing internals -- this is the
+actual entry point users and SKILL.md will invoke, so these tests exercise
+exactly that surface: argv parsing, exit codes, and stdout/stderr, not the
+Python API build_map()/build_detail() already cover.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "build_repo_map.py"
+
+
+def _run_git(args, cwd):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def _mkrepo(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "pkg" / "a.py").write_text("import os\n", encoding="utf-8")
+
+    _run_git(["init", "-q"], tmp_path)
+    _run_git(["config", "user.email", "test@example.com"], tmp_path)
+    _run_git(["config", "user.name", "Test"], tmp_path)
+    _run_git(["add", "pkg/__init__.py", "pkg/a.py"], tmp_path)
+    _run_git(["commit", "-q", "-m", "initial"], tmp_path)
+    return tmp_path
+
+
+def _run_cli(args, cwd=None, timeout=30):
+    return subprocess.run(
+        [sys.executable, str(_SCRIPT), *args],
+        cwd=cwd,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=timeout,
+    )
+
+
+def test_help_exits_zero_and_shows_usage():
+    result = _run_cli(["--help"])
+    assert result.returncode == 0
+    assert "usage" in result.stdout.lower()
+
+
+def test_writes_valid_schema_shaped_repo_map(tmp_path):
+    root = _mkrepo(tmp_path)
+    out_path = tmp_path / "out" / "repo-map.json"
+    result = _run_cli([str(root), "--out", str(out_path)])
+
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+    assert out_path.exists()
+
+    text = out_path.read_bytes().decode("utf-8")
+    assert text.endswith("\n")
+    data = json.loads(text)
+
+    for key in (
+        "schema_version",
+        "repo_root",
+        "git_ref",
+        "generated_at",
+        "tool_versions",
+        "truncation_applied",
+        "pruning_notes",
+        "summary",
+        "detail",
+    ):
+        assert key in data, f"missing top-level key: {key}"
+
+    assert data["truncation_applied"] is False
+    assert data["pruning_notes"] == []
+    assert isinstance(data["tool_versions"], dict)
+    assert "python" in data["tool_versions"]
+    assert "git" in data["tool_versions"]
+
+
+def test_default_out_path_uses_artifacts_repo_guide_layout(tmp_path):
+    root = _mkrepo(tmp_path)
+    result = _run_cli([str(root)], cwd=str(root))
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+
+    default_out = root / "artifacts" / "repo-guide"
+    matches = list(default_out.glob("*/repo-map.json"))
+    assert len(matches) == 1, f"expected one repo-map.json under {default_out}, found {matches}"
+
+
+def test_dry_run_prints_target_path_without_writing(tmp_path):
+    root = _mkrepo(tmp_path)
+    out_path = tmp_path / "out" / "repo-map.json"
+    result = _run_cli([str(root), "--out", str(out_path), "--dry-run"])
+
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+    assert str(out_path) in result.stdout
+    assert not out_path.exists()
+
+
+def test_non_git_directory_without_plain_dir_gives_actionable_error(tmp_path):
+    plain_dir = tmp_path / "not_a_repo"
+    plain_dir.mkdir()
+    (plain_dir / "a.py").write_text("x = 1\n", encoding="utf-8")
+
+    result = _run_cli([str(plain_dir)])
+
+    assert result.returncode != 0
+    # Must not be a raw Python traceback -- an actionable message instead.
+    assert "Traceback (most recent call last)" not in result.stderr
+    assert "--plain-dir" in result.stderr
+
+
+def test_plain_dir_flag_succeeds_on_non_git_directory(tmp_path):
+    plain_dir = tmp_path / "not_a_repo"
+    plain_dir.mkdir()
+    (plain_dir / "a.py").write_text("x = 1\n", encoding="utf-8")
+    out_path = tmp_path / "out" / "repo-map.json"
+
+    result = _run_cli([str(plain_dir), "--out", str(out_path), "--plain-dir"])
+
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+    assert out_path.exists()
+    data = json.loads(out_path.read_bytes().decode("utf-8"))
+    assert any(f["path"] == "a.py" for f in data["detail"]["files"])
+
+
+def test_max_tokens_flag_forces_truncation(tmp_path):
+    root = _mkrepo(tmp_path)
+    out_path = tmp_path / "out" / "repo-map.json"
+    result = _run_cli([str(root), "--out", str(out_path), "--max-tokens", "1"])
+
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+    data = json.loads(out_path.read_bytes().decode("utf-8"))
+    assert data["truncation_applied"] is True
+    assert len(data["pruning_notes"]) > 0
+
+
+def test_output_is_utf8_with_unix_newlines(tmp_path):
+    root = _mkrepo(tmp_path)
+    out_path = tmp_path / "out" / "repo-map.json"
+    result = _run_cli([str(root), "--out", str(out_path)])
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+
+    raw = out_path.read_bytes()
+    assert b"\r\n" not in raw
+    # Decodes cleanly as UTF-8 (would raise otherwise).
+    raw.decode("utf-8")
