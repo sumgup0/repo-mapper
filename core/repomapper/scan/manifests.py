@@ -1,0 +1,332 @@
+"""Dependency-manifest parsing.
+
+Parses recognized manifest files (``package.json``, ``requirements*.txt``,
+``go.mod``, ``pom.xml``, and — from Task 11 — ``pyproject.toml``/``Cargo.toml``)
+into a small, uniform shape: ``{path, ecosystem, declared_dependencies,
+scripts}``. Declared dependencies are always bare package/module identifiers
+(no version specifiers or extras) and sorted for determinism.
+
+Malformed or unrecognized manifests never raise: a manifest that fails to
+parse is expected messiness (hand-edited files, generated files, partial
+checkouts), so ``parse_manifest`` degrades to an empty-but-valid result and
+records why via a ``warnings`` key rather than silently returning something
+that looks like a successful parse with no dependencies. Callers that care
+can inspect ``warnings``; callers that don't can ignore it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import xml.parsers.expat as expat
+from pathlib import Path
+from typing import Any, Dict, List, Union
+
+StrPath = Union[str, "os.PathLike[str]"]
+
+# Basenames recognized as manifests, mapped to the ecosystem they declare.
+# ``requirements*.txt`` and TOML manifests are matched by pattern/suffix
+# below rather than by exact basename.
+_EXACT_MANIFEST_ECOSYSTEM: Dict[str, str] = {
+    "package.json": "npm",
+    "go.mod": "go",
+    "pom.xml": "maven",
+    "pyproject.toml": "pypi",
+    "Cargo.toml": "cargo",
+}
+
+_REQUIREMENTS_RE = re.compile(r"^requirements[\w.-]*\.txt$")
+
+# Strips version specifiers/extras/environment markers from a requirements.txt
+# entry, e.g. "flask[async]==2.0.1; python_version>='3.8'" -> "flask".
+_PIP_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+
+
+def _empty_result(relpath: str, ecosystem: str = "unknown") -> Dict[str, Any]:
+    return {
+        "path": relpath,
+        "ecosystem": ecosystem,
+        "declared_dependencies": [],
+        "scripts": {},
+    }
+
+
+def _basename_ecosystem(relpath: str) -> str:
+    name = Path(relpath).name
+    if name in _EXACT_MANIFEST_ECOSYSTEM:
+        return _EXACT_MANIFEST_ECOSYSTEM[name]
+    if _REQUIREMENTS_RE.match(name):
+        return "pip"
+    return "unknown"
+
+
+def _parse_package_json(text: str, relpath: str) -> Dict[str, Any]:
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        result = _empty_result(relpath, "npm")
+        result["warnings"] = ["package.json could not be parsed as JSON"]
+        return result
+    if not isinstance(data, dict):
+        result = _empty_result(relpath, "npm")
+        result["warnings"] = ["package.json top level is not an object"]
+        return result
+    deps = data.get("dependencies") or {}
+    dev_deps = data.get("devDependencies") or {}
+    names = set()
+    if isinstance(deps, dict):
+        names.update(deps.keys())
+    if isinstance(dev_deps, dict):
+        names.update(dev_deps.keys())
+    scripts = data.get("scripts")
+    if not isinstance(scripts, dict):
+        scripts = {}
+    return {
+        "path": relpath,
+        "ecosystem": "npm",
+        "declared_dependencies": sorted(names),
+        "scripts": scripts,
+    }
+
+
+def _strip_pip_name(entry: str) -> str:
+    """Extract the bare package name from a requirements.txt entry."""
+    match = _PIP_NAME_RE.match(entry)
+    return match.group(1) if match else ""
+
+
+def _parse_requirements_txt(text: str, relpath: str) -> Dict[str, Any]:
+    names = []
+    for raw_line in text.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("-") or line.startswith("--"):
+            # Editable installs (-e), nested requirement files (-r), and
+            # pip option flags (--index-url, etc.) are not dependencies.
+            continue
+        name = _strip_pip_name(line)
+        if name:
+            names.append(name)
+    return {
+        "path": relpath,
+        "ecosystem": "pip",
+        "declared_dependencies": sorted(set(names)),
+        "scripts": {},
+    }
+
+
+# Matches a "require (\n ... \n)" block, capturing the inner lines.
+_GO_REQUIRE_BLOCK_RE = re.compile(r"require\s*\(([^)]*)\)", re.DOTALL)
+# Matches a single-line "require module version" statement.
+_GO_REQUIRE_LINE_RE = re.compile(r"^require\s+(\S+)\s+\S+", re.MULTILINE)
+# Within a require block, each line is "module version [// comment]".
+_GO_MODULE_LINE_RE = re.compile(r"^\s*(\S+)\s+\S+", re.MULTILINE)
+
+
+def _parse_go_mod(text: str, relpath: str) -> Dict[str, Any]:
+    modules: List[str] = []
+    block_match = _GO_REQUIRE_BLOCK_RE.search(text)
+    if block_match:
+        block_body = block_match.group(1)
+        for line in block_body.splitlines():
+            line = line.split("//", 1)[0].strip()
+            if not line:
+                continue
+            module_match = _GO_MODULE_LINE_RE.match(line)
+            if module_match:
+                modules.append(module_match.group(1))
+        # Remove the block so the single-line regex below does not also
+        # match the "require (" opener as a single-line require.
+        text = text[: block_match.start()] + text[block_match.end() :]
+    for line_match in _GO_REQUIRE_LINE_RE.finditer(text):
+        modules.append(line_match.group(1))
+    return {
+        "path": relpath,
+        "ecosystem": "go",
+        "declared_dependencies": sorted(set(modules)),
+        "scripts": {},
+    }
+
+
+def _local_tag(tag: str) -> str:
+    """Strip a resolved ``{namespace-uri}tag`` prefix down to the bare tag name."""
+    return tag.rsplit("}", 1)[-1]
+
+
+class _XmlExpansionLimitExceeded(Exception):
+    """Raised when parsing produces far more character data than the source text.
+
+    A defense-in-depth backstop against entity-expansion ("billion laughs")
+    payloads, independent of expat's own built-in amplification guard (which
+    is only present in expat >= 2.6.0 / sufficiently patched CPython
+    3.9-3.14 builds). This check works on any expat version because it
+    counts bytes actually delivered to our own callback rather than relying
+    on the parser's internal allocation tracking.
+    """
+
+
+# Hard ceiling on character data accumulated while parsing a single manifest,
+# independent of expat-version-specific protections. Matches fsutil's
+# MAX_READ_BYTES so a manifest can never cause more "virtual" content to be
+# processed than the largest file we would ever read in full.
+_MAX_XML_EXPANDED_BYTES = 2 * 1024 * 1024  # 2 MB, mirrors fsutil.MAX_READ_BYTES
+
+
+def _extract_pom_dependencies(text: str) -> set:
+    """Parse ``<dependency>`` groupId/artifactId pairs from POM XML text.
+
+    Built directly on ``xml.parsers.expat`` (stdlib) rather than
+    ``xml.etree.ElementTree.fromstring``, because ``ElementTree`` provides no
+    supported, version-stable way to reconfigure its underlying expat parser
+    (the ``XMLParser`` object's internal attribute for reaching expat has
+    changed across CPython versions and is not part of the public API). A
+    manifest is untrusted input in the sense that it comes from a third-party
+    repository being scanned, so it needs the same hardening a network-facing
+    XML parser would get:
+
+    - External entity references are refused (blocks XXE/SSRF-via-entity):
+      ``ExternalEntityRefHandler`` returns 0, which expat treats as "could not
+      resolve" and raises ``ExpatError`` rather than inlining external
+      content.
+    - DTD-declared (internal) entities are dropped from being reported, and
+      any character data actually delivered to our callback is counted
+      against ``_MAX_XML_EXPANDED_BYTES`` — this blocks "billion laughs"
+      expansion bombs even on expat versions that predate expat 2.6.0's
+      built-in amplification-factor guard, since it depends only on our own
+      byte counting, not on parser-internal protections.
+
+    ``namespace_separator="}"`` makes expat itself resolve both default
+    (``xmlns=...``) and prefixed (``xmlns:m=...``) namespaces to
+    ``{uri}tag`` form, matching ElementTree's convention, so a single
+    ``_local_tag`` strip handles namespaced and non-namespaced POMs alike.
+    """
+    deps: set = set()
+    stack: List[str] = []
+    current: Dict[str, str] = {}
+    expanded_bytes = 0
+
+    def start_element(name: str, _attrs: Dict[str, str]) -> None:
+        tag = _local_tag(name)
+        stack.append(tag)
+        if tag == "dependency":
+            current.clear()
+
+    def end_element(name: str) -> None:
+        tag = _local_tag(name)
+        if tag == "dependency":
+            group_id = current.get("groupId", "").strip()
+            artifact_id = current.get("artifactId", "").strip()
+            if group_id and artifact_id:
+                deps.add(f"{group_id}:{artifact_id}")
+        if stack:
+            stack.pop()
+
+    def char_data(data: str) -> None:
+        nonlocal expanded_bytes
+        expanded_bytes += len(data.encode("utf-8", "surrogateescape"))
+        if expanded_bytes > _MAX_XML_EXPANDED_BYTES:
+            raise _XmlExpansionLimitExceeded(
+                "character data exceeded expansion limit while parsing XML"
+            )
+        if len(stack) >= 2 and stack[-2] == "dependency" and stack[-1] in ("groupId", "artifactId"):
+            current[stack[-1]] = current.get(stack[-1], "") + data
+
+    parser = expat.ParserCreate(namespace_separator="}")
+    parser.StartElementHandler = start_element
+    parser.EndElementHandler = end_element
+    parser.CharacterDataHandler = char_data
+    parser.ExternalEntityRefHandler = lambda *args: 0
+    parser.EntityDeclHandler = lambda *args: None
+    parser.Parse(text, True)
+    return deps
+
+
+def _parse_pom_xml(text: str, relpath: str) -> Dict[str, Any]:
+    try:
+        deps = _extract_pom_dependencies(text)
+    except (expat.ExpatError, _XmlExpansionLimitExceeded):
+        result = _empty_result(relpath, "maven")
+        result["warnings"] = ["pom.xml could not be parsed as XML"]
+        return result
+    return {
+        "path": relpath,
+        "ecosystem": "maven",
+        "declared_dependencies": sorted(deps),
+        "scripts": {},
+    }
+
+
+def parse_manifest(root: StrPath, relpath: str) -> Dict[str, Any]:
+    """Parse the manifest at ``root/relpath`` into a uniform dependency record.
+
+    Returns ``{"path", "ecosystem", "declared_dependencies", "scripts"}``.
+    ``declared_dependencies`` is a sorted list of bare package/module
+    identifiers (versions and extras stripped). ``scripts`` is only
+    populated for ecosystems that have a scripts concept (currently npm);
+    otherwise it is ``{}``.
+
+    Unknown or malformed manifests never raise: they return an empty-but-
+    valid result (as ``_empty_result`` produces) plus a ``warnings`` list
+    explaining why, so a caller can tell "no dependencies found" apart from
+    "manifest was recognized but unparsable" without a crash either way.
+    """
+    path = Path(root) / relpath
+    ecosystem = _basename_ecosystem(relpath)
+    if ecosystem == "unknown":
+        return _empty_result(relpath)
+
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        result = _empty_result(relpath, ecosystem)
+        result["warnings"] = ["could not read manifest file"]
+        return result
+
+    name = Path(relpath).name
+    if name == "package.json":
+        return _parse_package_json(text, relpath)
+    if _REQUIREMENTS_RE.match(name):
+        return _parse_requirements_txt(text, relpath)
+    if name == "go.mod":
+        return _parse_go_mod(text, relpath)
+    if name == "pom.xml":
+        return _parse_pom_xml(text, relpath)
+    if name == "pyproject.toml":
+        from repomapper.scan import toml_manifests
+
+        return toml_manifests.parse_pyproject_toml(text, relpath)
+    if name == "Cargo.toml":
+        from repomapper.scan import toml_manifests
+
+        return toml_manifests.parse_cargo_toml(text, relpath)
+
+    # Recognized ecosystem but no dedicated parser wired up yet.
+    result = _empty_result(relpath, ecosystem)
+    result["warnings"] = [f"no parser implemented for {name}"]
+    return result
+
+
+# Manifest basenames/patterns recognized by find_manifests. pyproject.toml and
+# Cargo.toml are recognized here even though their full TOML parsing lands in
+# Task 11 (toml_manifests) — parse_manifest currently returns a "no parser
+# implemented" warning for them until that module exists.
+_RECOGNIZED_BASENAMES = frozenset(
+    {"package.json", "go.mod", "pom.xml", "pyproject.toml", "Cargo.toml"}
+)
+
+
+def find_manifests(files: List[str]) -> List[str]:
+    """Return the subset of ``files`` that are recognized manifest files.
+
+    Matches exact basenames (``package.json``, ``go.mod``, ``pom.xml``,
+    ``pyproject.toml``, ``Cargo.toml``) plus the ``requirements*.txt``
+    pattern, at any directory depth. Result is sorted.
+    """
+    found = []
+    for relpath in files:
+        name = Path(relpath).name
+        if name in _RECOGNIZED_BASENAMES or _REQUIREMENTS_RE.match(name):
+            found.append(relpath)
+    return sorted(found)
