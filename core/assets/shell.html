@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>{{TITLE}}</title>
+<style>
+  :root{
+    --bg:#0d1117; --panel:#161b22; --panel2:#1c2230; --ink:#e6edf3; --muted:#9aa7b4;
+    --line:#30363d; --accent:#58a6ff; --good:#3fb950; --warn:#d29922; --bad:#f85149;
+    --code:#0b0f14; --chip:#21262d;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+  .wrap{display:grid;grid-template-columns:248px 1fr;max-width:1280px;margin:0 auto}
+  nav{position:sticky;top:0;align-self:start;height:100vh;overflow:auto;padding:22px 14px;border-right:1px solid var(--line);font-size:13.5px}
+  nav h2{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:18px 0 8px}
+  nav a{display:block;color:var(--muted);text-decoration:none;padding:3px 8px;border-radius:6px}
+  nav a:hover{color:var(--ink);background:var(--panel2)}
+  main{padding:30px 38px 90px;min-width:0}
+  h1{font-size:25px;margin:0 0 4px}
+  h2{font-size:20px;margin:34px 0 12px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+  h3{font-size:16px;margin:22px 0 8px;color:#c9d6e2}
+  h4{font-size:14px;margin:18px 0 6px;color:#9aa7b4;font-weight:600}
+  p{margin:10px 0}
+  code{background:var(--chip);padding:1.5px 5px;border-radius:5px;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  pre{background:var(--code);border:1px solid var(--line);border-radius:9px;padding:13px 15px;overflow:auto;font:12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  pre code{background:none;padding:0}
+  table{border-collapse:collapse;width:100%;margin:12px 0;font-size:13.5px}
+  th,td{border:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top}
+  th{background:var(--panel2);font-weight:600}
+  tr:nth-child(even) td{background:#11161d}
+  .callout{border-left:4px solid var(--accent);background:var(--panel);border-radius:0 9px 9px 0;padding:12px 16px;margin:14px 0}
+  .callout.warn{border-color:var(--warn)} .callout.good{border-color:var(--good)} .callout.bad{border-color:var(--bad)}
+  .callout b{color:#fff}
+  .chip{display:inline-block;background:var(--chip);border:1px solid var(--line);border-radius:20px;padding:2px 10px;font-size:12px;color:var(--muted);margin:2px 4px 2px 0}
+  .chip.g{color:#7ee787;border-color:#238636} .chip.w{color:#e3b341;border-color:#9e6a03} .chip.r{color:#ff7b72;border-color:#da3633}
+  .banner{background:linear-gradient(90deg,#132030,#161b22);border:1px solid var(--line);border-radius:11px;padding:16px 18px;margin:14px 0 8px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  .diagram-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:16px 0}
+  .diagram-card{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:12px 14px}
+  .diagram-card h4{margin-top:0}
+  .pre.mermaid{background:var(--code);border:1px solid var(--line);border-radius:9px;padding:14px;text-align:center;margin:12px 0}
+  .diagram-caption{color:var(--muted);font-size:13px;margin:-4px 0 16px;text-align:center}
+  details{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:6px 14px;margin:10px 0}
+  summary{cursor:pointer;font-weight:600;color:#c9d6e2}
+  .muted{color:var(--muted)}
+  .files td:first-child{font-family:ui-monospace,monospace;font-size:12.5px}
+  .ok{color:#7ee787;font-weight:600} .fail{color:#ff7b72;font-weight:600}
+  hr{border:none;border-top:1px solid var(--line);margin:26px 0}
+  a.ext{color:var(--accent)}
+  ul{margin:8px 0;padding-left:1.4em}
+  li{margin:4px 0}
+  .lead{font-size:16.5px;line-height:1.65;color:#c9d6e2;margin:14px 0 18px}
+  .sig{border:1px solid var(--line);border-radius:9px;padding:12px 16px;margin:14px 0;background:#111820}
+  .sig h4{margin:0 0 6px;color:var(--accent);font-size:13px;text-transform:uppercase;letter-spacing:.06em}
+  .sig p{margin:6px 0;font-size:14px}
+  .example{background:var(--code);border:1px solid var(--line);border-radius:9px;padding:12px 16px;margin:12px 0;font-size:13.5px}
+  .example b{color:#c9d6e2}
+  table.stages td:first-child{font-weight:600;white-space:nowrap}
+  @media(max-width:900px){.wrap{grid-template-columns:1fr}nav{position:static;height:auto;border-right:none;border-bottom:1px solid var(--line)}.grid2,.diagram-grid{grid-template-columns:1fr}}
+  @media print{
+    nav{display:none}
+    .wrap{grid-template-columns:1fr;max-width:none}
+    main{padding:0 12px;width:100%}
+    body{background:#fff;color:#111}
+    .banner,.callout,.sig,.example,.diagram-card,pre,table,details{background:#f6f8fa;color:#111;border-color:#c9d1d9}
+    .callout b,.sig h4{color:#111}
+    code,pre code{background:#eee;color:#111}
+    a{color:#111;text-decoration:underline}
+    .diagram-card,.pre.mermaid,pre{break-inside:avoid;page-break-inside:avoid}
+    h1,h2,h3,h4{break-after:avoid;page-break-after:avoid}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav>
+{{NAV}}
+</nav>
+<main>
+
+<h1>{{TITLE}}</h1>
+{{CONTENT}}
+
+</main>
+</div>
+<script>
+{{MERMAID_JS}}
+</script>
+<script>mermaid.initialize({startOnLoad:true,theme:"dark",securityLevel:"loose",flowchart:{curve:"basis"}});</script>
+</body>
+</html>
