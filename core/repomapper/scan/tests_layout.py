@@ -61,6 +61,23 @@ def is_test_file(relpath: str) -> bool:
     )
 
 
+def is_test_dir_path(relpath: str) -> bool:
+    """Return ``True`` if any directory segment of ``relpath`` is a recognized
+    test-directory name (``tests``, ``test``, ``__tests__``, ``spec``), at any
+    depth.
+
+    This is the directory-convention half of "is this a test path" --
+    ``is_test_file`` is the filename-convention half. Exported (rather than
+    kept as the private ``_TEST_DIR_SEGMENTS``/``_test_dirs_in`` this module
+    already used internally) so other modules needing the same "is this
+    under a test directory" predicate -- e.g. stub detection's mock/fake
+    exclusion -- call this instead of re-deriving it against the private
+    segment set.
+    """
+    segments = relpath.split("/")[:-1]  # directory segments only, not the filename
+    return any(segment in _TEST_DIR_SEGMENTS for segment in segments)
+
+
 def _test_dirs_in(files: List[str]) -> List[str]:
     """Return the set of recognized test-directory segment names present in ``files``."""
     found = set()
