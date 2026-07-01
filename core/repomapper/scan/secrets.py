@@ -244,8 +244,21 @@ ENTROPY = "entropy"
 # match), since real-world config keys embed these words inside longer names
 # (`STRIPE_API_SECRET`, `dbPasswordHash`, `OAUTH_CLIENT_SECRET`) as often as
 # they equal them outright.
+#
+# `key` alone is deliberately NOT a bare-substring match (unlike the other
+# words here) -- post-M4-review testing found it matches essentially every
+# `*_key` field name that has nothing to do with secret material (`cache_key`,
+# `sort_key`, `s3_object_key`, `primary_key`, `partition_key`,
+# `idempotency_key`, `foreign_key`, `map_key`, even `keyword`), a 100%
+# false-positive rate on that sample. `key` only counts when paired with a
+# secret-qualifying word (`api_key`, `secret_key`, `private_key`,
+# `encryption_key`, `access_key`, `auth_key`, `signing_key`, `session_key`,
+# `master_key`) or when it IS the entire key name (`KEY=...`).
 SUSPICIOUS_KEY_PATTERN = re.compile(
-    r"(secret|key|token|pwd|password|passwd|credential|api[_-]?key)", re.IGNORECASE
+    r"secret|token|pwd|password|passwd|credential"
+    r"|(?:api|private|access|auth|encrypt\w*|signing|session|master)[_-]?key"
+    r"|^key$",
+    re.IGNORECASE,
 )
 
 # Minimum value length, independent of entropy, that alone is enough to
@@ -360,8 +373,10 @@ def redact_config_line(line: str) -> Tuple[str, Dict[str, int]]:
     written) **only if both**:
 
     1. The key matches :data:`SUSPICIOUS_KEY_PATTERN` (contains
-       ``secret``/``key``/``token``/``pwd``/``password``/``passwd``/
-       ``credential``/``api[_-]?key``, case-insensitively), **and**
+       ``secret``/``token``/``pwd``/``password``/``passwd``/``credential``,
+       or ``key`` paired with a secret-qualifying word such as
+       ``api_key``/``secret_key``/``encryption_key``, or is the bare key
+       ``KEY``, case-insensitively), **and**
     2. The value looks secret-shaped: ``len(value) >= 20`` **or**
        :func:`shannon_entropy` ``(value) >= 4.0``.
 

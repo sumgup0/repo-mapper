@@ -51,12 +51,39 @@ def test_suspicious_key_pattern_matches_expected_names():
         "api_key",
         "api-key",
         "apikey",
+        "PRIVATE_KEY",
+        "ENCRYPTION_KEY",
+        "ACCESS_KEY",
+        "auth_key",
+        "SESSION_TOKEN",
+        "master_key",
+        "KEY",
+        "key",
     ]:
         assert SUSPICIOUS_KEY_PATTERN.search(key), f"expected {key!r} to match"
 
 
 def test_suspicious_key_pattern_does_not_match_benign_names():
     for key in ["commit", "DB_HOST", "username", "region", "timeout", "version"]:
+        assert not SUSPICIOUS_KEY_PATTERN.search(key), f"expected {key!r} not to match"
+
+
+def test_suspicious_key_pattern_does_not_match_benign_key_suffixed_names():
+    # Regression for a post-M4-review finding: the original pattern matched
+    # "key" as a bare substring, so it flagged every one of these -- a 100%
+    # false-positive rate on realistic non-secret "*_key" field names that
+    # have nothing to do with secret material.
+    for key in [
+        "cache_key",
+        "sort_key",
+        "s3_object_key",
+        "primary_key",
+        "partition_key",
+        "idempotency_key",
+        "foreign_key",
+        "map_key",
+        "keyword",
+    ]:
         assert not SUSPICIOUS_KEY_PATTERN.search(key), f"expected {key!r} not to match"
 
 
