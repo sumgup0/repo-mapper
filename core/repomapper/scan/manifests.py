@@ -173,7 +173,11 @@ class _XmlExpansionLimitExceeded(Exception):
     is only present in expat >= 2.6.0 / sufficiently patched CPython
     3.9-3.14 builds). This check works on any expat version because it
     counts bytes actually delivered to our own callback rather than relying
-    on the parser's internal allocation tracking.
+    on the parser's internal allocation tracking. Raising from inside the
+    ``CharacterDataHandler`` callback aborts ``parser.Parse()`` immediately
+    (expat propagates the exception out of ``Parse()`` rather than
+    continuing), so a caller only needs to catch this once around the
+    ``Parse()`` call, not poll a flag after each callback.
     """
 
 
@@ -201,11 +205,36 @@ def _extract_pom_dependencies(text: str) -> set:
       resolve" and raises ``ExpatError`` rather than inlining external
       content.
     - DTD-declared (internal) entities are dropped from being reported, and
-      any character data actually delivered to our callback is counted
-      against ``_MAX_XML_EXPANDED_BYTES`` — this blocks "billion laughs"
-      expansion bombs even on expat versions that predate expat 2.6.0's
-      built-in amplification-factor guard, since it depends only on our own
-      byte counting, not on parser-internal protections.
+      "billion laughs" expansion bombs are blocked by two independent
+      protections against the character data expat delivers to our callback,
+      each sufficient on its own:
+
+      1. **Byte-budget check, done first, before any accumulation.** Every
+         ``char_data`` call increments a single running counter by
+         ``len(data)`` as its very first action — before the data is stored
+         anywhere — and immediately compares it to ``_MAX_XML_EXPANDED_BYTES``.
+         Once the cumulative character data delivered during this parse
+         exceeds the cap, we raise ``_XmlExpansionLimitExceeded`` right there
+         in the callback, which aborts ``parser.Parse()`` on the spot. This
+         works on any expat version because it counts bytes actually
+         delivered to *our* callback rather than relying on expat's own
+         built-in amplification-factor guard (only present in expat >= 2.6.0
+         / sufficiently patched CPython 3.9-3.14 builds).
+      2. **O(n) accumulation, independent of the byte-budget check.** Expat
+         delivers a single logical element's text in many small chunks —
+         an expanding entity reference can turn into hundreds of thousands
+         of ``char_data`` calls for what looks like one ``<groupId>`` value.
+         Naively accumulating those chunks with repeated string
+         concatenation (``current[...] += data``) is O(total length) *per
+         call*, i.e. O(n^2) overall, so the accumulation cost alone can hang
+         the parser well before — or independent of — any byte-budget check
+         placed nearby. To avoid that, each currently-open element's chunks
+         are collected in a ``list`` (``.append(data)``, O(1) amortized) and
+         only joined into a single string once, when that element's end tag
+         closes. List-append-then-join is O(n) total regardless of how many
+         chunks a value is split into, so even if the byte-budget check in
+         (1) were ever bypassed or misconfigured, the accumulation itself
+         cannot become quadratic.
 
     ``namespace_separator="}"`` makes expat itself resolve both default
     (``xmlns=...``) and prefixed (``xmlns:m=...``) namespaces to
@@ -214,6 +243,10 @@ def _extract_pom_dependencies(text: str) -> set:
     """
     deps: set = set()
     stack: List[str] = []
+    # Accumulates character-data chunks for the groupId/artifactId currently
+    # open inside a <dependency>, keyed by tag name ("groupId"/"artifactId").
+    # Values are lists of chunks, not strings: see protection (2) above.
+    current_parts: Dict[str, List[str]] = {}
     current: Dict[str, str] = {}
     expanded_bytes = 0
 
@@ -222,9 +255,14 @@ def _extract_pom_dependencies(text: str) -> set:
         stack.append(tag)
         if tag == "dependency":
             current.clear()
+            current_parts.clear()
 
     def end_element(name: str) -> None:
         tag = _local_tag(name)
+        if tag in ("groupId", "artifactId") and tag in current_parts:
+            # Single O(n) join per element, regardless of how many char_data
+            # chunks it was split into while open.
+            current[tag] = "".join(current_parts.pop(tag))
         if tag == "dependency":
             group_id = current.get("groupId", "").strip()
             artifact_id = current.get("artifactId", "").strip()
@@ -235,13 +273,19 @@ def _extract_pom_dependencies(text: str) -> set:
 
     def char_data(data: str) -> None:
         nonlocal expanded_bytes
+        # Protection (1): update and check the byte budget before doing any
+        # accumulation work at all, so an oversized expansion is caught on
+        # the very chunk that crosses the cap rather than after we've
+        # already spent time storing it.
         expanded_bytes += len(data.encode("utf-8", "surrogateescape"))
         if expanded_bytes > _MAX_XML_EXPANDED_BYTES:
             raise _XmlExpansionLimitExceeded(
                 "character data exceeded expansion limit while parsing XML"
             )
+        # Protection (2): append-only accumulation (see docstring); joined
+        # once in end_element, never concatenated here.
         if len(stack) >= 2 and stack[-2] == "dependency" and stack[-1] in ("groupId", "artifactId"):
-            current[stack[-1]] = current.get(stack[-1], "") + data
+            current_parts.setdefault(stack[-1], []).append(data)
 
     parser = expat.ParserCreate(namespace_separator="}")
     parser.StartElementHandler = start_element
