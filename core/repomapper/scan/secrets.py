@@ -18,6 +18,11 @@ module implements both of the scanner's redaction tiers (§3 C1):
   exactly why it is deliberately **not** applied globally the way (a) is --
   doing so would redact every UUID and commit hash in the repo (§3 C1's own
   stated false-positive concern) and make the config summary useless.
+- **Orchestration across a file set** -- :func:`scan_and_redact_repo_text`
+  routes each file to the right combination of the above by filename (see
+  its docstring for the exact routing table and the reasoning for it), and
+  aggregates the result into the shape the design doc's schema (§6) expects:
+  ``secrets_redacted: {count, by_type}``.
 
 Failure-mode asymmetry: a missed secret here is a security incident (the
 value ends up verbatim in a shareable artifact); an over-redacted false
@@ -53,10 +58,15 @@ section for the pinned regression tests.
 from __future__ import annotations
 
 import math
+import os
 import re
 from collections import Counter
 from pathlib import Path
-from typing import Dict, List, Tuple, Union
+from typing import Any, Dict, List, Tuple, Union
+
+from .fsutil import MAX_READ_BYTES, is_binary
+
+StrPath = Union[str, "os.PathLike[str]"]
 
 # --- High-precision patterns -------------------------------------------
 #
@@ -436,3 +446,165 @@ def config_keys_only(relpath: str, text: str) -> List[str]:
         if parsed is not None:
             keys.append(parsed[0])
     return keys
+
+
+# --- Orchestration: redaction enforced at every artifact boundary ----------
+#
+# Task 20 (design §3 C1's "write/share gate"): nothing that could contain a
+# secret is allowed to flow into any artifact without passing through one of
+# the functions above first. This is the thin wiring layer that decides,
+# per file, *which* combination applies -- the routing choice itself is the
+# security-relevant decision here (the individual redaction functions were
+# already covered by Tasks 18-19), so it is spelled out explicitly rather
+# than left implicit in a generic file loop.
+#
+# Routing (checked in this order, first match wins):
+#
+#   1. Sensitive filename (config_keys_only's own patterns: .env*, *.pem,
+#      *.key, id_rsa*, *.keystore, *.p12, *.pfx) -> config_keys_only ONLY.
+#      This is the strongest available guarantee (whole-value discard,
+#      never entropy-gated) and it must be checked FIRST, before the file's
+#      raw content is handed to anything else: a real private-key file or
+#      .env must never have its actual body passed to redact()/
+#      redact_config_line, even transiently, even if doing so would
+#      *probably* still redact whatever those functions recognize. "Never
+#      read value-bodies" (§3 C1) is a stronger, simpler-to-audit promise
+#      than "read them but always redact what we find" -- fewer code paths
+#      ever see the plaintext at all.
+#   2. Config-like extension (.ini, .cfg, .yaml, .yml, .toml, .json --
+#      chosen as "files whose grammar is fundamentally KEY=VALUE or
+#      KEY: VALUE pairs, where the entropy heuristic's key-name signal is
+#      directly applicable") -> BOTH redact_config_line per line AND the
+#      global redact() over the whole file. Deliberately layered rather
+#      than line-level-only: redact_config_line's KEY=VALUE grammar does
+#      not recognize JSON's quoted keys (`"API_SECRET": "..."`) or values
+#      nested inside YAML/TOML structures beyond one level, so relying on
+#      it alone would silently miss a high-precision-pattern secret (e.g.
+#      an AWS key) embedded in exactly those shapes -- confirmed by testing
+#      before writing this: a quoted-key line like
+#      `"API_SECRET": "Zx9p..."` does not match the KEY=VALUE regex and
+#      passes through redact_config_line completely untouched. The global
+#      pass is what still catches it. Running both is strictly safer than
+#      either alone and the cost is negligible (a handful of extra regex
+#      passes per config file).
+#   3. Everything else (source, docs, READMEs, unrecognized extensions) ->
+#      global redact() only. This is what catches a stray secret pasted
+#      into a README code block or hardcoded in source -- the scenario the
+#      Task 20 test brief itself uses as its worked example.
+#
+# Binary and unreadable files contribute nothing (skip, don't crash) -- the
+# same "expected messiness" posture as every other content reader in this
+# scanner (fsutil's guards are reused here, not re-implemented).
+
+_CONFIG_LIKE_EXTENSIONS = frozenset({"ini", "cfg", "yaml", "yml", "toml", "json"})
+
+
+def _is_config_like_filename(relpath: str) -> bool:
+    suffix = Path(relpath).suffix  # includes leading dot, empty if none
+    return bool(suffix) and suffix[1:].lower() in _CONFIG_LIKE_EXTENSIONS
+
+
+def _read_text_guarded(root: Path, relpath: str) -> Union[str, None]:
+    """Read ``relpath``'s text via the shared binary/size guards.
+
+    Mirrors ``imports_py._read_source_guarded`` / ``stubs._read_text_guarded``:
+    returns ``None`` (never raises) for binary, missing, or otherwise
+    unreadable files.
+    """
+    abs_path = root / relpath
+    if is_binary(abs_path):
+        return None
+    try:
+        with open(abs_path, "rb") as handle:
+            raw = handle.read(MAX_READ_BYTES)
+    except OSError:
+        return None
+    return raw.decode("utf-8", "replace")
+
+
+def _merge_counts(total: Dict[str, int], addition: Dict[str, int]) -> None:
+    for type_name, n in addition.items():
+        total[type_name] = total.get(type_name, 0) + n
+
+
+def scan_and_redact_repo_text(root: StrPath, files: List[str]) -> Dict[str, Any]:
+    """Apply the full redaction pipeline across ``files`` and aggregate results.
+
+    This is the Task 20 "every artifact boundary" wiring: for each file in
+    ``files``, routes its content through the appropriate combination of
+    :func:`config_keys_only`, :func:`redact_config_line`, and :func:`redact`
+    based on the filename (see the section comment above this function for
+    the exact routing table and rationale), so that nothing entering
+    ``repo-map.json`` or the rendered guide can carry a secret value that
+    any of those functions would have caught.
+
+    Args:
+        root: Repository root that ``files`` are relative to.
+        files: POSIX, root-relative file paths (as from
+            :func:`repomapper.scan.inventory.list_files`).
+
+    Returns:
+        A dict with two keys, matching the design doc's schema (§6) field
+        names:
+
+        - ``"secrets_redacted"``: ``{"count": int, "by_type": {type: int}}``
+          -- aggregated across every file and every redaction function that
+          ran (the global pattern redactor, the per-line entropy redactor,
+          and the sensitive-file keys-only extractor, which also
+          contributes to the ``count`` under ``"entropy"`` for each value it
+          discarded -- a discarded value is still a redaction event for
+          accounting purposes even though ``config_keys_only`` never
+          constructs a ``‹redacted:...›`` replacement string for it).
+        - ``"config_files"``: ``{relpath: [key, ...]}`` -- for every
+          sensitive file (matched via :func:`config_keys_only`'s own
+          filename patterns) that yielded at least one recognized
+          ``KEY=VALUE`` line, its extracted key names. Files with no
+          recognized key/value lines (or that are not sensitive filenames
+          at all) do not appear as keys in this dict.
+
+        Binary, missing, or otherwise unreadable files contribute nothing
+        to either field and never raise -- consistent with every other
+        content reader in this scanner.
+    """
+    root_path = Path(root)
+    total_counts: Dict[str, int] = {}
+    config_files: Dict[str, List[str]] = {}
+
+    for relpath in files:
+        text = _read_text_guarded(root_path, relpath)
+        if text is None:
+            continue
+
+        if _is_sensitive_filename(relpath):
+            keys = config_keys_only(relpath, text)
+            if keys:
+                config_files[relpath] = keys
+                # A discarded value is a redaction event even though
+                # config_keys_only never builds a replacement token for it
+                # -- tallied under "entropy" (the same type name
+                # redact_config_line uses for its own key-scoped
+                # redactions) so the aggregate count reflects every value
+                # this pipeline kept out of the artifact, not only the ones
+                # that happened to flow through a function that literally
+                # writes a ‹redacted:...› marker.
+                total_counts[ENTROPY] = total_counts.get(ENTROPY, 0) + len(keys)
+            continue
+
+        if _is_config_like_filename(relpath):
+            redacted_lines = []
+            for line in text.splitlines():
+                redacted_line, line_counts = redact_config_line(line)
+                redacted_lines.append(redacted_line)
+                _merge_counts(total_counts, line_counts)
+            text = "\n".join(redacted_lines)
+
+        _, global_counts = redact(text)
+        _merge_counts(total_counts, global_counts)
+
+    return {
+        "secrets_redacted": {
+            "count": sum(total_counts.values()),
+            "by_type": total_counts,
+        },
+        "config_files": config_files,
+    }
