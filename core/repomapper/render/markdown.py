@@ -1,10 +1,19 @@
-"""Inline Markdown spans -> HTML (Task 28).
+"""Inline Markdown spans -> HTML (Task 28), plus the shared ``slugify`` helper.
 
 This module renders the small subset of inline Markdown this project's
 guides use: code spans, **bold**, *italic*, and [text](url) links. It does
 not touch block-level constructs (headings, paragraphs, lists, fences,
 tables) -- see ``repomapper.render.blocks`` for those; ``render_markdown``
 there calls back into ``render_inline`` for the text inside each block.
+
+It also defines ``slugify``, used by both ``repomapper.render.blocks``
+(to give ``<h2>``/``<h3>`` elements a matching ``id="..."``) and
+``repomapper.render.nav`` (to build the ``href="#..."`` anchors that must
+target those same ids). ``slugify`` lives here -- the lowest-level module
+in this package, with no dependency on either of those -- specifically so
+both can import it without a circular import, and so there is exactly one
+place the slugging scheme is defined; the anchors and heading ids can never
+drift out of sync because they are the same function call.
 
 Precedence order (this is the one thing to get right in a hand-rolled
 inline-markdown renderer, and the classic source of subtle bugs):
@@ -96,3 +105,30 @@ def render_inline(text: str) -> str:
         re.escape("\x00CODE_SPAN_" + token + "_") + r"(?P<index>\d+)" + re.escape("\x00")
     )
     return placeholder_re.sub(_restore_code_span, linked)
+
+
+_MD_SPAN_MARKERS_RE = re.compile(r"[`*_\[\]()]")
+_HTML_TAG_RE = re.compile(r"<[^>]*>")
+_NON_ALNUM_RUN_RE = re.compile(r"[^a-z0-9]+")
+
+
+def slugify(text: str) -> str:
+    """Turn heading text into a URL-safe, lowercase-hyphenated slug.
+
+    Used for both the ``id`` attribute ``render_markdown`` puts on ``<h2>``/
+    ``<h3>`` elements and the ``href="#..."`` anchors ``build_nav`` emits --
+    calling this same function from both call sites is what keeps them from
+    ever drifting apart (see the module docstring).
+
+    Steps: strip any HTML tags and Markdown span markers (backticks,
+    asterisks, underscores, link brackets/parens) from the raw heading text
+    first -- a slug should read as plain words, not carry literal markup
+    characters -- then lowercase, then collapse every run of one-or-more
+    non-alphanumeric characters into a single ``-``, then strip any leading
+    or trailing ``-``.
+    """
+    without_tags = _HTML_TAG_RE.sub("", text)
+    without_markers = _MD_SPAN_MARKERS_RE.sub("", without_tags)
+    lowered = without_markers.lower()
+    hyphenated = _NON_ALNUM_RUN_RE.sub("-", lowered)
+    return hyphenated.strip("-")
