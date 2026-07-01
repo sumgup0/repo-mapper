@@ -1,11 +1,14 @@
-"""Assemble the full "detail" tier of ``repo-map.json`` from M1-M4 scanners.
+"""Assemble the two-tier ``repo-map.json`` payload (detail + summary) from M1-M4.
 
 This is the Milestone 5 orchestration layer (design doc §6): every prior
 milestone module produces a locally-sensible but independently-shaped
 result, and ``build_detail`` is where those shapes get reconciled into the
-single flat structure the schema expects. Two reconciliation jobs are
-called out explicitly in the implementation plan's M5 integration notes and
-are handled here, not upstream:
+single flat "detail" structure the schema expects; ``summarize`` then
+derives the compact "summary" tier from that detail dict, and
+``estimate_tokens`` gives both tiers (and Task 23's truncation logic) a
+cheap, deterministic size estimate. Two reconciliation jobs for the detail
+tier are called out explicitly in the implementation plan's M5 integration
+notes and are handled here, not upstream:
 
 1. **Warnings-shape normalization.** ``manifests.py`` embeds a
    ``warnings: List[str]`` key *inside* each per-manifest result dict;
@@ -44,6 +47,7 @@ independently useful here anyway (it feeds ``modules[]`` grouping).
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Any, Dict, List, Union
@@ -303,4 +307,107 @@ def build_detail(root: StrPath, ref: str) -> Dict[str, Any]:
         "secrets_redacted": redaction["secrets_redacted"],
         "ignored_paths": sorted(DEFAULT_IGNORES),
         "warnings": warnings,
+    }
+
+
+# --- Summary tier + token estimator (Task 22) -------------------------------
+#
+# Placement note: both functions live in this module rather than a separate
+# ``layering.py``. ``summarize`` is a pure, small transform of exactly the
+# dict ``build_detail`` returns -- it has no independent state or scanning
+# logic of its own, so splitting it into another file would mean two modules
+# that must always change in lockstep (any new detail key a summary should
+# reflect touches both), for no reuse benefit today. ``estimate_tokens`` is
+# smaller still and used by both ``summarize``'s own size-comparison story
+# and Task 23's truncation loop; keeping it next to ``summarize`` keeps the
+# "compact tier" concerns (what goes in the summary, how big is either tier)
+# together. If a future milestone grows enough independent layering logic
+# (e.g. multiple summary variants, a caching layer) to justify a dedicated
+# module, this can be split out then without churning ``build_detail`` itself.
+
+
+def estimate_tokens(obj: Any) -> int:
+    """Roughly estimate the token count of ``obj`` once JSON-serialized.
+
+    Formula (documented per Task 22's brief): ``len(json.dumps(obj)) // 4``
+    -- integer (floor) division, so a serialized size under 4 characters
+    estimates to ``0`` tokens rather than rounding up. This is a coarse,
+    deliberately cheap approximation (roughly "4 characters per token" is a
+    commonly cited rule of thumb for English-ish/JSON-ish text with typical
+    LLM tokenizers) -- not a call into any real tokenizer, since this
+    estimate only needs to be good enough to drive a truncation *decision*
+    (Task 23), not to be an exact token count. ``json.dumps`` is called with
+    its default arguments (no ``indent``, default separators), matching how
+    the estimate is used relative to ``summarize``'s own size comparison.
+    """
+    return len(json.dumps(obj)) // 4
+
+
+def _edge_counts_by_resolution(import_edges: List[Dict[str, Any]]) -> Dict[str, int]:
+    """Tally ``import_edges[]`` by ``resolution`` (resolved/unresolved/external).
+
+    Lets an agent see the shape of the import graph (how much of it is
+    solid vs. under-drawn, per design §3 C4) without loading the full
+    ``import_edges[]`` detail list -- the entire point of a summary tier.
+    """
+    counts: Dict[str, int] = {}
+    for edge in import_edges:
+        resolution = edge["resolution"]
+        counts[resolution] = counts.get(resolution, 0) + 1
+    return {resolution: counts[resolution] for resolution in sorted(counts)}
+
+
+def _language_loc_summary(languages: Dict[str, Dict[str, int]]) -> Dict[str, Dict[str, int]]:
+    """Pass through ``languages{}`` as-is for the summary tier.
+
+    ``languages{}`` (from ``language_stats``) is already a compact
+    per-language ``{files, loc}`` aggregate -- there is nothing further to
+    compress here, so the summary carries the same dict rather than
+    reconstructing an equivalent one. Kept as its own function (rather than
+    inlined in ``summarize``) so each summary field has one clearly-named
+    place to look, matching the rest of this module's style.
+    """
+    return languages
+
+
+def summarize(detail: Dict[str, Any]) -> Dict[str, Any]:
+    """Produce the compact "summary" tier of ``repo-map.json`` from ``detail``.
+
+    Required fields (Task 22's brief: "module list, entrypoints,
+    language/LOC counts, edge counts, stub count"):
+
+    - ``modules``: the same ``modules[]`` grouping ``build_detail`` computed
+      (module name + its file list) -- an agent can see the repo's
+      top-level subsystems without loading ``files[]``.
+    - ``entrypoints``: ``detail["entrypoints"]`` unchanged -- already compact
+      (``{path, kind, evidence}`` per entry, no per-file minutiae to strip).
+    - ``languages``: ``detail["languages"]`` unchanged -- already the
+      per-language ``{files, loc}`` aggregate; nothing to compress further.
+    - ``edge_counts``: ``import_edges[]`` tallied by ``resolution`` (see
+      ``_edge_counts_by_resolution``) instead of the full edge list.
+    - ``stub_count``: ``len(detail["stubs"])`` instead of the full stub list.
+
+    This is intentionally *not* a byte-for-byte copy of any detail-tier
+    list except ``entrypoints``/``modules``/``languages`` (already compact);
+    ``import_edges[]`` and ``stubs[]`` are specifically the two detail lists
+    this function collapses to counts, since those are the ones most likely
+    to be large (one entry per import statement / per stub marker) relative
+    to what a first-pass agent needs to know ("how big is the import graph,"
+    "how many stubs exist") before deciding whether to drill into the full
+    detail tier at all.
+
+    The result is always meaningfully smaller, serialized, than ``detail``
+    itself (verified by the test suite): the two fields most proportional
+    to repo size (``import_edges[]``, ``stubs[]``) are reduced to
+    fixed-size counts, and every other schema-detail field (``files[]``,
+    ``manifests[]``, ``config_files[]``, ``tests``, ``secrets_redacted``,
+    ``ignored_paths``, ``warnings``) is omitted entirely -- the summary
+    tier's whole purpose is to be loadable without pulling in the rest.
+    """
+    return {
+        "modules": detail["modules"],
+        "entrypoints": detail["entrypoints"],
+        "languages": _language_loc_summary(detail["languages"]),
+        "edge_counts": _edge_counts_by_resolution(detail["import_edges"]),
+        "stub_count": len(detail["stubs"]),
     }
