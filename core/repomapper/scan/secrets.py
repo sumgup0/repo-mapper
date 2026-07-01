@@ -1,17 +1,23 @@
-"""High-precision secret redaction: global patterns for well-known credential
-shapes.
+"""Secret redaction: high-precision global patterns plus key-scoped entropy.
 
 Design doc §3 C1 mandates redact-by-default: secrets that leak into
 ``repo-map.json`` or the rendered guide are an irreversible credential
 disclosure, because both artifacts are meant to be shared and reviewed. This
-module is the first of the scanner's two redaction tiers ("(a) high-precision
-patterns applied globally" per §3 C1) -- patterns here are deliberately
-narrow and unambiguous (a fixed vendor prefix plus a well-known character
-shape), so they can be applied to *any* text -- READMEs, source, docs -- with
-a near-zero false-positive rate. The fuzzy, key-scoped entropy heuristic that
-trades some precision for recall on generic-looking secrets lives in
-``redact_config_line``/``config_keys_only`` (Task 19), which is deliberately
-*not* applied globally, precisely because it is not precise enough for that.
+module implements both of the scanner's redaction tiers (§3 C1):
+
+- **(a) High-precision patterns applied globally** -- :func:`redact`.
+  Patterns are deliberately narrow and unambiguous (a fixed vendor prefix
+  plus a well-known character shape), so they can be applied to *any* text
+  -- READMEs, source, docs -- with a near-zero false-positive rate.
+- **(b) The fuzzy high-entropy heuristic, scoped to suspicious keys/files**
+  -- :func:`redact_config_line` (line-level, conditional redaction) and
+  :func:`config_keys_only` (whole-file, unconditional value discard for
+  ``.env*``/key-material files). This tier trades some precision for recall
+  on generic-looking secrets that (a)'s exact patterns cannot recognize
+  (e.g. an opaque high-entropy string under ``API_SECRET``), which is
+  exactly why it is deliberately **not** applied globally the way (a) is --
+  doing so would redact every UUID and commit hash in the repo (§3 C1's own
+  stated false-positive concern) and make the config summary useless.
 
 Failure-mode asymmetry: a missed secret here is a security incident (the
 value ends up verbatim in a shareable artifact); an over-redacted false
@@ -46,8 +52,11 @@ section for the pinned regression tests.
 
 from __future__ import annotations
 
+import math
 import re
-from typing import Dict, List, Tuple
+from collections import Counter
+from pathlib import Path
+from typing import Dict, List, Tuple, Union
 
 # --- High-precision patterns -------------------------------------------
 #
@@ -198,3 +207,232 @@ def redact(text: str) -> Tuple[str, Dict[str, int]]:
             counts[type_name] = counts.get(type_name, 0) + n
     text = _redact_pem_blocks(text, counts)
     return text, counts
+
+
+# --- Key-scoped entropy heuristic (tier b) ----------------------------------
+#
+# This tier exists because tier (a)'s exact patterns cannot recognize a
+# generic-looking secret with no distinctive vendor prefix -- an opaque
+# random string assigned to `API_SECRET` in a config file looks, byte for
+# byte, like any other string unless you also look at *where* it is (the key
+# name) or *how random* it is (its entropy). Both signals are individually
+# weak (a suspicious key name alone proves nothing about the value; a
+# high-entropy value alone is indistinguishable from a UUID or commit hash),
+# so they are combined: only a suspicious key name is allowed to trigger the
+# entropy/length check at all, and only a value that also looks random or
+# long enough is actually redacted. This keeps a benign key's value (a UUID,
+# a commit hash, a build number) intact even though its raw length or
+# entropy might otherwise cross the same threshold -- see
+# ``test_shannon_entropy_uuid_below_threshold`` /
+# ``test_benign_key_uuid_value_preserved`` for the concrete worked example
+# from the design doc.
+
+ENTROPY = "entropy"
+
+# Key names considered "suspicious enough that its value deserves scrutiny."
+# Matched case-insensitively, as a substring (not an anchored full-key
+# match), since real-world config keys embed these words inside longer names
+# (`STRIPE_API_SECRET`, `dbPasswordHash`, `OAUTH_CLIENT_SECRET`) as often as
+# they equal them outright.
+SUSPICIOUS_KEY_PATTERN = re.compile(
+    r"(secret|key|token|pwd|password|passwd|credential|api[_-]?key)", re.IGNORECASE
+)
+
+# Minimum value length, independent of entropy, that alone is enough to
+# treat a suspicious key's value as secret-shaped (per task spec: `len(value)
+# >= 20 OR entropy >= 4.0`). A short suspicious-keyed value (`API_KEY=abc`)
+# is left alone -- the key name alone is not sufficient evidence; the value
+# also has to look like it could plausibly be a real credential.
+_MIN_SUSPICIOUS_VALUE_LEN = 20
+
+# Shannon-entropy threshold (bits per character) above which a value is
+# treated as "looks random enough to be a generated secret," independent of
+# length. 4.0 sits between typical structured/hex-ish identifiers (a UUID's
+# hex+dash alphabet measures ~3.4 bits/char, comfortably below this) and
+# typical generated secrets (mixed-case alphanumeric API keys commonly land
+# in the 4.5-6.0 bits/char range) -- this is the literal threshold specified
+# in the design doc / implementation plan (§3 C1, Task 19), which already
+# reflects a considered choice between false-positive and false-negative
+# rates for this exact use case; not re-derived here.
+_ENTROPY_THRESHOLD = 4.0
+
+# A KEY=VALUE or KEY: VALUE -shaped line. Deliberately permissive about the
+# key (allows the common `export KEY=...` shell/`.env` convention by not
+# anchoring the key to the start of the match, only requiring it be the last
+# whitespace-delimited token before the separator) and splits on the FIRST
+# '=' or ':' only, so a value that itself contains either character (e.g.
+# base64 padding "==", or a URL value with a scheme colon) is captured
+# whole rather than truncated. A line is only recognized as KEY=VALUE-shaped
+# at all if it does not start with '#' (comments are never parsed as
+# assignments, regardless of what they contain) and the key portion looks
+# like a real identifier (letters/digits/underscore/dash only) -- this is
+# what excludes ordinary prose ("just some text: more text") and code
+# ("def foo():") from being misparsed as a config line.
+_COMMENT_LINE_RE = re.compile(r"^\s*#")
+_KEY_VALUE_LINE_RE = re.compile(
+    r"^\s*(?:export\s+)?([A-Za-z0-9_.-]+)\s*[:=]\s*(.*)$"
+)
+
+
+def shannon_entropy(s: str) -> float:
+    """Return the Shannon entropy of ``s``, in bits per character.
+
+    Standard formula: ``-sum(p * log2(p) for p in symbol_frequencies)``,
+    where ``p`` is each distinct character's relative frequency in ``s``.
+    Returns ``0.0`` for an empty string (rather than raising on
+    ``log2(0)``) and for any string made of a single repeated character
+    (zero uncertainty either way).
+    """
+    if not s:
+        return 0.0
+    length = len(s)
+    counts = Counter(s)
+    return -sum(
+        (count / length) * math.log2(count / length) for count in counts.values()
+    )
+
+
+def _strip_matching_quotes(value: str) -> str:
+    """Strip one layer of matching single/double quotes around ``value``.
+
+    ``.env``/YAML/ini-style files near-universally allow (and often require,
+    for values containing spaces) wrapping a value in quotes -- e.g.
+    ``API_SECRET="Zx9p..."``. Stripping them before the length/entropy check
+    measures the actual secret's characteristics rather than the syntactic
+    wrapper's, which is the more correct interpretation of "the value" in
+    either direction (a wrapped short value should not be padded past the
+    length threshold by its quotes; a wrapped long value should not be
+    shorted below it either). Only a single matching pair is stripped (not
+    repeatedly), and only when both the leading and trailing character are
+    present and match -- an unbalanced or absent quote is left as-is.
+    """
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        return value[1:-1]
+    return value
+
+
+def _parse_key_value_line(line: str) -> Union[Tuple[str, str], None]:
+    """Parse a ``KEY=VALUE``/``KEY: VALUE``-shaped line into ``(key, value)``.
+
+    Returns ``None`` for anything that is not recognizably a single
+    assignment: comments (``#``-prefixed), blank/whitespace-only lines, and
+    lines with no ``=``/``:`` separator at all (ordinary prose, code, etc.).
+    The returned ``value`` has one layer of surrounding quotes stripped (see
+    ``_strip_matching_quotes``) but is otherwise exactly what followed the
+    first separator, untrimmed of anything else.
+    """
+    if _COMMENT_LINE_RE.match(line) or not line.strip():
+        return None
+    match = _KEY_VALUE_LINE_RE.match(line)
+    if not match:
+        return None
+    key, value = match.group(1), match.group(2)
+    return key, _strip_matching_quotes(value.strip())
+
+
+def _looks_secret_shaped(value: str) -> bool:
+    return len(value) >= _MIN_SUSPICIOUS_VALUE_LEN or shannon_entropy(value) >= _ENTROPY_THRESHOLD
+
+
+def redact_config_line(line: str) -> Tuple[str, Dict[str, int]]:
+    """Redact ``line`` if it is a suspicious-key assignment with a
+    secret-shaped value.
+
+    Parses ``line`` as ``KEY=VALUE`` or ``KEY: VALUE`` (see
+    ``_parse_key_value_line`` for the exact grammar, including the
+    ``export KEY=...`` convention). If parsing fails (the line is a
+    comment, blank, or not assignment-shaped at all), ``line`` is returned
+    completely unchanged with an empty counts dict -- this function never
+    guesses at content it cannot confidently parse as a single assignment.
+
+    When the line does parse, the value is redacted (replaced with
+    ``‹redacted:entropy›``, appended after the key/separator exactly as
+    written) **only if both**:
+
+    1. The key matches :data:`SUSPICIOUS_KEY_PATTERN` (contains
+       ``secret``/``key``/``token``/``pwd``/``password``/``passwd``/
+       ``credential``/``api[_-]?key``, case-insensitively), **and**
+    2. The value looks secret-shaped: ``len(value) >= 20`` **or**
+       :func:`shannon_entropy` ``(value) >= 4.0``.
+
+    Both conditions are required. A suspicious key with a short,
+    low-entropy value (``API_KEY=abc``) is left alone -- the key name alone
+    is not sufficient evidence. Symmetrically, and this is the load-bearing
+    false-positive guard: a **non-suspicious** key's value is *never*
+    touched regardless of its length or entropy -- a UUID or commit hash
+    under a benign key (``commit=550e8400-...``) survives completely
+    unchanged, because condition 1 alone already fails for it, so condition
+    2 is never even evaluated. Lines that are not ``KEY=VALUE``-shaped at
+    all pass through completely untouched.
+    """
+    parsed = _parse_key_value_line(line)
+    if parsed is None:
+        return line, {}
+    key, value = parsed
+    if not SUSPICIOUS_KEY_PATTERN.search(key):
+        return line, {}
+    if not _looks_secret_shaped(value):
+        return line, {}
+    separator_match = re.search(r"[:=]", line)
+    prefix = line[: separator_match.end()] if separator_match else line
+    return f"{prefix} {_REDACTED_TOKEN.format(type_name=ENTROPY)}", {ENTROPY: 1}
+
+
+# --- Sensitive-file keys-only extraction ------------------------------------
+#
+# Per design §3 C1: "Never read value-bodies of .env*, *.pem/.key/.p12/.pfx,
+# id_rsa*, *.keystore; record key names only." This is a stronger guarantee
+# than redact_config_line's conditional redaction -- for these specific
+# file-type patterns, EVERY value is discarded unconditionally (not even
+# entropy-checked), because a file that is *itself* a secret-material file
+# (an actual private key, an actual .env) is not a place where "some values
+# are safe to keep" is a defensible default; the safe default is "no values
+# from this file ever appear in an artifact, full stop."
+
+_SENSITIVE_FILENAME_PATTERNS: List["re.Pattern[str]"] = [
+    re.compile(r"^\.env(\..*)?$", re.IGNORECASE),  # .env, .env.local, .env.production, ...
+    re.compile(r".*\.pem$", re.IGNORECASE),
+    re.compile(r".*\.key$", re.IGNORECASE),
+    re.compile(r"^id_rsa(\..*)?$", re.IGNORECASE),  # id_rsa, id_rsa.pub
+    re.compile(r".*\.keystore$", re.IGNORECASE),
+    re.compile(r".*\.p12$", re.IGNORECASE),
+    re.compile(r".*\.pfx$", re.IGNORECASE),
+]
+
+
+def _is_sensitive_filename(relpath: str) -> bool:
+    name = Path(relpath).name
+    return any(pattern.match(name) for pattern in _SENSITIVE_FILENAME_PATTERNS)
+
+
+def config_keys_only(relpath: str, text: str) -> List[str]:
+    """Return only the key names from ``text``, for sensitive-file types.
+
+    Applies to files matching the patterns design §3 C1 calls out by name:
+    ``.env`` and its variants (``.env.local``, ``.env.production``, ...),
+    ``*.pem``, ``*.key``, ``id_rsa``/``id_rsa.pub`` (and other
+    ``id_rsa.*`` variants), ``*.keystore``, ``*.p12``, ``*.pfx`` -- matched
+    against ``relpath``'s basename, case-insensitively. For any other
+    filename, this function is not the applicable guard (whole-file secret
+    scanning for those goes through ``redact``/``redact_config_line``
+    instead) and it returns ``[]`` without inspecting ``text`` at all.
+
+    For a recognized sensitive file, every line is parsed the same way as
+    ``redact_config_line`` (``KEY=VALUE``/``KEY: VALUE``, ``#`` comments and
+    blank lines skipped, ``export KEY=...`` recognized) but **unconditionally
+    discards the value** for every line, regardless of the key's name or the
+    value's length/entropy -- this is deliberately not gated the way
+    ``redact_config_line`` is, per §3 C1's "never read value-bodies" for
+    these specific file types. Keys are returned in file order (not sorted)
+    since this is meant to read as "the keys as they appear in the file,"
+    matching how a human would skim a ``.env`` file's shape; determinism
+    still holds because the input file's line order is itself fixed.
+    """
+    if not _is_sensitive_filename(relpath):
+        return []
+    keys: List[str] = []
+    for line in text.splitlines():
+        parsed = _parse_key_value_line(line)
+        if parsed is not None:
+            keys.append(parsed[0])
+    return keys
