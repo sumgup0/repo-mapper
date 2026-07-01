@@ -163,7 +163,7 @@ Versioned (`schema_version`). Fields:
 - **Two-tier layout:** a compact `summary` (modules, entrypoints, language/LOC counts, edge counts) the agent loads first, plus a `detail` (full `files[]`, `import_edges[]`, …) pulled per-section — large maps never enter context whole. A token ceiling prunes the detail tier (drop file-level minutiae; keep modules/entrypoints/classes) and sets `truncation_applied`.
 - `files[]`: `{path, lang, size_bytes, loc?, is_test, is_config, is_entrypoint}`
 - `languages{}`: lang → file count / LOC (by extension)
-- `entrypoints[]`: `{path, kind(cli|server|main|build), evidence}`
+- `entrypoints[]`: `{path, kind(cli|server|main), evidence}` *(descoped from v1: a `build` kind was originally sketched here but no detector produces it and nothing downstream consumes it — dropped rather than left as an unfulfilled promise; a Makefile/CI-entrypoint detector can reintroduce it later if a real need appears, per M2 code review)*
 - `manifests[]`: `{path, ecosystem, declared_dependencies[], scripts?}` *(parsed — reliable)*
 - `config_files[]`: `{path, kind}` *(keys only; values redacted)*
 - `tests`: `{frameworks[], test_dirs[], test_files[]}`
