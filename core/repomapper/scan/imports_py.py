@@ -11,8 +11,48 @@ Under-drawing is always preferred to asserting a false dependency.
 
 from __future__ import annotations
 
-from pathlib import PurePosixPath
-from typing import Dict, List
+import ast
+import os
+import sys
+from pathlib import Path, PurePosixPath
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+from .fsutil import MAX_READ_BYTES, is_binary
+from .languages import detect_language
+
+StrPath = Union[str, "os.PathLike[str]"]
+
+# ``sys.stdlib_module_names`` is only available on Python 3.10+. On 3.9 we
+# fall back to a hand-maintained, non-exhaustive-but-reasonable set of common
+# top-level stdlib module names (per task brief), so "import os" still
+# classifies as "external" rather than "unresolved" on the floor Python
+# version this tool supports (design D8: stdlib-only, >=3.9).
+_STDLIB_FALLBACK: frozenset = frozenset(
+    {
+        "os", "sys", "re", "json", "io", "typing", "pathlib", "subprocess",
+        "collections", "itertools", "functools", "math", "random", "datetime",
+        "time", "logging", "argparse", "unittest", "abc", "enum", "dataclasses",
+        "contextlib", "threading", "multiprocessing", "socket", "http",
+        "urllib", "xml", "sqlite3", "hashlib", "base64", "textwrap", "shutil",
+        "tempfile", "glob", "csv", "configparser", "warnings", "traceback",
+        "copy", "pickle", "struct", "string", "ast", "inspect", "importlib",
+        "dis", "gc", "weakref", "operator", "queue", "heapq", "bisect",
+        "array", "decimal", "fractions", "statistics", "uuid", "secrets",
+        "platform", "getpass", "ctypes",
+    }
+)
+
+
+def _stdlib_module_names() -> frozenset:
+    """Return the set of top-level stdlib module names for this interpreter.
+
+    Uses ``sys.stdlib_module_names`` (3.10+) when available; falls back to a
+    hand-maintained approximate set on 3.9 (see ``_STDLIB_FALLBACK``).
+    """
+    names = getattr(sys, "stdlib_module_names", None)
+    if names is not None:
+        return frozenset(names)
+    return _STDLIB_FALLBACK
 
 
 def _dotted_module_name(relpath: str) -> str:
@@ -52,3 +92,278 @@ def build_module_map(files: List[str]) -> Dict[str, str]:
             continue
         module_map[_dotted_module_name(relpath)] = relpath
     return module_map
+
+
+def _importing_package(relpath: str) -> str:
+    """The dotted package that "contains" the module at ``relpath``.
+
+    This is the base a relative import with ``level=1`` resolves against
+    (PEP 328: level 1 means "the package containing the current module").
+    A package's own ``__init__.py`` *is* that package, so for an
+    ``__init__.py`` the containing package is the module's own dotted name
+    (no segment stripped); for an ordinary module, it is the dotted name with
+    its last segment removed (the module's parent package).
+    """
+    module_name = _dotted_module_name(relpath)
+    if relpath.endswith("/__init__.py") or relpath == "__init__.py":
+        return module_name
+    if "." not in module_name:
+        return ""  # a top-level module has no containing package
+    return module_name.rsplit(".", 1)[0]
+
+
+def _climb_packages(package: str, level: int) -> Optional[str]:
+    """Strip ``level - 1`` additional dotted segments from ``package``.
+
+    ``level=1`` is "this module's own containing package" (no further
+    climbing — the caller already passed ``_importing_package``'s result).
+    ``level=2`` climbs one package higher, ``level=N`` climbs ``N - 1``
+    higher. Returns ``None`` (never a guess) if the climb runs past the root
+    package — e.g. a level-3 relative import from a top-level module has
+    nowhere left to climb to.
+    """
+    segments = package.split(".") if package else []
+    strip = level - 1
+    if strip > len(segments):
+        return None  # climbed past the root; cannot resolve, must not guess
+    remaining = segments[: len(segments) - strip] if strip else segments
+    return ".".join(remaining)
+
+
+def _resolve_dotted(
+    base: str, module_map: Dict[str, str]
+) -> Tuple[Optional[str], bool]:
+    """Resolve a fully-dotted module path against ``module_map``.
+
+    Returns ``(to_path, found)``. Used for ``ast.Import`` (exact match only
+    — see ``_resolve_import_alias`` for why no parent fallback is applied
+    there) and as the "does this exact dotted path exist" building block for
+    ``ast.ImportFrom``'s submodule-vs-package resolution.
+    """
+    path = module_map.get(base)
+    return (path, True) if path is not None else (None, False)
+
+
+def _classify_unresolved_or_external(
+    top_level: str, stdlib_names: frozenset
+) -> Tuple[str, str]:
+    """Classify a dotted specifier that did not resolve in ``module_map``.
+
+    ``top_level`` is the specifier's first dotted segment, which is what
+    Python actually looks up on ``sys.path``/stdlib regardless of how many
+    further segments follow.
+    """
+    if top_level in stdlib_names:
+        return "external", "high"
+    return "unresolved", "high"
+
+
+def _resolve_import_alias(
+    alias_name: str, module_map: Dict[str, str], stdlib_names: frozenset
+) -> Tuple[Optional[str], str, str]:
+    """Resolve a single ``ast.Import`` alias (e.g. ``"pkg.a"`` from ``import pkg.a``).
+
+    Exact match against ``module_map`` only — deliberately **no** fallback to
+    a parent package. ``import pkg.a`` is only valid Python if ``pkg.a`` is
+    genuinely an importable submodule; if it is not (e.g. ``a`` is merely a
+    name defined inside ``pkg/__init__.py``), that statement would fail at
+    runtime, and reporting a "resolved to pkg" edge here would assert a
+    dependency that is not actually what was imported — the exact
+    wrong-but-confident-looking edge this scanner must never produce. This is
+    the key asymmetry vs. ``ast.ImportFrom``, where ``from pkg import a`` is
+    valid whether ``a`` is a submodule *or* an attribute of ``pkg`` itself.
+    """
+    to_path, found = _resolve_dotted(alias_name, module_map)
+    if found:
+        return to_path, "resolved", "high"
+    top_level = alias_name.split(".", 1)[0]
+    resolution, confidence = _classify_unresolved_or_external(top_level, stdlib_names)
+    return None, resolution, confidence
+
+
+def _resolve_from_import_name(
+    base: str, name: str, module_map: Dict[str, str], stdlib_names: frozenset
+) -> Tuple[Optional[str], str, str]:
+    """Resolve one imported name from ``from <base> import <name>``.
+
+    Handles the submodule-vs-attribute ambiguity inherent to ``from``
+    imports: ``from pkg import a`` is valid Python whether ``a`` is a
+    submodule (``pkg/a.py``) *or* just a name defined in ``pkg``'s own
+    ``__init__.py`` (a class, function, variable, or re-export) — this cannot
+    be distinguished without executing ``pkg/__init__.py``, which this
+    scanner deliberately never does (§1 non-goals: not a language server).
+
+    Resolution order (submodule match strictly preferred when it exists,
+    since it is the unambiguous case):
+      1. Try ``f"{base}.{name}"`` in ``module_map`` (submodule interpretation)
+         -> resolved, high confidence: unambiguous, ``name`` really is a
+         submodule.
+      2. Else try ``base`` itself in ``module_map`` (package/attribute
+         interpretation: ``name`` is presumably defined inside ``base``'s own
+         file) -> resolved, **low** confidence: the file target is correct
+         *if* ``name`` is really defined there, which is not statically
+         verified.
+      3. Else, if ``base``'s top-level segment is a stdlib module -> external
+         (e.g. ``from os import path``).
+      4. Else -> unresolved. Never guessed.
+    """
+    if not base:
+        # Climbed past the root (see _climb_packages) or otherwise has no
+        # usable base at all -- nothing left to resolve against.
+        return None, "unresolved", "low"
+
+    submodule = f"{base}.{name}"
+    to_path, found = _resolve_dotted(submodule, module_map)
+    if found:
+        return to_path, "resolved", "high"
+
+    to_path, found = _resolve_dotted(base, module_map)
+    if found:
+        return to_path, "resolved", "low"
+
+    top_level = base.split(".", 1)[0]
+    if top_level in stdlib_names:
+        return None, "external", "high"
+    return None, "unresolved", "low"
+
+
+class _EdgeCollector(ast.NodeVisitor):
+    """Walks one module's AST, emitting one edge dict per imported name."""
+
+    def __init__(
+        self,
+        from_path: str,
+        module_map: Dict[str, str],
+        stdlib_names: frozenset,
+    ) -> None:
+        self.from_path = from_path
+        self.module_map = module_map
+        self.stdlib_names = stdlib_names
+        self.own_package = _importing_package(from_path)
+        self.edges: List[Dict[str, Any]] = []
+
+    def _emit(
+        self,
+        raw_specifier: str,
+        to_path: Optional[str],
+        resolution: str,
+        confidence: str,
+    ) -> None:
+        self.edges.append(
+            {
+                "from_path": self.from_path,
+                "to_path": to_path,
+                "raw_specifier": raw_specifier,
+                "lang": "python",
+                "resolution": resolution,
+                "confidence": confidence,
+            }
+        )
+
+    def visit_Import(self, node: ast.Import) -> None:  # noqa: N802 (ast API)
+        for alias in node.names:
+            # alias.name is the specifier exactly as written (e.g. "pkg.a"),
+            # unaffected by an "as" clause, so raw_specifier always reflects
+            # what was actually imported rather than the local bound name.
+            to_path, resolution, confidence = _resolve_import_alias(
+                alias.name, self.module_map, self.stdlib_names
+            )
+            self._emit(alias.name, to_path, resolution, confidence)
+        self.generic_visit(node)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:  # noqa: N802
+        # ast never includes the leading dots in node.module (e.g. for
+        # "from ..other import y", node.module == "other", not "..other"),
+        # so the written-form dot prefix is reconstructed from node.level
+        # separately. written_base is the statement's target exactly as
+        # written -- "" for a plain absolute "from x import y" base "x",
+        # ".", "..other", etc. for relative imports -- and is later joined
+        # to each imported name with a "." *only* when it ends in an actual
+        # module segment, not a bare run of relative dots: "from . import b"
+        # -> ".b" (no extra dot), "from .sib import x" -> ".sib.x".
+        dot_prefix = "." * node.level  # "" for an absolute import (level 0)
+        written_base = f"{dot_prefix}{node.module}" if node.module else dot_prefix
+
+        def raw_specifier_for(name: str) -> str:
+            return f"{written_base}.{name}" if node.module else f"{written_base}{name}"
+
+        if node.level and node.level > 0:
+            base_package = _climb_packages(self.own_package, node.level)
+            if base_package is None:
+                # Climbed past the root -- record one unresolved edge per
+                # imported name rather than silently dropping them.
+                for alias in node.names:
+                    self._emit(raw_specifier_for(alias.name), None, "unresolved", "low")
+                self.generic_visit(node)
+                return
+            base = f"{base_package}.{node.module}" if node.module else base_package
+        else:
+            base = node.module or ""
+
+        for alias in node.names:
+            to_path, resolution, confidence = _resolve_from_import_name(
+                base, alias.name, self.module_map, self.stdlib_names
+            )
+            self._emit(raw_specifier_for(alias.name), to_path, resolution, confidence)
+        self.generic_visit(node)
+
+
+def _read_source_guarded(root: Path, relpath: str) -> Optional[str]:
+    """Read a ``.py`` file's text via the shared binary/size guards.
+
+    Returns ``None`` (never raises) for binary or unreadable files, so the
+    caller can skip them the same way ``fsutil`` guards are used elsewhere in
+    the scanner (e.g. ``entrypoints.py``).
+    """
+    abs_path = root / relpath
+    if is_binary(abs_path):
+        return None
+    try:
+        with open(abs_path, "rb") as handle:
+            raw = handle.read(MAX_READ_BYTES)
+    except OSError:
+        return None
+    return raw.decode("utf-8", "replace")
+
+
+def extract_edges(
+    root: StrPath, files: List[str], module_map: Dict[str, str]
+) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """Extract Python import edges from ``files``, resolved via ``ast``.
+
+    Only files where :func:`~repomapper.scan.languages.detect_language`
+    reports ``"python"`` are parsed (this delegates the "is this a Python
+    file" question to the single shared classifier rather than re-deriving a
+    ``.py`` check here). Each file is read through the same binary/oversize
+    guards as the rest of the scanner and parsed with :func:`ast.parse`; a
+    :class:`SyntaxError` on a single file is recorded as a warning and that
+    file's edges are skipped — the whole run never aborts because one file in
+    a large repo fails to parse (expected messiness, not a crash condition).
+
+    Returns ``(edges, warnings)``. Edges are sorted by ``(from_path,
+    raw_specifier)`` for deterministic output regardless of dict/AST walk
+    order. See the module docstring and the ``_resolve_from_import_name`` /
+    ``_climb_packages`` docstrings for the exact resolution algorithm.
+    """
+    root_path = Path(root)
+    stdlib_names = _stdlib_module_names()
+    edges: List[Dict[str, Any]] = []
+    warnings: List[str] = []
+
+    for relpath in files:
+        if detect_language(relpath) != "python":
+            continue
+        source = _read_source_guarded(root_path, relpath)
+        if source is None:
+            continue  # binary or unreadable; nothing to parse
+        try:
+            tree = ast.parse(source, filename=relpath)
+        except SyntaxError:
+            warnings.append(f"{relpath}: syntax error, imports not extracted")
+            continue
+        collector = _EdgeCollector(relpath, module_map, stdlib_names)
+        collector.visit(tree)
+        edges.extend(collector.edges)
+
+    edges.sort(key=lambda edge: (edge["from_path"], edge["raw_specifier"]))
+    return edges, warnings
