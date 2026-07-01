@@ -267,25 +267,42 @@ def _validate_truncation_conditional_array(
 ) -> List[str]:
     """Shared shape check for the two truncation-conditional arrays
     (``import_edges[]`` and ``manifests[]`` -- see the module docstring's
-    integration note). Both must match the *exact* required-key set for the
-    current ``truncation_applied`` state, not merely a superset of it.
+    integration note). The check is deliberately ASYMMETRIC between the two
+    ``truncation_applied`` states, for a reason discovered by direct
+    reproduction against real ``parse_manifest()`` output (not just
+    synthetic fixtures) -- read on before "simplifying" this back to a
+    single exact-match check on both sides:
 
-    This is stricter than every other item-shape check in this module
-    (which only check for *missing* required fields, allowing extra ones --
-    see ``_validate_config_files``): for ``manifests[]`` specifically, the
-    collapsed shape's key set (``{path, ecosystem}``) is a strict *subset*
-    of the full shape's (``{path, ecosystem, declared_dependencies,
-    scripts}``), so a "missing keys" check alone can never catch a
-    full-shaped manifest incorrectly present in a map that claims
-    ``truncation_applied=True`` -- it has every collapsed-required key and
-    then some, so nothing would ever be reported "missing." An exact-set
-    comparison (``set(item) != collapsed_keys``) catches this the same way
-    it catches genuinely missing keys, without needing a separate
-    "unexpected extra key" pass. ``import_edges[]``'s two shapes are
-    disjoint (no shared keys) so this exact-match check is equivalent to a
-    missing-keys check there, but using the same exact-match logic for both
-    arrays keeps this one function correct for either case rather than
-    relying on that disjointness as an unstated assumption.
+    - **Collapsed-expected side (``truncation_applied is True``): exact-set
+      match.** ``manifests[]``'s collapsed key set (``{path, ecosystem}``)
+      is a strict *subset* of its full key set (``{path, ecosystem,
+      declared_dependencies, scripts}``), so a "missing keys" check alone
+      can never catch a full-shaped manifest incorrectly surviving into a
+      map that claims ``truncation_applied=True`` -- it has every
+      collapsed-required key and then some, so nothing is ever reported
+      "missing." Exact-set comparison (``frozenset(item) != collapsed_keys``)
+      is the only check that catches this.
+
+    - **Full-expected side (``truncation_applied`` is not ``True``): a
+      required-subset check, NOT exact-match.** ``parse_manifest()``'s real
+      output legitimately carries extra keys beyond the four "full" keys on
+      degraded manifests: a malformed ``package.json``/``pom.xml`` sets
+      ``warnings``; the ``tomllib``-absent TOML fallback sets both
+      ``confidence: "low"`` and ``warnings`` (see ``manifests.py``,
+      ``toml_manifests.py``). An earlier version of this function used
+      exact-match on BOTH sides and was verified, by direct reproduction, to
+      wrongly REJECT any map containing such a manifest with
+      ``truncation_applied=False`` -- i.e. it broke the CLI for any repo
+      with so much as one malformed manifest or one TOML manifest parsed
+      without ``tomllib`` (Python <3.11). A subset check
+      (``full_keys.issubset(actual_keys)``) still correctly rejects a
+      collapsed-shaped item masquerading as full (it's missing
+      ``declared_dependencies``/``scripts``, which IS reported as missing),
+      while tolerating legitimate extra fields. ``import_edges[]``'s full
+      shape never carries extras in practice (its six keys are always
+      constructed as a fixed literal, never augmented), so this is
+      behaviorally identical to exact-match there -- no change for that
+      array's coverage.
 
     When ``truncation_applied`` is not itself a bool (already reported by
     the top-level type check), this still defaults to the untruncated
@@ -296,21 +313,27 @@ def _validate_truncation_conditional_array(
     if not isinstance(items, list):
         return []
 
-    required_keys = collapsed_keys if truncation_applied is True else full_keys
-    shape_label = "collapsed (truncated)" if truncation_applied is True else "full (untruncated)"
-
     errors: List[str] = []
     for index, item in enumerate(items):
         if not isinstance(item, dict):
             errors.append(f"{array_label}[{index}] must be an object, got {_type_name(item)}")
             continue
         actual_keys = frozenset(item)
-        if actual_keys != required_keys:
-            errors.append(
-                f"{array_label}[{index}] does not match the {shape_label} shape "
-                f"required for truncation_applied={truncation_applied!r}: "
-                f"expected keys {sorted(required_keys)}, got {sorted(actual_keys)}"
-            )
+        if truncation_applied is True:
+            if actual_keys != collapsed_keys:
+                errors.append(
+                    f"{array_label}[{index}] does not match the collapsed (truncated) shape "
+                    f"required for truncation_applied=True: "
+                    f"expected keys {sorted(collapsed_keys)}, got {sorted(actual_keys)}"
+                )
+        else:
+            if not full_keys.issubset(actual_keys):
+                errors.append(
+                    f"{array_label}[{index}] does not match the full (untruncated) shape "
+                    f"required for truncation_applied={truncation_applied!r}: "
+                    f"missing required keys {sorted(full_keys - actual_keys)} "
+                    f"(has {sorted(actual_keys)})"
+                )
     return errors
 
 

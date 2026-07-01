@@ -123,19 +123,22 @@
         },
         "manifests": {
           "type": "array",
-          "description": "Parsed dependency manifests. ITEM SHAPE DEPENDS ON truncation_applied (see that property): full {path, ecosystem, declared_dependencies, scripts} when truncation_applied is false; collapsed {path, ecosystem} when true. This schema permissively accepts either shape via oneOf, since draft-07 cannot reference the sibling truncation_applied field to make this conditional precise -- repomapper.scan.validate.validate() enforces the real, branched requirement.",
+          "description": "Parsed dependency manifests. ITEM SHAPE DEPENDS ON truncation_applied (see that property): full {path, ecosystem, declared_dependencies, scripts} when truncation_applied is false; collapsed {path, ecosystem} when true. This schema permissively accepts either shape via oneOf, since draft-07 cannot reference the sibling truncation_applied field to make this conditional precise -- repomapper.scan.validate.validate() enforces the real, branched requirement. Consumers: check truncation_applied FIRST, then read this array assuming the matching shape -- do not infer the shape from which keys happen to be present, since the collapsed shape's keys are a strict subset of the full shape's.",
           "items": {
             "oneOf": [
               {
                 "type": "object",
-                "description": "Full shape (truncation_applied = false).",
+                "description": "Full shape (truncation_applied = false). additionalProperties:false is set deliberately: the collapsed branch's required keys (path, ecosystem) are a strict subset of this branch's, so without it, a full-shaped item would ambiguously satisfy both oneOf branches (extra properties otherwise default-permitted) and fail oneOf's 'exactly one match' rule for the wrong reason. `warnings` and `confidence` are listed as OPTIONAL (not required) properties, not additional ones, because parse_manifest()'s raw output legitimately carries them on degraded manifests (a malformed package.json/pom.xml sets `warnings`; the tomllib-absent TOML fallback sets both `confidence: \"low\"` and `warnings`) -- these survive untouched in the full shape and are stripped only when truncation collapses the item.",
                 "required": ["path", "ecosystem", "declared_dependencies", "scripts"],
                 "properties": {
                   "path": { "type": "string" },
                   "ecosystem": { "type": "string" },
                   "declared_dependencies": { "type": "array" },
-                  "scripts": { "type": "object" }
-                }
+                  "scripts": { "type": "object" },
+                  "warnings": { "type": "array", "items": { "type": "string" } },
+                  "confidence": { "type": "string", "enum": ["low"] }
+                },
+                "additionalProperties": false
               },
               {
                 "type": "object",
@@ -144,7 +147,8 @@
                 "properties": {
                   "path": { "type": "string" },
                   "ecosystem": { "type": "string" }
-                }
+                },
+                "additionalProperties": false
               }
             ]
           }

@@ -409,6 +409,123 @@ def test_manifests_collapsed_shape_flagged_when_truncation_applied_false(tmp_pat
     assert any("manifests" in e for e in errors)
 
 
+# --- Regression: a legitimate degraded manifest must not be rejected --------
+#
+# Discovered by direct reproduction while auditing this milestone's shape
+# check, not by a prior test: an EARLIER version of this function used an
+# exact-key-set match on BOTH the full and collapsed sides. That wrongly
+# rejected any real, untruncated map containing a manifest that legitimately
+# carries extra keys beyond the four "full" ones -- which parse_manifest()
+# does on purpose for a malformed package.json/pom.xml (`warnings`) and for
+# the tomllib-absent TOML fallback (`confidence` + `warnings`). In effect,
+# the old code broke build_repo_map.py's CLI for any repo with even one
+# malformed manifest or one TOML manifest parsed without tomllib (Python
+# <3.11) -- a common, easily-triggered real-world scenario, not an edge case.
+
+
+def test_full_shape_manifest_with_warnings_key_is_not_rejected():
+    # A malformed package.json: manifests.py adds a "warnings" key on top of
+    # the four normal full-shape keys. This must still validate as full-shape
+    # when truncation_applied=False -- the extra key is legitimate, not a
+    # shape violation.
+    repo_map = _bare_map_with_manifest(
+        truncation_applied=False,
+        manifest={
+            "path": "package.json",
+            "ecosystem": "npm",
+            "declared_dependencies": [],
+            "scripts": {},
+            "warnings": ["package.json could not be parsed as JSON"],
+        },
+    )
+    assert validate(repo_map) == []
+
+
+def test_full_shape_manifest_with_confidence_and_warnings_is_not_rejected():
+    # The tomllib-absent TOML fallback adds BOTH "confidence" and "warnings".
+    repo_map = _bare_map_with_manifest(
+        truncation_applied=False,
+        manifest={
+            "path": "pyproject.toml",
+            "ecosystem": "pip",
+            "declared_dependencies": ["click"],
+            "scripts": {},
+            "confidence": "low",
+            "warnings": ["TOML parsed without tomllib (best-effort)"],
+        },
+    )
+    assert validate(repo_map) == []
+
+
+def test_full_shape_manifest_with_warnings_still_rejected_when_truncated():
+    # The original bug this shape check exists to catch must still be caught:
+    # a full-shaped item (extra keys or not) is never valid when
+    # truncation_applied=True, since manifests are supposed to have been
+    # collapsed to exactly {path, ecosystem} by that point.
+    repo_map = _bare_map_with_manifest(
+        truncation_applied=True,
+        manifest={
+            "path": "package.json",
+            "ecosystem": "npm",
+            "declared_dependencies": [],
+            "scripts": {},
+            "warnings": ["package.json could not be parsed as JSON"],
+        },
+    )
+    errors = validate(repo_map)
+    assert errors
+    assert any("manifests" in e for e in errors)
+
+
+def test_collapsed_shape_manifest_still_rejected_when_untruncated():
+    # The mirror case must still be caught too: a collapsed-shaped item is
+    # missing declared_dependencies/scripts, which IS reported as missing
+    # under the new subset check -- this isn't weakened by allowing extras.
+    repo_map = _bare_map_with_manifest(
+        truncation_applied=False,
+        manifest={"path": "package.json", "ecosystem": "npm"},
+    )
+    errors = validate(repo_map)
+    assert errors
+    assert any("manifests" in e for e in errors)
+
+
+def _bare_map_with_manifest(*, truncation_applied, manifest):
+    """A minimal, schema-shaped repo_map with exactly one manifests[] entry,
+    for exercising the manifests[] shape check in isolation without needing
+    a real fixture repo scan."""
+    return {
+        "schema_version": "1.0",
+        "repo_root": "/x",
+        "git_ref": "abc123",
+        "generated_at": "2026-01-01T00:00:00+00:00",
+        "tool_versions": {"python": "3.x", "git": "git version 2.x"},
+        "truncation_applied": truncation_applied,
+        "pruning_notes": [],
+        "summary": {
+            "modules": [],
+            "entrypoints": [],
+            "languages": {},
+            "edge_counts": {},
+            "stub_count": 0,
+        },
+        "detail": {
+            "files": [],
+            "languages": {},
+            "entrypoints": [],
+            "manifests": [manifest],
+            "config_files": [],
+            "tests": {"frameworks": [], "test_dirs": [], "test_files": []},
+            "import_edges": [],
+            "modules": [],
+            "stubs": [],
+            "secrets_redacted": {"count": 0, "by_type": {}},
+            "ignored_paths": [],
+            "warnings": [],
+        },
+    }
+
+
 # --- A deliberately broken map surfaces a real, mentioned problem -----------
 
 
