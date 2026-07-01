@@ -39,6 +39,7 @@ if str(_CORE_DIR) not in sys.path:
 
 from repomapper.scan.assemble import build_map  # noqa: E402  (see sys.path setup above)
 from repomapper.scan.inventory import GitInventoryError  # noqa: E402
+from repomapper.scan.validate import validate  # noqa: E402
 
 SCHEMA_VERSION = "1.0"
 DEFAULT_MAX_TOKENS = 120_000
@@ -230,6 +231,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         "summary": result["summary"],
         "detail": result["detail"],
     }
+
+    validation_errors = validate(repo_map)
+    if validation_errors:
+        print(
+            "error: the assembled repo-map failed validation; refusing to write "
+            f"{out_path} (this indicates a bug in the scanner, not your repo):",
+            file=sys.stderr,
+        )
+        for message in validation_errors:
+            print(f"  - {message}", file=sys.stderr)
+        return 1
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(repo_map, indent=2, sort_keys=False)
