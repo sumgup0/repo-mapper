@@ -1,0 +1,273 @@
+"""Tests for ``check`` -- validating a guide's claims against repo-map.json (Task 33).
+
+This is the oracle's core: given an already-assembled ``repo-map.json``-shaped
+dict (as produced by ``repomapper.scan.assemble.build_detail``/``build_map``)
+and a guide's raw Markdown text, decide which of the guide's claims
+(``extract_claims``, Task 32) are real and which are fabricated.
+
+Three valid-reference sets are reconciled from ``repo_map["detail"]`` (see
+``repomapper/oracle/identifiers.py``'s module docstring and the milestone
+brief for the full reconciliation rationale):
+
+1. literal file paths (``detail["files"][*]["path"]``)
+2. the reconstructed Python dotted-module namespace
+   (``build_module_map`` over those same file paths -- NOT anything stored
+   in repo-map.json directly)
+3. coarse top-level module/directory groupings (``detail["modules"][*]["name"]``)
+
+A reference that resolves against none of the three, but whose path sits
+under one of ``detail["ignored_paths"]``'s entries, is downgraded to a soft
+flag rather than a hard failure (the scanner deliberately never walked that
+path -- it may be real, just out of scope, not necessarily fabricated).
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+from repomapper.oracle.identifiers import check
+from repomapper.scan.assemble import build_detail
+
+_CORE_DIR = Path(__file__).resolve().parents[2]
+
+
+def _hand_built_repo_map(
+    files=None, modules=None, ignored_paths=None
+) -> dict:
+    """A minimal repo-map.json-shaped dict with only the keys ``check`` reads."""
+    return {
+        "detail": {
+            "files": files if files is not None else [],
+            "modules": modules if modules is not None else [],
+            "ignored_paths": ignored_paths if ignored_paths is not None else [],
+        }
+    }
+
+
+def _run_git(args, cwd):
+    import subprocess
+
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def _mk_real_repo(tmp_path):
+    """A tiny real git repo, scanned via the real ``build_detail`` (not a hand-built dict)."""
+    (tmp_path / "core").mkdir()
+    (tmp_path / "core" / "pkg").mkdir()
+    (tmp_path / "core" / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "core" / "pkg" / "mod.py").write_text("X = 1\n", encoding="utf-8")
+    (tmp_path / "core" / "a.py").write_text("import os\n", encoding="utf-8")
+    (tmp_path / "core" / "b.py").write_text("import os\n", encoding="utf-8")
+
+    _run_git(["init", "-q"], tmp_path)
+    _run_git(["config", "user.email", "test@example.com"], tmp_path)
+    _run_git(["config", "user.name", "Test"], tmp_path)
+    _run_git(
+        ["add", "core/pkg/__init__.py", "core/pkg/mod.py", "core/a.py", "core/b.py"],
+        tmp_path,
+    )
+    _run_git(["commit", "-q", "-m", "initial"], tmp_path)
+    return tmp_path
+
+
+# --- Real scanner output (not a hand-built dict) ----------------------------
+
+
+def test_citation_of_real_file_no_hard_failure_real_scanner(tmp_path):
+    root = _mk_real_repo(tmp_path)
+    detail = build_detail(root, "HEAD")
+    repo_map = {"detail": detail}
+
+    md = "<!-- src: core/a.py -->"
+    report = check(repo_map, md)
+
+    assert report.hard_failures == []
+    assert report.ok is True
+
+
+def test_citation_of_fabricated_file_hard_failure_real_scanner(tmp_path):
+    root = _mk_real_repo(tmp_path)
+    detail = build_detail(root, "HEAD")
+    repo_map = {"detail": detail}
+
+    md = "<!-- src: core/zzz.py -->"
+    report = check(repo_map, md)
+
+    assert report.ok is False
+    assert len(report.hard_failures) == 1
+    assert "core/zzz.py" in report.hard_failures[0]
+
+
+def test_mermaid_dotted_symbol_resolves_via_real_module_map(tmp_path):
+    root = _mk_real_repo(tmp_path)
+    detail = build_detail(root, "HEAD")
+    repo_map = {"detail": detail}
+
+    # core/pkg/mod.py's dotted Python module name is "core.pkg.mod"
+    # (build_module_map derives the dotted name from the ENTIRE relative
+    # path, root-relative -- there is no notion of "core/" being an
+    # importable-package root distinct from the scan root). Only
+    # resolvable via the reconstructed dotted-module map, not a literal
+    # files[] path match.
+    md = "```mermaid\nflowchart TD\n  A[core/a.py] --> B[core.pkg.mod]\n```\n"
+    report = check(repo_map, md)
+
+    assert report.hard_failures == []
+    assert report.ok is True
+
+
+def test_mermaid_fabricated_dotted_symbol_hard_failure_real_scanner(tmp_path):
+    root = _mk_real_repo(tmp_path)
+    detail = build_detail(root, "HEAD")
+    repo_map = {"detail": detail}
+
+    md = "```mermaid\nflowchart TD\n  A[core/a.py] --> B[pkg.nonexistent]\n```\n"
+    report = check(repo_map, md)
+
+    assert report.ok is False
+    assert any("pkg.nonexistent" in failure for failure in report.hard_failures)
+
+
+# --- Hand-built dicts: precise scenario coverage ----------------------------
+
+
+def test_citation_of_listed_file_ok():
+    repo_map = _hand_built_repo_map(
+        files=[{"path": "core/a.py", "lang": "python"}, {"path": "core/b.py", "lang": "python"}]
+    )
+    md = "<!-- src: core/a.py -->"
+    report = check(repo_map, md)
+    assert report.hard_failures == []
+    assert report.ok is True
+
+
+def test_citation_of_missing_file_hard_failure_names_path():
+    repo_map = _hand_built_repo_map(
+        files=[{"path": "core/a.py", "lang": "python"}, {"path": "core/b.py", "lang": "python"}]
+    )
+    md = "<!-- src: core/zzz.py -->"
+    report = check(repo_map, md)
+    assert report.ok is False
+    assert len(report.hard_failures) == 1
+    assert "core/zzz.py" in report.hard_failures[0]
+
+
+def test_mermaid_dotted_symbol_resolves_via_build_module_map():
+    # build_module_map derives the dotted name from the file's ENTIRE
+    # relative path (root-relative), so "pkg.mod" as a dotted symbol
+    # corresponds to a file literally at "pkg/mod.py" -- matching the
+    # milestone brief's own pkg.mod example exactly.
+    repo_map = _hand_built_repo_map(files=[{"path": "pkg/mod.py", "lang": "python"}])
+    md = "```mermaid\nflowchart TD\n  A[pkg.mod] --> B[pkg.mod]\n```\n"
+    report = check(repo_map, md)
+    assert report.hard_failures == []
+    assert report.ok is True
+
+
+def test_mermaid_dotted_symbol_unresolved_hard_failure():
+    repo_map = _hand_built_repo_map(files=[{"path": "pkg/mod.py", "lang": "python"}])
+    md = "```mermaid\nflowchart TD\n  A[pkg.mod] --> B[pkg.fabricated]\n```\n"
+    report = check(repo_map, md)
+    assert report.ok is False
+    assert any("pkg.fabricated" in failure for failure in report.hard_failures)
+
+
+def test_coarse_module_name_ref_resolves():
+    repo_map = _hand_built_repo_map(
+        files=[{"path": "core/a.py", "lang": "python"}],
+        modules=[{"name": "core", "files": ["core/a.py"]}],
+    )
+    md = "```mermaid\nflowchart TD\n  A[core] --> B[core]\n```\n"
+    report = check(repo_map, md)
+    assert report.hard_failures == []
+    assert report.ok is True
+
+
+def test_prose_backtick_not_found_is_soft_flag_not_hard_failure():
+    repo_map = _hand_built_repo_map(files=[{"path": "core/a.py", "lang": "python"}])
+    md = "The `NoSuchThing` is prose."
+    report = check(repo_map, md)
+    assert report.hard_failures == []
+    assert report.ok is True
+    assert any("NoSuchThing" in flag for flag in report.soft_flags)
+
+
+def test_citation_under_ignored_path_is_soft_flag_not_hard_failure():
+    repo_map = _hand_built_repo_map(
+        files=[{"path": "core/a.py", "lang": "python"}],
+        ignored_paths=["node_modules", "vendor"],
+    )
+    md = "<!-- src: vendor/some_lib/index.js -->"
+    report = check(repo_map, md)
+    assert report.hard_failures == []
+    assert report.ok is True
+    assert any("vendor/some_lib/index.js" in flag for flag in report.soft_flags)
+
+
+def test_citation_under_ignored_path_nested_still_advisory():
+    repo_map = _hand_built_repo_map(
+        files=[{"path": "core/a.py", "lang": "python"}],
+        ignored_paths=["node_modules"],
+    )
+    md = "<!-- src: frontend/node_modules/some_pkg/index.js -->"
+    report = check(repo_map, md)
+    assert report.hard_failures == []
+    assert any("frontend/node_modules/some_pkg/index.js" in flag for flag in report.soft_flags)
+
+
+def test_unresolved_ref_not_matching_ignored_paths_is_still_hard_failure():
+    repo_map = _hand_built_repo_map(
+        files=[{"path": "core/a.py", "lang": "python"}],
+        ignored_paths=["node_modules", "vendor"],
+    )
+    md = "<!-- src: core/does/not/exist.py -->"
+    report = check(repo_map, md)
+    assert report.ok is False
+    assert any("core/does/not/exist.py" in failure for failure in report.hard_failures)
+
+
+def test_empty_ignored_paths_unresolved_ref_is_hard_failure():
+    repo_map = _hand_built_repo_map(files=[{"path": "core/a.py", "lang": "python"}], ignored_paths=[])
+    md = "<!-- src: totally/made/up.py -->"
+    report = check(repo_map, md)
+    assert report.ok is False
+    assert any("totally/made/up.py" in failure for failure in report.hard_failures)
+
+
+def test_ok_true_when_only_soft_flags_present():
+    repo_map = _hand_built_repo_map(files=[{"path": "core/a.py", "lang": "python"}])
+    md = "<!-- src: core/a.py --> and `SomeConcept` is prose."
+    report = check(repo_map, md)
+    assert report.ok is True
+    assert report.hard_failures == []
+    assert any("SomeConcept" in flag for flag in report.soft_flags)
+
+
+def test_ok_false_when_any_hard_failure_present_even_with_soft_flags():
+    repo_map = _hand_built_repo_map(files=[{"path": "core/a.py", "lang": "python"}])
+    md = "<!-- src: core/a.py, core/missing.py --> and `SomeConcept` is prose."
+    report = check(repo_map, md)
+    assert report.ok is False
+    assert any("core/missing.py" in failure for failure in report.hard_failures)
+    assert any("SomeConcept" in flag for flag in report.soft_flags)
+
+
+def test_no_claims_at_all_is_ok():
+    repo_map = _hand_built_repo_map(files=[{"path": "core/a.py", "lang": "python"}])
+    md = "Just a plain guide with no citations, diagrams, or backticks."
+    report = check(repo_map, md)
+    assert report.ok is True
+    assert report.hard_failures == []
+    assert report.soft_flags == []
+
+
+def test_multiple_hard_failures_all_reported():
+    repo_map = _hand_built_repo_map(files=[{"path": "core/a.py", "lang": "python"}])
+    md = "<!-- src: core/missing1.py, core/missing2.py -->"
+    report = check(repo_map, md)
+    assert report.ok is False
+    assert len(report.hard_failures) == 2
+    joined = " ".join(report.hard_failures)
+    assert "core/missing1.py" in joined
+    assert "core/missing2.py" in joined

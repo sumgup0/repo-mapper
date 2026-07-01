@@ -53,7 +53,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import List
+from typing import Any, Dict, List
+
+from repomapper.scan.imports_py import build_module_map
 
 # --- Citations: <!-- src: ... --> / <!-- why: ... --> ----------------------
 #
@@ -235,3 +237,135 @@ def extract_claims(md: str) -> Claims:
         prose_backticks=prose_backticks,
         hard=hard,
     )
+
+
+# --- Task 33: validate claims against the scanned set -----------------------
+#
+# A ref is validated against THREE distinct, non-interchangeable sets
+# reconstructed from repo_map["detail"] -- see this module's docstring and
+# the milestone brief for the full "why three sets" rationale. In resolution
+# order:
+#
+#   (a) exact match against a real file path (detail["files"][*]["path"])
+#   (b) exact match against a key in the reconstructed Python dotted-module
+#       namespace (build_module_map(files) -- NOT anything stored in
+#       repo-map.json; reconstructed here so this oracle's notion of "valid
+#       dotted symbol" exactly matches what the scanner itself used when
+#       building import_edges[])
+#   (c) exact match against a coarse module/directory grouping name
+#       (detail["modules"][*]["name"] -- e.g. "core", ".", "docs"; these are
+#       first-path-segment buckets from assemble.py's _module_name_for, NOT
+#       Python dotted-module names)
+#
+# All three are tried for every ref regardless of its "shape" (a citation is
+# free-form text; a mermaid ref could be either a file or a symbol) --
+# trying all three is cheap (set membership) and correct: a ref that happens
+# to look dotted but is actually a real file path (or vice versa) still
+# resolves either way, rather than being routed down a single guessed path
+# and incorrectly rejected.
+
+
+def _resolve_ref(
+    ref: str, file_paths: "set[str]", module_map: Dict[str, str], module_names: "set[str]"
+) -> bool:
+    """True if ``ref`` resolves against any of the three valid-reference sets."""
+    if ref in file_paths:
+        return True
+    if ref in module_map:
+        return True
+    if ref in module_names:
+        return True
+    return False
+
+
+def _is_under_ignored_path(ref: str, ignored_paths: List[str]) -> bool:
+    """True if any path segment of ``ref`` matches an ``ignored_paths`` entry.
+
+    ``detail["ignored_paths"]`` (assemble.py, sourced from
+    ``inventory.DEFAULT_IGNORES``) is a list of bare *directory names*
+    (``"node_modules"``, ``"vendor"``, ...), not path prefixes -- so "is
+    ``ref`` under an ignored path" means "does any of ``ref``'s directory
+    segments match one of these names," mirroring
+    ``inventory._is_ignored_path``'s own predicate exactly (only the leading
+    directory segments are checked, not the final filename segment, so a
+    file merely *named* like an ignored directory is never treated as
+    ignored). An empty ``ignored_paths`` (or a ref with no segment match)
+    means this returns ``False`` -- the normal hard-failure rule applies.
+    """
+    if not ignored_paths:
+        return False
+    ignored = frozenset(ignored_paths)
+    segments = ref.split("/")[:-1]
+    return any(segment in ignored for segment in segments)
+
+
+@dataclass
+class Report:
+    """Result of validating one guide's claims against a scanned repo-map.json.
+
+    ``ok`` is ``True`` iff ``hard_failures`` is empty -- ``soft_flags`` never
+    affect ``ok`` (that is precisely what makes them "soft": an advisory a
+    reader may want to double check, not a build-breaking problem).
+    """
+
+    hard_failures: List[str] = field(default_factory=list)
+    soft_flags: List[str] = field(default_factory=list)
+    ok: bool = True
+
+
+def check(repo_map: Dict[str, Any], md: str) -> Report:
+    """Validate every claim ``extract_claims(md)`` finds against ``repo_map``.
+
+    Builds the three valid-reference sets once from ``repo_map["detail"]``
+    (see the section comment above), then, for each item in
+    ``extract_claims(md).hard``:
+
+    - resolves against any of the three sets -> fine, no report entry.
+    - else matches an ``ignored_paths`` entry -> ``soft_flags`` (advisory:
+      the scanner deliberately never walked this path, so it may be a real
+      file the scanner chose to skip rather than a fabrication).
+    - else -> ``hard_failures``, with a message naming the exact unresolved
+      reference.
+
+    Every item in ``extract_claims(md).prose_backticks`` that does not
+    resolve against any of the three sets is added to ``soft_flags`` (never
+    ``hard_failures`` -- prose backticks are never hard-classified,
+    regardless of ``ignored_paths``).
+
+    Returns a :class:`Report` with ``ok`` set from ``hard_failures`` alone.
+    """
+    detail = repo_map["detail"]
+    file_paths = {f["path"] for f in detail["files"]}
+    module_map = build_module_map([f["path"] for f in detail["files"]])
+    module_names = {m["name"] for m in detail["modules"]}
+    ignored_paths = detail["ignored_paths"]
+
+    claims = extract_claims(md)
+
+    hard_failures: List[str] = []
+    soft_flags: List[str] = []
+
+    for ref in claims.hard:
+        if _resolve_ref(ref, file_paths, module_map, module_names):
+            continue
+        if _is_under_ignored_path(ref, ignored_paths):
+            soft_flags.append(
+                f"advisory: '{ref}' is not in the scanned file set but matches an "
+                f"ignored path ({', '.join(sorted(ignored_paths))}) -- may be real "
+                f"but out of scan scope, not necessarily fabricated."
+            )
+            continue
+        hard_failures.append(
+            f"unresolved reference: '{ref}' does not match any scanned file, "
+            f"module, or import-graph symbol -- likely fabricated."
+        )
+
+    for token in claims.prose_backticks:
+        if _resolve_ref(token, file_paths, module_map, module_names):
+            continue
+        soft_flags.append(
+            f"advisory: prose token '{token}' does not match any scanned file, "
+            f"module, or import-graph symbol."
+        )
+
+    return Report(hard_failures=hard_failures, soft_flags=soft_flags, ok=not hard_failures)
