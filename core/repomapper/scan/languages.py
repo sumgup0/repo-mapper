@@ -12,6 +12,8 @@ import os
 from pathlib import Path
 from typing import Dict, Iterable, Union
 
+from .fsutil import count_lines, is_binary
+
 StrPath = Union[str, "os.PathLike[str]"]
 
 # Extension (without the leading dot, lowercased) -> language name.
@@ -51,9 +53,6 @@ BASENAME_LANG: Dict[str, str] = {
 # Fallback bucket for anything we do not recognize.
 OTHER = "other"
 
-# Bytes sampled when sniffing a file for binary content.
-_BINARY_SNIFF_BYTES = 8 * 1024  # 8 KB
-
 
 def detect_language(path: str) -> str:
     """Classify ``path`` by language.
@@ -73,25 +72,6 @@ def detect_language(path: str) -> str:
     return BASENAME_LANG.get(name, OTHER)
 
 
-def _is_binary(path: Path) -> bool:
-    """Return ``True`` if ``path`` contains a NUL byte in its first 8 KB."""
-    try:
-        with open(path, "rb") as handle:
-            chunk = handle.read(_BINARY_SNIFF_BYTES)
-    except OSError:
-        return True
-    return b"\x00" in chunk
-
-
-def _count_lines(path: Path) -> int:
-    """Count newline bytes in ``path``; return 0 if unreadable."""
-    try:
-        with open(path, "rb") as handle:
-            return handle.read().count(b"\n")
-    except OSError:
-        return 0
-
-
 def language_stats(root: StrPath, files: Iterable[str]) -> Dict[str, Dict[str, int]]:
     """Aggregate per-language ``{files, loc}`` counts over ``files``.
 
@@ -107,6 +87,6 @@ def language_stats(root: StrPath, files: Iterable[str]) -> Dict[str, Dict[str, i
         abs_path = root_path.joinpath(rel)
         entry = stats.setdefault(lang, {"files": 0, "loc": 0})
         entry["files"] += 1
-        if not _is_binary(abs_path):
-            entry["loc"] += _count_lines(abs_path)
+        if not is_binary(abs_path):
+            entry["loc"] += count_lines(abs_path)
     return {lang: stats[lang] for lang in sorted(stats)}
