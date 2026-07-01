@@ -1,0 +1,145 @@
+"""Tests for the ``render_html.py`` CLI entrypoint (Task 31).
+
+Invoked as a real subprocess, never by importing internals -- matching the
+convention ``core/tests/scan/test_cli.py`` established for
+``build_repo_map.py`` (Milestone 5): this is the actual entry point users
+will invoke, so these tests exercise exactly that surface (argv parsing,
+exit codes, and the written file's content), not the Python API
+(``assemble_html`` et al.) already covered by ``test_nav.py``.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "render_html.py"
+
+_FIXTURE_MD = """\
+# Test Guide
+
+## Overview
+
+A paragraph with a [link](https://example.com) and `inline code`.
+
+## Diagram
+
+<!-- src: a.py -->
+
+```mermaid
+flowchart TD
+  A --> B
+```
+"""
+
+
+def _run_cli(args, cwd=None, timeout=30):
+    return subprocess.run(
+        [sys.executable, str(_SCRIPT), *args],
+        cwd=cwd,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=timeout,
+    )
+
+
+def test_help_exits_zero_and_shows_usage():
+    result = _run_cli(["--help"])
+    assert result.returncode == 0
+    assert "usage" in result.stdout.lower()
+
+
+def test_renders_fixture_guide_to_self_contained_html(tmp_path):
+    guide_md = tmp_path / "guide.md"
+    guide_md.write_text(_FIXTURE_MD, encoding="utf-8")
+    guide_html = tmp_path / "guide.html"
+
+    result = _run_cli(
+        [str(guide_md), "--out", str(guide_html), "--title", "Test Guide"]
+    )
+
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+    assert guide_html.exists()
+
+    raw = guide_html.read_bytes()
+    # Valid UTF-8.
+    text = raw.decode("utf-8")
+
+    # Title landed in <title>.
+    assert "<title>Test Guide</title>" in text
+
+    # The vendored mermaid.js is inlined verbatim -- look for content
+    # specific to the pinned version and the init call, not a CDN URL.
+    assert "mermaid.initialize(" in text
+    assert len(text) > 3_000_000, "expected the ~3.5MB vendored mermaid.js to be inlined"
+
+    # Zero external script references -- self-contained document.
+    import re
+
+    script_srcs = re.findall(r'<script[^>]*\bsrc="([^"]*)"', text)
+    assert not any(src.startswith("http") for src in script_srcs)
+
+    # Nav entries match the fixture's h2 headings.
+    assert '<a href="#overview">Overview</a>' in text
+    assert '<a href="#diagram">Diagram</a>' in text
+    assert '<h2 id="overview">Overview</h2>' in text
+    assert '<h2 id="diagram">Diagram</h2>' in text
+
+
+def test_html_comment_and_mermaid_survive_in_rendered_output(tmp_path):
+    guide_md = tmp_path / "guide.md"
+    guide_md.write_text(_FIXTURE_MD, encoding="utf-8")
+    guide_html = tmp_path / "guide.html"
+
+    result = _run_cli([str(guide_md), "--out", str(guide_html)])
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+
+    text = guide_html.read_text(encoding="utf-8")
+    assert "<!-- src: a.py -->" in text
+    assert "flowchart TD" in text
+    assert "&lt;" not in text.split('<pre class="mermaid">')[1].split("</pre>")[0]
+
+
+def test_output_is_utf8_with_unix_newlines(tmp_path):
+    guide_md = tmp_path / "guide.md"
+    guide_md.write_text(_FIXTURE_MD, encoding="utf-8")
+    guide_html = tmp_path / "guide.html"
+
+    result = _run_cli([str(guide_md), "--out", str(guide_html)])
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+
+    raw = guide_html.read_bytes()
+    assert b"\r\n" not in raw
+    raw.decode("utf-8")
+
+
+def test_default_title_when_not_specified(tmp_path):
+    guide_md = tmp_path / "guide.md"
+    guide_md.write_text("# Just a heading\n", encoding="utf-8")
+    guide_html = tmp_path / "guide.html"
+
+    result = _run_cli([str(guide_md), "--out", str(guide_html)])
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+
+    text = guide_html.read_text(encoding="utf-8")
+    assert "<title>Repository Guide</title>" in text
+
+
+def test_default_out_path_is_sibling_guide_html(tmp_path):
+    guide_md = tmp_path / "guide.md"
+    guide_md.write_text(_FIXTURE_MD, encoding="utf-8")
+
+    result = _run_cli([str(guide_md)])
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+
+    default_out = tmp_path / "guide.html"
+    assert default_out.exists()
+
+
+def test_missing_input_file_gives_actionable_error(tmp_path):
+    missing_md = tmp_path / "does_not_exist.md"
+    result = _run_cli([str(missing_md)])
+
+    assert result.returncode != 0
+    assert "Traceback (most recent call last)" not in result.stderr
