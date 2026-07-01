@@ -1,0 +1,306 @@
+"""Assemble the full "detail" tier of ``repo-map.json`` from M1-M4 scanners.
+
+This is the Milestone 5 orchestration layer (design doc §6): every prior
+milestone module produces a locally-sensible but independently-shaped
+result, and ``build_detail`` is where those shapes get reconciled into the
+single flat structure the schema expects. Two reconciliation jobs are
+called out explicitly in the implementation plan's M5 integration notes and
+are handled here, not upstream:
+
+1. **Warnings-shape normalization.** ``manifests.py`` embeds a
+   ``warnings: List[str]`` key *inside* each per-manifest result dict;
+   ``entrypoints.py`` has no warnings channel at all; ``imports_py.py``'s
+   ``extract_edges`` returns a call-scoped ``(edges, warnings)`` tuple
+   covering the whole invocation. ``build_detail`` collects all of these
+   into one flat, deduplicated, sorted top-level ``warnings: List[str]``.
+   Each shape was locally sensible for its own module; this is where they
+   converge, not a bug in any of the upstream modules.
+
+2. **``config_files`` shape reconciliation.**
+   ``secrets.scan_and_redact_repo_text`` returns
+   ``config_files: Dict[str, List[str]]`` -- ``{relpath: [key_name, ...]}``,
+   keyed by path and valued by the sensitive file's extracted key names.
+   The schema (§6) wants ``config_files: List[{path, kind}]`` -- a list of
+   objects where ``kind`` is a file-*type* classification (``"env"``,
+   ``"pem"``, ...), not key names. These are two independent deltas
+   (dict -> list, key-names -> kind), not a rename. Nothing upstream
+   produces a ``kind`` string at all, so it is derived here from *which*
+   sensitive-filename pattern matched (see ``_CONFIG_FILE_KIND_PATTERNS``).
+   The original per-file key-name list is not dropped: since nothing in the
+   schema forbids an additional field and the key names are useful context
+   for a reader deciding whether a config file needs a closer look, each
+   entry keeps them under an extra ``"keys"`` field:
+   ``{"path": ..., "kind": ..., "keys": [...]}``. This is documented here
+   as the explicit, one-time decision the integration note asked for.
+
+A third, smaller judgment call this module makes: ``extract_edges(root,
+files, module_map)`` requires a module map built immediately beforehand at
+every real call site. ``build_detail`` keeps the two calls explicit
+(``build_module_map`` then ``extract_edges``) rather than having
+``extract_edges`` build its own map internally -- this matches the already-
+tested public signature with no upstream changes needed, and the map is
+independently useful here anyway (it feeds ``modules[]`` grouping).
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any, Dict, List, Union
+
+from .entrypoints import find_entrypoints
+from .fsutil import count_lines, is_binary
+from .imports_py import build_module_map, extract_edges
+from .inventory import DEFAULT_IGNORES, list_files
+from .languages import detect_language, language_stats
+from .manifests import find_manifests, parse_manifest
+from .secrets import scan_and_redact_repo_text
+from .stubs import find_stubs
+from .tests_layout import detect_test_layout, is_test_file
+
+StrPath = Union[str, "os.PathLike[str]"]
+
+# ``ignored_paths[]`` in the schema (§6) is *reported* data describing what
+# was skipped, sourced directly from inventory.DEFAULT_IGNORES -- the same
+# set inventory.list_files uses to filter, imported above rather than
+# redefined here so the two can never drift apart.
+
+# --- config_files kind classification ---------------------------------------
+#
+# secrets.py's own sensitive-filename patterns are private
+# (_SENSITIVE_FILENAME_PATTERNS / _is_sensitive_filename): this module does
+# not reach into those underscore-prefixed names, since scan_and_redact_repo_text
+# already tells us definitively *which* paths were treated as sensitive (the
+# keys of its returned config_files dict) -- what's missing is only the
+# *kind* label for each, which nothing upstream computes at all (per
+# integration note 3). This mapping mirrors secrets.py's own pattern set
+# (order matters: first match wins, most specific first) purely for
+# classification, not for deciding sensitivity -- that decision was already
+# made upstream.
+_CONFIG_FILE_KIND_PATTERNS: List[tuple] = [
+    ("env", lambda name: name == ".env" or name.startswith(".env.")),
+    ("pem", lambda name: name.lower().endswith(".pem")),
+    ("ssh_key", lambda name: name == "id_rsa" or name.startswith("id_rsa.")),
+    ("key", lambda name: name.lower().endswith(".key")),
+    ("keystore", lambda name: name.lower().endswith(".keystore")),
+    ("keystore", lambda name: name.lower().endswith(".p12")),
+    ("keystore", lambda name: name.lower().endswith(".pfx")),
+]
+
+
+def _config_file_kind(relpath: str) -> str:
+    """Classify a sensitive config file's *kind* from its filename.
+
+    Mirrors the pattern set ``secrets.py`` uses to decide sensitivity in the
+    first place (``.env``/``.env.*`` -> ``"env"``, ``*.pem`` -> ``"pem"``,
+    ``id_rsa*`` -> ``"ssh_key"``, ``*.key`` -> ``"key"``,
+    ``*.keystore``/``*.p12``/``*.pfx`` -> ``"keystore"``). Falls back to
+    ``"unknown"`` for a path that reached here via ``config_files`` without
+    matching any of these -- defensive only, since every key in
+    ``scan_and_redact_repo_text``'s ``config_files`` result already passed
+    ``secrets.py``'s own sensitivity check.
+    """
+    name = Path(relpath).name
+    for kind, predicate in _CONFIG_FILE_KIND_PATTERNS:
+        if predicate(name):
+            return kind
+    return "unknown"
+
+
+def _reshape_config_files(config_files_by_path: Dict[str, List[str]]) -> List[Dict[str, Any]]:
+    """Reshape secrets.py's ``{path: [keys]}`` into the schema's ``[{path, kind, keys}]``.
+
+    See the module docstring's integration-note-3 section for the full
+    rationale, including why ``keys`` is kept as an additional field rather
+    than dropped. Sorted by path for deterministic output.
+    """
+    return [
+        {"path": path, "kind": _config_file_kind(path), "keys": sorted(keys)}
+        for path, keys in sorted(config_files_by_path.items())
+    ]
+
+
+def _dedupe_sorted(items: List[str]) -> List[str]:
+    return sorted(set(items))
+
+
+def _collect_warnings(
+    manifests: List[Dict[str, Any]], edge_warnings: List[str]
+) -> List[str]:
+    """Fold every M1-M4 warnings shape into one flat, deduped, sorted list.
+
+    Sources (see the module docstring's integration-note-1 section):
+
+    - ``manifests[].warnings``: a ``List[str]`` embedded per-manifest by
+      ``manifests.parse_manifest`` (present only on manifests that hit a
+      degraded/fallback path; absent otherwise).
+    - ``edge_warnings``: the whole-invocation ``List[str]`` returned
+      alongside ``extract_edges``'s edges (syntax errors on individual
+      files, the once-per-call cross-language scope note).
+    - ``entrypoints.py`` has no warnings channel at all, so there is
+      nothing to fold in from it -- not an omission, just nothing to collect.
+
+    Identical strings across sources (or repeated within one) are
+    deduplicated; the result is sorted for deterministic output.
+    """
+    collected: List[str] = list(edge_warnings)
+    for manifest in manifests:
+        collected.extend(manifest.get("warnings", []))
+    return _dedupe_sorted(collected)
+
+
+def _module_name_for(relpath: str) -> str:
+    """Group ``relpath`` into a top-level module/package bucket.
+
+    Grouping granularity (documented judgment call, per Task 21's brief):
+    a file's module is its **first path segment** (the top-level directory
+    or package it lives directly under), e.g. ``pkg/sub/b.py`` and
+    ``pkg/a.py`` both group under module ``"pkg"``; a file at the repo root
+    with no directory segment (e.g. ``README.md``, top-level ``main.py``)
+    groups under the synthetic module name ``"."`` (repo root).
+
+    This is deliberately simpler than deriving Python package names from
+    the import module map for ``.py`` files and falling back to directory
+    grouping for everything else: a single, uniform rule that treats every
+    language identically is easier to reason about for a first cut of
+    "what are the top-level subsystems of this repo," and it still lines up
+    with the Python module map for the common case of one top-level package
+    per directory (``pkg/a.py`` groups under ``"pkg"`` either way). A
+    finer-grained, language-aware grouping can be layered on later if the
+    single-segment bucket proves too coarse for large monorepos.
+    """
+    parts = relpath.split("/")
+    if len(parts) == 1:
+        return "."  # repo-root file, no containing directory
+    return parts[0]
+
+
+def _build_modules(files: List[str]) -> List[Dict[str, Any]]:
+    """Group ``files`` into top-level module buckets (see ``_module_name_for``).
+
+    Returns ``[{"name": module_name, "files": [sorted paths]}, ...]`` sorted
+    by module name, each file list itself sorted.
+    """
+    buckets: Dict[str, List[str]] = {}
+    for relpath in files:
+        buckets.setdefault(_module_name_for(relpath), []).append(relpath)
+    return [
+        {"name": name, "files": sorted(buckets[name])} for name in sorted(buckets)
+    ]
+
+
+def _is_config_path(relpath: str, config_file_paths: Any) -> bool:
+    """Return ``True`` if ``relpath`` should be flagged ``files[].is_config``.
+
+    A file counts as config if it was already classified as a sensitive
+    config file by the redaction pipeline (``config_files[]``, which is the
+    authoritative "this is a secrets-bearing config file" signal already
+    computed upstream) -- there is no separate, independent notion of
+    "config" computed here; reusing that set avoids a second, possibly
+    inconsistent definition of "config file" living in this module.
+    """
+    return relpath in config_file_paths
+
+
+def build_detail(root: StrPath, ref: str) -> Dict[str, Any]:
+    """Assemble the full "detail" tier of ``repo-map.json`` for ``root`` at ``ref``.
+
+    Orchestrates every M1-M4 scanner module in one deterministic pass:
+    ``list_files`` -> ``language_stats`` -> ``find_manifests`` +
+    ``parse_manifest`` per manifest -> ``find_entrypoints`` ->
+    ``detect_test_layout`` -> ``build_module_map`` + ``extract_edges`` ->
+    ``find_stubs`` -> ``scan_and_redact_repo_text``. See the module
+    docstring for the two shape-reconciliation jobs this function performs
+    (warnings folding, ``config_files`` reshaping) and ``_module_name_for``
+    for the ``modules[]`` grouping rule.
+
+    Args:
+        root: Repository root to scan.
+        ref: The git ref this scan represents. Not currently used to check
+            out or diff anything (the scan always reads the working tree at
+            ``root`` as it stands) -- accepted here so the detail dict's
+            caller (the CLI, Task 24) has a single place to thread it
+            through if a future revision needs it, and because ``ref``
+            travels alongside ``root`` conceptually even though today's
+            scan is ref-agnostic (it inspects whatever is on disk).
+
+    Returns:
+        A dict with every key the schema's detail tier requires: ``files``,
+        ``languages``, ``entrypoints``, ``manifests``, ``config_files``,
+        ``tests``, ``import_edges``, ``modules``, ``stubs``,
+        ``secrets_redacted``, ``ignored_paths``, ``warnings``. Every list
+        value is sorted for deterministic output.
+
+    Raises:
+        GitInventoryError: Propagated unchanged from ``list_files`` when
+            ``root`` is not a git repository. This function does not catch
+            it -- turning that into an actionable, non-crashing CLI message
+            is Task 24's job (the CLI), not this orchestration function's.
+    """
+    del ref  # accepted for interface symmetry with the CLI; scan is ref-agnostic today
+
+    root_path = Path(root)
+    files = list_files(root_path)  # GitInventoryError propagates to the caller
+
+    languages = language_stats(root_path, files)
+
+    manifest_paths = find_manifests(files)
+    manifests = [parse_manifest(root_path, path) for path in manifest_paths]
+
+    entrypoints = find_entrypoints(root_path, files)
+    entrypoint_paths = {e["path"] for e in entrypoints}
+
+    tests = detect_test_layout(root_path, files, manifests)
+
+    module_map = build_module_map(files)
+    import_edges, edge_warnings = extract_edges(root_path, files, module_map)
+
+    stubs = find_stubs(root_path, files)
+
+    redaction = scan_and_redact_repo_text(root_path, files)
+    config_files = _reshape_config_files(redaction["config_files"])
+    config_file_paths = {entry["path"] for entry in config_files}
+
+    modules = _build_modules(files)
+
+    file_records: List[Dict[str, Any]] = []
+    for relpath in files:
+        abs_path = root_path / relpath
+        try:
+            size_bytes = abs_path.stat().st_size
+        except OSError:
+            size_bytes = 0
+        # language_stats only returns aggregated per-language totals, not a
+        # per-file breakdown, so per-file lang/loc are computed directly here
+        # via the same classifier and fsutil guards every other reader in
+        # the scanner uses (binary files contribute loc=0, matching
+        # language_stats's own treatment of binaries).
+        binary = is_binary(abs_path)
+        file_records.append(
+            {
+                "path": relpath,
+                "lang": detect_language(relpath),
+                "size_bytes": size_bytes,
+                "loc": 0 if binary else count_lines(abs_path),
+                "is_test": is_test_file(relpath),
+                "is_config": _is_config_path(relpath, config_file_paths),
+                "is_entrypoint": relpath in entrypoint_paths,
+            }
+        )
+
+    warnings = _collect_warnings(manifests, edge_warnings)
+
+    return {
+        "files": sorted(file_records, key=lambda f: f["path"]),
+        "languages": languages,
+        "entrypoints": sorted(entrypoints, key=lambda e: e["path"]),
+        "manifests": sorted(manifests, key=lambda m: m["path"]),
+        "config_files": config_files,
+        "tests": tests,
+        "import_edges": import_edges,
+        "modules": modules,
+        "stubs": sorted(stubs, key=lambda s: (s["path"], s["line"])),
+        "secrets_redacted": redaction["secrets_redacted"],
+        "ignored_paths": sorted(DEFAULT_IGNORES),
+        "warnings": warnings,
+    }
