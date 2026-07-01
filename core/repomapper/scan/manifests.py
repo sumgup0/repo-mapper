@@ -38,9 +38,12 @@ _EXACT_MANIFEST_ECOSYSTEM: Dict[str, str] = {
 
 _REQUIREMENTS_RE = re.compile(r"^requirements[\w.-]*\.txt$")
 
-# Strips version specifiers/extras/environment markers from a requirements.txt
-# entry, e.g. "flask[async]==2.0.1; python_version>='3.8'" -> "flask".
-_PIP_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+# Strips version specifiers/extras/environment markers from a PEP 508 -style
+# dependency entry, e.g. "flask[async]==2.0.1; python_version>='3.8'" ->
+# "flask". Shared by requirements.txt (pip) and PEP 621 `dependencies = [...]`
+# arrays in pyproject.toml (toml_manifests.py), since both use the same
+# name+specifier grammar for a single dependency string.
+_PEP508_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 
 
 def _empty_result(relpath: str, ecosystem: str = "unknown") -> Dict[str, Any]:
@@ -90,9 +93,16 @@ def _parse_package_json(text: str, relpath: str) -> Dict[str, Any]:
     }
 
 
-def _strip_pip_name(entry: str) -> str:
-    """Extract the bare package name from a requirements.txt entry."""
-    match = _PIP_NAME_RE.match(entry)
+def strip_dependency_name(entry: str) -> str:
+    """Extract the bare package/module name from a PEP 508-style entry.
+
+    Handles version specifiers, extras, and environment markers, e.g.
+    ``"flask[async]==2.0.1; python_version>='3.8'"`` -> ``"flask"``. Shared
+    by requirements.txt parsing here and PEP 621 dependency-array parsing in
+    ``toml_manifests.py`` so both use one definition of "bare dependency
+    name" rather than two subtly different regexes.
+    """
+    match = _PEP508_NAME_RE.match(entry)
     return match.group(1) if match else ""
 
 
@@ -106,7 +116,7 @@ def _parse_requirements_txt(text: str, relpath: str) -> Dict[str, Any]:
             # Editable installs (-e), nested requirement files (-r), and
             # pip option flags (--index-url, etc.) are not dependencies.
             continue
-        name = _strip_pip_name(line)
+        name = strip_dependency_name(line)
         if name:
             names.append(name)
     return {
