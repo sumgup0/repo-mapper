@@ -34,26 +34,39 @@ DEFAULT_IGNORES = frozenset(
 )
 
 
-def _top_level_dir(rel_posix: str) -> str:
-    """Return the first path segment of a POSIX-style relative path."""
-    return rel_posix.split("/", 1)[0]
+class GitInventoryError(RuntimeError):
+    """Raised when ``git ls-files`` fails; never silently swallowed."""
+
+
+def _is_ignored_path(rel_posix: str, ignored: AbstractSet[str]) -> bool:
+    """True if any *directory* segment of a relative path is ignored.
+
+    Only the leading directory segments are considered (the final segment is
+    the filename), so a file named like an ignored directory is never dropped.
+    """
+    return any(seg in ignored for seg in rel_posix.split("/")[:-1])
 
 
 def _list_git(root: Path, ignored: AbstractSet[str]) -> List[str]:
-    """List tracked files via ``git ls-files``, dropping ignored top-level dirs."""
+    """List tracked files via ``git ls-files -z``, dropping ignored dir segments.
+
+    Uses ``-z`` (NUL-delimited) framing and byte output so filenames with
+    spaces or non-ASCII characters round-trip exactly.
+    """
     proc = subprocess.run(
-        ["git", "-C", str(root), "ls-files"],
+        ["git", "-C", str(root), "ls-files", "-z"],
         capture_output=True,
-        text=True,
     )
+    if proc.returncode != 0:
+        message = proc.stderr.decode("utf-8", "replace").strip()
+        raise GitInventoryError(message or "git ls-files failed")
     files: List[str] = []
-    for raw in proc.stdout.splitlines():
-        line = raw.strip()
-        if not line:
-            continue
+    for raw in proc.stdout.split(b"\x00"):
+        if not raw:
+            continue  # drop the empty trailing chunk after the final NUL
         # git already emits forward slashes, but normalize defensively.
-        rel = line.replace("\\", "/")
-        if _top_level_dir(rel) in ignored:
+        rel = raw.decode("utf-8", "surrogateescape").replace("\\", "/")
+        if _is_ignored_path(rel, ignored):
             continue
         files.append(rel)
     return sorted(set(files))
@@ -68,8 +81,11 @@ def _list_plain(root: Path, ignored: AbstractSet[str]) -> List[str]:
         dirnames[:] = sorted(d for d in dirnames if d not in ignored and d != ".git")
         base = Path(dirpath)
         for name in filenames:
-            rel = base.joinpath(name).relative_to(root)
-            files.append(rel.as_posix())
+            rel = base.joinpath(name).relative_to(root).as_posix()
+            # Apply the same any-segment predicate as git mode for parity.
+            if _is_ignored_path(rel, ignored):
+                continue
+            files.append(rel)
     return sorted(set(files))
 
 
@@ -85,11 +101,18 @@ def list_files(
         root: Repository root directory.
         plain_dir: When ``True``, walk the filesystem and make **no** git
             calls whatsoever. When ``False`` (default), use ``git ls-files``.
-        ignored: Top-level directory names to exclude (see ``DEFAULT_IGNORES``).
+        ignored: Directory names to exclude at any depth (see
+            ``DEFAULT_IGNORES``). A path is dropped if any of its directory
+            segments matches; a file merely named like an ignored directory is
+            kept.
 
     Returns:
         Sorted list of file paths relative to ``root`` using ``/`` separators.
         The repo-root prefix is never included.
+
+    Raises:
+        GitInventoryError: In git mode (``plain_dir=False``) when
+            ``git ls-files`` exits non-zero (e.g. ``root`` is not a git repo).
     """
     root_path = Path(root)
     if plain_dir:
