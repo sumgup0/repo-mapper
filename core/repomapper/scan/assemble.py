@@ -50,7 +50,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Union
+from typing import Any, Dict, List, Tuple, Union
 
 from .entrypoints import find_entrypoints
 from .fsutil import count_lines, is_binary
@@ -410,4 +410,192 @@ def summarize(detail: Dict[str, Any]) -> Dict[str, Any]:
         "languages": _language_loc_summary(detail["languages"]),
         "edge_counts": _edge_counts_by_resolution(detail["import_edges"]),
         "stub_count": len(detail["stubs"]),
+    }
+
+
+# --- Deterministic truncation under a token ceiling (Task 23) ---------------
+#
+# Priority order (documented judgment call, per Task 23's brief): each step
+# is tried in turn, cheapest/least-informative-loss first, and the loop
+# stops as soon as the running estimate fits under ``max_tokens`` -- so a
+# repo that only slightly exceeds the ceiling loses only per-file minutiae,
+# never more than necessary. A step that has nothing left to prune (e.g.
+# already-collapsed edges) is simply skipped, not retried. This is a fixed,
+# hard-coded sequence rather than a size-proportional/adaptive one, since
+# the task calls for "deterministic": the same detail + the same
+# max_tokens must always drop exactly the same things, and a fixed
+# checklist evaluated in order guarantees that trivially (no floating-point
+# ratios, no randomness, no order-dependent set/dict iteration anywhere in
+# the steps themselves -- every collection built below is either already
+# sorted or built from an already-sorted input).
+#
+#   1. Drop ``loc``/``size_bytes`` from every ``files[]`` entry. This is
+#      the most granular, least structurally significant data in the
+#      detail tier -- a reader can still see every file's path/lang/
+#      is_test/is_config/is_entrypoint flags, just not its exact size, so
+#      this step never removes a *file* from view, only two numeric
+#      fields per file.
+#   2. Collapse ``import_edges[]`` into per-module edge counts
+#      (``[{"from_module", "to_module", "count"}]``, using the same
+#      ``_module_name_for`` grouping as ``modules[]``) instead of one
+#      entry per raw import statement. This loses per-symbol resolution
+#      detail but keeps the *shape* of the dependency graph between
+#      top-level modules, which is usually what matters once the map is
+#      too large to read edge-by-edge anyway.
+#   3. Drop ``stubs[]`` entirely (down to nothing -- ``summary.stub_count``
+#      already carries the aggregate count, so this is not a total loss of
+#      information, just of per-stub location detail).
+#   4. Drop ``manifests[]`` declared-dependency detail down to just
+#      ``{path, ecosystem}`` per manifest (dependency *lists* can be long;
+#      the manifest's existence and ecosystem are the structurally
+#      important part once budget is this tight).
+#
+# ``summary`` is never touched by any step -- it is not even passed through
+# the priority loop, only used (read-only) to compute the running token
+# estimate for the combined payload each step is being measured against.
+
+
+def _prune_file_minutiae(detail: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a copy of ``detail`` with ``loc``/``size_bytes`` dropped from ``files[]``."""
+    pruned = dict(detail)
+    pruned["files"] = [
+        {k: v for k, v in record.items() if k not in ("loc", "size_bytes")}
+        for record in detail["files"]
+    ]
+    return pruned
+
+
+def _collapse_edges_to_module_counts(detail: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a copy of ``detail`` with ``import_edges[]`` collapsed to per-module counts.
+
+    Each edge's ``from_path``/``to_path`` is mapped to its top-level module
+    via ``_module_name_for`` (the same grouping ``modules[]`` uses), so the
+    collapsed edges describe module-to-module dependency counts rather than
+    file-to-file/symbol-to-symbol detail. An edge with ``to_path is None``
+    (unresolved/external) has no target module to report, so it is grouped
+    under the synthetic target module ``"(external)"`` -- still counted,
+    never silently dropped.
+    """
+    counts: Dict[tuple, int] = {}
+    for edge in detail["import_edges"]:
+        from_module = _module_name_for(edge["from_path"])
+        to_module = (
+            _module_name_for(edge["to_path"]) if edge["to_path"] is not None else "(external)"
+        )
+        key = (from_module, to_module)
+        counts[key] = counts.get(key, 0) + 1
+    collapsed = [
+        {"from_module": from_module, "to_module": to_module, "count": counts[(from_module, to_module)]}
+        for from_module, to_module in sorted(counts)
+    ]
+    pruned = dict(detail)
+    pruned["import_edges"] = collapsed
+    return pruned
+
+
+def _drop_stubs(detail: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a copy of ``detail`` with ``stubs[]`` cleared (count survives in ``summary``)."""
+    pruned = dict(detail)
+    pruned["stubs"] = []
+    return pruned
+
+
+def _collapse_manifest_dependencies(detail: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a copy of ``detail`` with each manifest reduced to ``{path, ecosystem}``."""
+    pruned = dict(detail)
+    pruned["manifests"] = [
+        {"path": manifest["path"], "ecosystem": manifest["ecosystem"]}
+        for manifest in detail["manifests"]
+    ]
+    return pruned
+
+
+# Each step: (note describing what it drops, the transform function). Tried
+# in this fixed order; a step only runs if the previous state is still over
+# budget.
+_PRUNE_STEPS = [
+    ("dropped files[].loc and files[].size_bytes", _prune_file_minutiae),
+    ("collapsed import_edges[] to per-module edge counts", _collapse_edges_to_module_counts),
+    ("dropped stubs[] detail (count retained in summary.stub_count)", _drop_stubs),
+    ("collapsed manifests[] to path+ecosystem only", _collapse_manifest_dependencies),
+]
+
+
+def prune(
+    detail: Dict[str, Any], summary: Dict[str, Any], max_tokens: int
+) -> Tuple[Dict[str, Any], bool, List[str]]:
+    """Progressively strip ``detail``-tier fields until under ``max_tokens``.
+
+    Tries each step in ``_PRUNE_STEPS`` (see the section comment above for
+    the full priority order and rationale) in order, stopping as soon as
+    the estimated combined size of ``summary`` plus the current (possibly
+    already partially pruned) ``detail`` fits under ``max_tokens``, or once
+    every step has been applied (nothing left to prune). ``summary`` is
+    never mutated or pruned -- only read, to compute the running estimate
+    the loop checks against.
+
+    This is deterministic: the same ``detail``/``summary``/``max_tokens``
+    always produces the same pruned result, since the steps run in a fixed
+    order and each step's transform is itself deterministic (see the
+    individual ``_prune_*``/``_collapse_*`` helpers).
+
+    Args:
+        detail: The full detail-tier dict, as returned by ``build_detail``
+            (or a prior call to ``prune`` -- the return value's first
+            element is itself a valid ``detail`` dict).
+        summary: The summary-tier dict, as returned by ``summarize``. Read
+            only, for sizing; never touched.
+        max_tokens: The token ceiling to prune under, per
+            ``estimate_tokens``.
+
+    Returns:
+        ``(pruned_detail, truncation_applied, pruning_notes)`` --
+        ``pruned_detail`` is ``detail`` unchanged (the exact same object)
+        when nothing needed pruning; ``truncation_applied`` is ``True`` iff
+        at least one step ran; ``pruning_notes`` lists, in the order they
+        were applied, a human-readable description of what each applied
+        step dropped (``[]`` when nothing was pruned).
+    """
+    current = detail
+    notes: List[str] = []
+
+    if estimate_tokens({"summary": summary, "detail": current}) <= max_tokens:
+        return current, False, []
+
+    for note, transform in _PRUNE_STEPS:
+        current = transform(current)
+        notes.append(note)
+        if estimate_tokens({"summary": summary, "detail": current}) <= max_tokens:
+            break
+
+    return current, True, notes
+
+
+def build_map(root: StrPath, ref: str, *, max_tokens: int) -> Dict[str, Any]:
+    """Build the full two-tier map (detail + summary), pruned under ``max_tokens``.
+
+    This is the map-building entry point Task 23's brief refers to: it
+    composes ``build_detail`` -> ``summarize`` -> ``prune`` into one call so
+    truncation can be exercised end to end without the caller re-deriving
+    that composition. The CLI (Task 24) builds on top of this same
+    composition to add ref resolution, schema envelope fields
+    (``schema_version``, ``generated_at``, ``tool_versions``, ...), and
+    file writing.
+
+    Returns a dict with ``detail`` (possibly pruned), ``summary`` (always
+    intact -- ``prune`` never touches it), ``truncation_applied: bool``, and
+    ``pruning_notes: List[str]``.
+
+    Raises:
+        GitInventoryError: Propagated unchanged from ``build_detail`` (and,
+            in turn, ``list_files``) when ``root`` is not a git repository.
+    """
+    detail = build_detail(root, ref)
+    summary = summarize(detail)
+    pruned_detail, truncation_applied, pruning_notes = prune(detail, summary, max_tokens)
+    return {
+        "detail": pruned_detail,
+        "summary": summary,
+        "truncation_applied": truncation_applied,
+        "pruning_notes": pruning_notes,
     }
