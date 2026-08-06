@@ -69,6 +69,41 @@ def test_citations_split_on_commas_and_stripped():
     ) == {"core/a.py", "core/b.py", "core/c.py"}
 
 
+def test_uppercase_src_prefix_is_still_a_citation():
+    # The renderer passes any HTML comment through verbatim, so <!-- SRC: -->
+    # reaches guide.html looking exactly as authoritative as <!-- src: -->.
+    # Silently declining to validate it is the same false negative as not
+    # seeing it at all.
+    md = "<!-- SRC: core/a.py -->"
+    c = extract_claims(md)
+    assert c.citations == ["core/a.py"]
+
+
+def test_multi_line_citation_extracts_every_path():
+    # blocks.py explicitly advertises multi-line HTML comment support, so a
+    # citation split across lines renders fine and must be validated.
+    md = "<!-- src:\n  core/a.py,\n  core/b.py\n-->"
+    c = extract_claims(md)
+    assert c.citations == ["core/a.py", "core/b.py"]
+
+
+def test_citation_example_inside_backticks_is_not_a_real_citation():
+    # Documenting the citation syntax in prose must not manufacture a claim
+    # about a file named "x". Real citations are never back-ticked --
+    # blocks.py's comment detection is line-anchored, so a real one sits on
+    # its own line.
+    md = "Write a citation like `<!-- src: x -->` to cite a file."
+    c = extract_claims(md)
+    assert c.citations == []
+
+
+def test_citation_inside_a_fenced_block_is_not_a_real_citation():
+    md = "```text\n<!-- src: core/fabricated.py -->\n```\n"
+    c = extract_claims(md)
+    assert c.citations == []
+    assert c.hard == []
+
+
 def test_hard_dedupes_across_citation_and_mermaid():
     md = (
         "<!-- src: core/a.py -->\n"

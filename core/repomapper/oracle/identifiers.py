@@ -86,12 +86,24 @@ from repomapper.scan.imports_py import build_module_map
 #
 # Matches the *entire* HTML comment, capturing the prefix ("src" or "why")
 # and the raw content after the colon separately so the content can be
-# split on commas independently of which prefix introduced it. Comments are
-# single-line in every observed usage (M7's fixtures, this milestone's
-# brief) -- DOTALL is intentionally not set, so a malformed multi-line
-# "<!--" with no matching "-->" on the same line is simply not matched
-# rather than accidentally spanning into unrelated later content.
-_CITATION_RE = re.compile(r"<!--\s*(src|why)\s*:\s*(.*?)\s*-->")
+# split on commas independently of which prefix introduced it.
+#
+# IGNORECASE and DOTALL are both required, because the renderer accepts more
+# than the single-line lowercase form: it copies ANY HTML comment through
+# verbatim and explicitly supports comments spanning multiple lines
+# (blocks.py's module docstring). So "<!-- SRC: a.py -->" and
+#
+#     <!-- src:
+#       a.py,
+#       b.py
+#     -->
+#
+# both reach guide.html looking exactly as authoritative as the canonical
+# form, and an oracle that silently declines to validate them is the same
+# false negative as not seeing them at all. The pattern stays non-greedy up
+# to the first "-->", so a malformed "<!--" with no closer anywhere still
+# matches nothing rather than swallowing the rest of the document.
+_CITATION_RE = re.compile(r"<!--\s*(src|why)\s*:\s*(.*?)\s*-->", re.IGNORECASE | re.DOTALL)
 
 # --- Fenced blocks: mirrored from the renderer's own state machine ----------
 #
@@ -288,15 +300,24 @@ def _scan_fences(md: str) -> "tuple[List[str], str]":
     return mermaid_bodies, "\n".join(outside_lines)
 
 
-def _extract_citations(md: str) -> List[str]:
+def _extract_citations(outside_text: str) -> List[str]:
     """Extract every ``<!-- src: ... -->`` / ``<!-- why: ... -->`` path list.
 
     Each matched comment's content is split on commas and each piece
-    stripped of surrounding whitespace; empty pieces (e.g. a trailing comma)
+    stripped of surrounding whitespace (newlines included, so a multi-line
+    citation's entries come out clean); empty pieces (e.g. a trailing comma)
     are dropped.
+
+    ``outside_text`` already has every fenced block removed (``_scan_fences``),
+    and inline code spans are stripped here as well, so a citation written as
+    an EXAMPLE -- inside a fence, or back-ticked in prose as
+    `` `<!-- src: x -->` `` -- never becomes a real claim about a file named
+    "x". Real citations are never back-ticked: blocks.py's comment detection
+    is line-anchored, so a citation the renderer honours sits on its own line.
     """
     citations: List[str] = []
-    for _prefix, content in _CITATION_RE.findall(md):
+    scannable = _INLINE_CODE_SPAN_RE.sub("", outside_text)
+    for _prefix, content in _CITATION_RE.findall(scannable):
         for piece in content.split(","):
             stripped = piece.strip()
             if stripped:
