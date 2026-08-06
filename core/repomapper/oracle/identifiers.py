@@ -18,6 +18,14 @@ rendered output for these two constructs, and is simpler: no HTML parser
 needed, no risk of the renderer's own transformations (bold/italic/link
 spans, HTML-escaping) getting in the way of matching.
 
+Scanning the source rather than the HTML does carry one obligation: this
+module has to decide "is this a mermaid fence?" the same way the renderer
+does, or the two halves of the tool disagree about what the guide even
+says. ``_scan_fences`` mirrors ``repomapper.render.blocks``'s fence state
+machine exactly for that reason -- see the comment above ``_FENCE_OPEN_RE``
+for the full list of semantics being replicated and what each divergence
+would cost.
+
 Three extraction channels, each answering a different question:
 
 - ``citations``: explicit, deliberate references a guide author places in
@@ -85,8 +93,56 @@ from repomapper.scan.imports_py import build_module_map
 # rather than accidentally spanning into unrelated later content.
 _CITATION_RE = re.compile(r"<!--\s*(src|why)\s*:\s*(.*?)\s*-->")
 
-# --- Mermaid fences: ```mermaid ... ``` -------------------------------------
-_MERMAID_FENCE_RE = re.compile(r"```mermaid\n(.*?)```", re.DOTALL)
+# --- Fenced blocks: mirrored from the renderer's own state machine ----------
+#
+# These two patterns and the walker below (``_scan_fences``) replicate
+# ``repomapper.render.blocks``'s fence handling EXACTLY, character for
+# character. That equivalence is load-bearing, not cosmetic: the oracle must
+# scan precisely the fences the renderer draws as diagrams. A fence the
+# renderer draws but this module skips is a silent false negative (a guide
+# ships fabricated diagram nodes with ok=true); a fence this module scans but
+# the renderer never draws is a false positive (hard failures for text no
+# reader ever sees as a diagram). The earlier single-regex approach
+# (``r"```mermaid\n(.*?)```"``, DOTALL) diverged in both directions at once:
+# it missed a ```mermaid opener with a trailing space or tab (which the
+# renderer DOES draw), and it matched openers the renderer does not treat as
+# mermaid fences at all -- indented ones, four-backtick ones, and openers
+# sitting inside an already-open ```python block that merely documents
+# mermaid syntax.
+#
+# The exact semantics being mirrored (see blocks.py's ``render_markdown``):
+#
+# - An opener must start at column 0 (no indentation), be exactly three
+#   backticks, and carry a non-whitespace info string followed only by
+#   optional trailing whitespace. So "````mermaid" has info "`mermaid" (not
+#   "mermaid"), "  ```mermaid" is not an opener at all, and
+#   "```mermaid extra" is not an opener at all (the trailing words fail the
+#   ``\s*$`` tail) -- all three render as something other than a diagram.
+# - A closer must be exactly three backticks plus optional trailing
+#   whitespace; an info-carrying line never closes an open fence, so an
+#   opener appearing inside an open fence is body text.
+# - An unterminated fence at EOF still yields everything collected so far.
+# - HTML comments are recognized BEFORE fences and may span lines, so a
+#   fence-opener-looking line inside a multi-line comment is comment text,
+#   not an opener.
+#
+# Duplicated here rather than imported from ``repomapper.render.blocks``
+# because the oracle deliberately does not depend on the renderer (it scans
+# Markdown source, never rendered HTML -- see the module docstring), matching
+# how ``_CODE_EXTENSIONS`` below mirrors ``languages.EXT_LANG``'s key set
+# instead of importing it. The duplication is guarded against drift by the
+# renderer/oracle agreement tests in
+# ``core/tests/oracle/test_identifiers.py``, which assert the biconditional
+# directly for every edge case above.
+_FENCE_OPEN_RE = re.compile(r"^```(\S*)\s*$")
+_FENCE_CLOSE_RE = re.compile(r"^```\s*$")
+_HTML_COMMENT_START_RE = re.compile(r"^\s*<!--")
+_HTML_COMMENT_END_RE = re.compile(r"-->\s*$")
+
+# An inline code span (`token`). Stripped before citation scanning so a
+# citation written as a prose EXAMPLE -- `<!-- src: x -->` -- is never
+# mistaken for a real citation; see ``_extract_citations``.
+_INLINE_CODE_SPAN_RE = re.compile(r"`[^`]*`")
 
 # Node/edge label content: text inside [...], (...), {...}, or "..." --
 # Mermaid's own node-shape and label delimiters. This deliberately targets
@@ -164,6 +220,74 @@ def _looks_like_symbol_ref(token: str) -> bool:
     return token.lower() not in _MERMAID_KEYWORDS
 
 
+def _scan_fences(md: str) -> "tuple[List[str], str]":
+    """Walk ``md``'s fenced blocks exactly as the renderer's state machine does.
+
+    Returns ``(mermaid_bodies, outside_text)``:
+
+    - ``mermaid_bodies``: the body of every fence whose info string is
+      exactly ``"mermaid"`` -- i.e. exactly the fences the renderer emits as
+      ``<pre class="mermaid">`` -- in document order.
+    - ``outside_text``: ``md`` with every fenced block (opener line, body,
+      and closer line) removed, remaining lines rejoined with newlines.
+      HTML comments survive here untouched, since citations live in them.
+
+    Fences are walked SEQUENTIALLY, so an opener-shaped line appearing while
+    a fence is already open is body text rather than a new fence -- the
+    property a single regex over the whole document cannot express. See the
+    ``_FENCE_OPEN_RE``/``_FENCE_CLOSE_RE`` comment above for the full list of
+    semantics being mirrored and why.
+
+    This one walker serves all three extraction channels: mermaid bodies for
+    ``_extract_mermaid_refs``, and ``outside_text`` for both
+    ``_extract_citations`` and ``_extract_prose_backticks`` (neither of which
+    may ever see fenced-code content -- a citation written as a code example
+    is not a citation, and a code fence's own delimiters otherwise pair with
+    back-ticks in the code body to manufacture nonsense prose tokens).
+    """
+    lines = md.split("\n")
+    total = len(lines)
+    mermaid_bodies: List[str] = []
+    outside_lines: List[str] = []
+
+    index = 0
+    while index < total:
+        line = lines[index]
+
+        # HTML comments are recognized before fences (blocks.py checks them
+        # first) and may span lines, so a fence-opener-looking line inside
+        # one is comment text, not an opener. Comments are kept in
+        # outside_text -- they are where citations live.
+        if _HTML_COMMENT_START_RE.match(line):
+            outside_lines.append(line)
+            while not _HTML_COMMENT_END_RE.search(lines[index]) and index + 1 < total:
+                index += 1
+                outside_lines.append(lines[index])
+            index += 1
+            continue
+
+        open_match = _FENCE_OPEN_RE.match(line)
+        if not open_match:
+            outside_lines.append(line)
+            index += 1
+            continue
+
+        info_string = open_match.group(1)
+        body: List[str] = []
+        index += 1
+        while index < total and not _FENCE_CLOSE_RE.match(lines[index]):
+            body.append(lines[index])
+            index += 1
+        # Consume the closing fence line if there is one; an unterminated
+        # fence at EOF still yields everything collected so far.
+        if index < total:
+            index += 1
+        if info_string == "mermaid":
+            mermaid_bodies.append("\n".join(body))
+
+    return mermaid_bodies, "\n".join(outside_lines)
+
+
 def _extract_citations(md: str) -> List[str]:
     """Extract every ``<!-- src: ... -->`` / ``<!-- why: ... -->`` path list.
 
@@ -180,16 +304,18 @@ def _extract_citations(md: str) -> List[str]:
     return citations
 
 
-def _extract_mermaid_refs(md: str) -> List[str]:
-    """Extract file-/symbol-shaped label tokens from every ```mermaid fence.
+def _extract_mermaid_refs(mermaid_bodies: List[str]) -> List[str]:
+    """Extract file-/symbol-shaped label tokens from every ```mermaid fence body.
 
-    Only bracketed/quoted node label content is inspected (see
+    Takes the fence bodies ``_scan_fences`` collected (not raw Markdown), so
+    the set of fences inspected is exactly the set the renderer draws as
+    diagrams. Only bracketed/quoted node label content is inspected (see
     ``_MERMAID_LABEL_RE``); a matched label is kept as a ref only if it
     looks like a file path or a dotted/bare symbol and is not a Mermaid
     syntax keyword.
     """
     refs: List[str] = []
-    for fence_body in _MERMAID_FENCE_RE.findall(md):
+    for fence_body in mermaid_bodies:
         for match in _MERMAID_LABEL_RE.finditer(fence_body):
             label = (match.group(1) or match.group(2) or "").strip()
             if not label:
@@ -199,17 +325,17 @@ def _extract_mermaid_refs(md: str) -> List[str]:
     return refs
 
 
-def _extract_prose_backticks(md: str) -> List[str]:
-    """Extract back-ticked tokens from ``md`` with citations/mermaid fences removed first.
+def _extract_prose_backticks(outside_text: str) -> List[str]:
+    """Extract back-ticked tokens from the guide's non-fenced text.
 
-    Citations (HTML comments) and mermaid fences are stripped from a working
-    copy of ``md`` before back-tick scanning, so a back-ticked-looking
-    substring inside either of those (there is none in practice for
-    citations, but a mermaid label could coincidentally contain a backtick)
-    is never double-counted as ordinary prose.
+    ``outside_text`` already has EVERY fenced block removed (see
+    ``_scan_fences``), not just mermaid ones: a ```python block's own
+    delimiters would otherwise pair with back-ticks inside the code body and
+    manufacture nonsense tokens that surface as advisories about text no
+    prose author ever wrote. Citations are stripped here too, so a
+    back-ticked-looking substring inside one is never counted as prose.
     """
-    without_mermaid = _MERMAID_FENCE_RE.sub("", md)
-    without_citations = _CITATION_RE.sub("", without_mermaid)
+    without_citations = _CITATION_RE.sub("", outside_text)
     return re.findall(r"`([^`]+)`", without_citations)
 
 
@@ -244,9 +370,10 @@ def extract_claims(md: str) -> Claims:
     See the module docstring for what each channel means and why prose
     backticks are kept separate.
     """
-    citations = _extract_citations(md)
-    mermaid_refs = _extract_mermaid_refs(md)
-    prose_backticks = _extract_prose_backticks(md)
+    mermaid_bodies, outside_text = _scan_fences(md)
+    citations = _extract_citations(outside_text)
+    mermaid_refs = _extract_mermaid_refs(mermaid_bodies)
+    prose_backticks = _extract_prose_backticks(outside_text)
     hard = _dedupe_sorted(citations + mermaid_refs)
     return Claims(
         citations=citations,

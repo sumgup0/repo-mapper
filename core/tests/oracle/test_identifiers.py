@@ -11,6 +11,7 @@ scanned repo-map.json is Task 33's job (``check``); this module only extracts.
 from __future__ import annotations
 
 from repomapper.oracle.identifiers import Claims, extract_claims
+from repomapper.render.blocks import render_markdown
 
 
 def test_extract_claims_basic():
@@ -141,3 +142,96 @@ def test_quoted_mermaid_node_labels_also_captured():
     c = extract_claims(md)
     assert "core/a.py" in c.mermaid_refs
     assert "pkg.mod" in c.mermaid_refs
+
+
+# --- Renderer/oracle fence agreement (the split-brain guard) -----------------
+#
+# The oracle is only trustworthy if it scans EXACTLY the fences the renderer
+# draws as diagrams: a fence the renderer draws but the oracle skips is a
+# silent false negative (fabricated node labels ship with ok=true), and a
+# fence the oracle scans but the renderer never draws is a false positive
+# (hard failures for text nobody sees as a diagram). Every case below pins
+# one edge of ``blocks.py``'s fence state machine and asserts the
+# biconditional in both directions, so any future drift between the two
+# modules' fence semantics fails here rather than in production.
+
+_MERMAID_BODY = "flowchart TD\n  A[core/a.py] --> B[pkg.mod]"
+
+
+def _fenced(opener: str, closer: str = "```") -> str:
+    return f"{opener}\n{_MERMAID_BODY}\n{closer}\n"
+
+
+def _renderer_and_oracle_agree(md: str) -> bool:
+    """Assert renderer-drawn-as-mermaid == oracle-scanned-as-mermaid for ``md``.
+
+    Returns which side of the biconditional this input lands on, so each
+    caller can also pin down whether the fence is expected to be a diagram
+    at all -- an agreeing pair of "no" answers is only meaningful if the
+    test also says which answer it expected.
+    """
+    rendered_as_mermaid = '<pre class="mermaid">' in render_markdown(md)
+    scanned_by_oracle = "core/a.py" in extract_claims(md).mermaid_refs
+    assert rendered_as_mermaid == scanned_by_oracle, (
+        f"renderer/oracle disagree: rendered={rendered_as_mermaid}, "
+        f"scanned={scanned_by_oracle} for:\n{md}"
+    )
+    return rendered_as_mermaid
+
+
+def test_canonical_mermaid_fence_is_both_rendered_and_scanned():
+    assert _renderer_and_oracle_agree(_fenced("```mermaid")) is True
+
+
+def test_mermaid_fence_with_trailing_space_is_both_rendered_and_scanned():
+    # The renderer's opener regex tolerates trailing whitespace, so this IS
+    # a diagram; an oracle that missed it would let fabricated node labels
+    # through with ok=true.
+    assert _renderer_and_oracle_agree(_fenced("```mermaid ")) is True
+
+
+def test_mermaid_fence_with_trailing_tab_is_both_rendered_and_scanned():
+    assert _renderer_and_oracle_agree(_fenced("```mermaid\t")) is True
+
+
+def test_indented_mermaid_opener_is_neither_rendered_nor_scanned():
+    # The renderer's opener is line-anchored at column 0.
+    assert _renderer_and_oracle_agree(_fenced("  ```mermaid")) is False
+
+
+def test_four_backtick_mermaid_opener_is_neither_rendered_nor_scanned():
+    assert _renderer_and_oracle_agree(_fenced("````mermaid", closer="````")) is False
+
+
+def test_uppercase_mermaid_info_string_is_neither_rendered_nor_scanned():
+    # The renderer compares the info string case-sensitively against
+    # "mermaid", so ```MERMAID is an ordinary escaped code block.
+    assert _renderer_and_oracle_agree(_fenced("```MERMAID")) is False
+
+
+def test_mermaid_opener_with_extra_words_is_neither_rendered_nor_scanned():
+    assert _renderer_and_oracle_agree(_fenced("```mermaid extra-words")) is False
+
+
+def test_prose_backticks_ignore_every_fenced_block_not_just_mermaid():
+    # A ```python fence's own delimiters pair up with back-ticks in the code
+    # body and used to manufacture nonsense advisory tokens (the fence
+    # marker plus whatever code text followed it). Only genuine prose
+    # back-ticks belong in this channel.
+    md = (
+        "Prose with `RealProseToken`.\n"
+        "\n"
+        "```python\n"
+        "def f():\n"
+        "    return `a` + `b`\n"
+        "```\n"
+    )
+    c = extract_claims(md)
+    assert c.prose_backticks == ["RealProseToken"]
+
+
+def test_mermaid_opener_inside_a_python_fence_is_neither_rendered_nor_scanned():
+    # A ```python block documenting mermaid syntax: the inner opener is body
+    # text of the already-open fence, not a new fence.
+    md = "```python\n```mermaid\n" + _MERMAID_BODY + "\n```\n```\n"
+    assert _renderer_and_oracle_agree(md) is False
