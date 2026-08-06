@@ -165,6 +165,45 @@ def test_mermaid_dotted_symbol_resolves_via_build_module_map():
     assert report.ok is True
 
 
+def test_mermaid_ref_written_as_the_real_importable_name_resolves():
+    # A guide about a src-layout repo cites the module name its own code
+    # imports ("repomapper.scan.inventory"), not the scan-root-relative
+    # "core.repomapper.scan.inventory". build_module_map keys both, so the
+    # honest citation is not reported as a fabrication.
+    repo_map = _hand_built_repo_map(
+        files=[
+            {"path": "core/repomapper/__init__.py", "lang": "python"},
+            {"path": "core/repomapper/scan/__init__.py", "lang": "python"},
+            {"path": "core/repomapper/scan/inventory.py", "lang": "python"},
+        ]
+    )
+    md = (
+        "```mermaid\nflowchart TD\n"
+        "  A[repomapper.scan.inventory] --> B[core.repomapper.scan.inventory]\n```\n"
+    )
+    report = check(repo_map, md)
+    assert report.hard_failures == []
+    assert report.ok is True
+
+
+def test_mermaid_ref_stripped_past_the_package_root_still_hard_fails():
+    # Only leading segments ABOVE the top-level package are stripped.
+    # "scan.inventory" drops the package itself and names nothing importable,
+    # so it stays a hard failure -- dual keying widens the accepted set by
+    # exactly one real name per file, not by every dotted suffix.
+    repo_map = _hand_built_repo_map(
+        files=[
+            {"path": "core/repomapper/__init__.py", "lang": "python"},
+            {"path": "core/repomapper/scan/__init__.py", "lang": "python"},
+            {"path": "core/repomapper/scan/inventory.py", "lang": "python"},
+        ]
+    )
+    md = "```mermaid\nflowchart TD\n  A[repomapper] --> B[scan.inventory]\n```\n"
+    report = check(repo_map, md)
+    assert report.ok is False
+    assert any("scan.inventory" in failure for failure in report.hard_failures)
+
+
 def test_mermaid_dotted_symbol_unresolved_hard_failure():
     repo_map = _hand_built_repo_map(files=[{"path": "pkg/mod.py", "lang": "python"}])
     md = "```mermaid\nflowchart TD\n  A[pkg.mod] --> B[pkg.fabricated]\n```\n"
