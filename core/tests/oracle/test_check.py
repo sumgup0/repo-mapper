@@ -104,12 +104,13 @@ def test_mermaid_dotted_symbol_resolves_via_real_module_map(tmp_path):
     detail = build_detail(root, "HEAD")
     repo_map = {"detail": detail}
 
-    # core/pkg/mod.py's dotted Python module name is "core.pkg.mod"
-    # (build_module_map derives the dotted name from the ENTIRE relative
-    # path, root-relative -- there is no notion of "core/" being an
-    # importable-package root distinct from the scan root). Only
-    # resolvable via the reconstructed dotted-module map, not a literal
-    # files[] path match.
+    # core/pkg/mod.py's full-path dotted module name is "core.pkg.mod"
+    # (build_module_map always derives that key from the ENTIRE relative
+    # path). Since the dual-key change, a stripped "importable name" key
+    # would ALSO exist when a package dir (__init__.py) marks the import
+    # root -- but this fixture ships no __init__.py files, so only the
+    # full-path key applies here. Only resolvable via the reconstructed
+    # dotted-module map, not a literal files[] path match.
     md = "```mermaid\nflowchart TD\n  A[core/a.py] --> B[core.pkg.mod]\n```\n"
     report = check(repo_map, md)
 

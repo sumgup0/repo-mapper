@@ -61,7 +61,7 @@ The reference app reads as "reference-grade" largely because it ships ~14 hand-w
 - A post-generation check (`check_identifiers.py`) validates the guide against the **scanned file set**, scoped narrowly to avoid false positives on ordinary prose (e.g. a domain concept written as `Payment Gateway`):
   - **Hard-fail** on (i) every **file-path citation** (`<!-- src: ... -->` / `<!-- why: ... -->`) and (ii) every **Mermaid node that names a file / module / symbol** — these must resolve to an entry in the scanned set.
   - **Soft-flag** (advisory in the trust contract, never fatal) any back-ticked code identifier in prose with no match — surfaces likely fabrication without blocking legitimate domain phrasing.
-  - References to **generated / untracked artifacts** (outside the scanned set) are advisory, never fatal — the scanned set, not the whole application, is the oracle's authority.
+  - Two narrow advisory carve-outs, exactly as implemented (narrowed 2026-08-05 from an earlier overstated "any generated/untracked artifact" phrasing, which is not implementable without gutting the gate — every fabrication is "untracked"): (i) a reference whose directory segments match a scanner-ignored dir name (`vendor`, `node_modules`, ...) is advisory, since the scanner deliberately never walked there; (ii) a small explicit allowlist of the tool's own sentinel and artifact names (`(external)`, `repo-map.json`, `guide.html`, `coverage-oracle.json`, ...) is advisory, since those are real things a guide legitimately names that can never be in the scanned set. Everything else unresolved is fatal for citations and dotted/slashed diagram refs; bare single-word diagram labels are advisory when unresolved (ambiguous between concept label and module claim — 2026-08-05 boundary refinement).
 - Confidence tags on inferred structure: `[verified]` (read in code) / `[inferred]` (pattern-guessed) / `[unverifiable]`.
 - Domain "why" is rendered in a **visually distinct callout** so mechanism is never confused with interpretation.
 
@@ -225,7 +225,7 @@ Each diagram must earn its place with a one-line "what this reveals." The refere
 - **Duplicate heading slug disambiguation (non-blocking, from M7 review).** Two `##`/`###` headings with identical text (e.g. two `## Overview` sections) currently produce colliding `id`/`href="#..."` slugs — invalid HTML, and the second instance is unreachable by its own nav anchor. This is confirmed real, but is NOT a cheap one-line fix: `blocks.py`'s heading-id assignment and `nav.py`'s `build_nav` are two independent traversals over the same document (`blocks.py` scans line-by-line and recognizes h1–h4; `nav.py` runs a whole-document regex `finditer` recognizing only h2/h3), so a naive "count how many times I've seen this slug" counter added independently to each would compute **different** disambiguated slugs for the same duplicate heading in each module — silently reintroducing the exact nav/id mismatch this design prevents, in a subtler form that looks fixed but isn't. A correct fix needs either a shared, document-scoped slug registry threaded through both call sites, or unifying the two heading traversals into one pass both modules consume. Revisit once M9/M11's actual guide-generation content conventions exist — the better fix may be an authoring-level rule (guide sections carry disambiguating context in their titles, e.g. "Payment Gateway Overview" not bare "Overview") rather than a purely mechanical anchor-suffix patch, since bare duplicate labels are also confusing to a human reader independent of the anchor-collision bug.
 - **Renderer minor DRY opportunities (non-blocking, from M7 review).** `blocks.py`'s fence/HTML-comment/table block types each hand-roll their own "collect lines until a terminator (or EOF)" lookahead loop; `render_html.py`'s three sequential file reads (guide.md/shell.html/mermaid.min.js) each hand-roll an identical read-catch-`OSError`-report shape differing only in which path/label appears in the message. Same low-priority bucket as the `validate.py` item above — cheap, behavior-preserving, do opportunistically if these files are touched again.
 - **Oracle resolution-set caching for multi-guide validation (non-blocking, from M8 review).** `check()` rebuilds its three valid-reference sets (file paths, `build_module_map` reconstruction, coarse module names) from scratch on every call — O(files) work, currently fine for one guide per scan. If M11's real-world validation run ends up calling `check()` repeatedly against the same `repo_map` (e.g. checking multiple guide variants, or a loop across sections), hoist the set-building into a small reusable object built once and passed in. Not worth doing speculatively — profile first if M11 actually exhibits this pattern.
-- **Dotted-symbol naming reads unnaturally for src-layout repos (non-blocking, from M8 review).** `build_module_map`'s dotted names are scan-root-relative, not package-root-relative — a file at `src/myapp/utils.py` produces the dotted symbol `src.myapp.utils`, not the more natural `myapp.utils` a Python developer would actually write in an import statement. This will read oddly in mermaid diagrams for repos using a `src/`-layout (common in modern Python packaging). Revisit if M11's validation run against `reference-app` (or any src-layout repo) shows this is a real friction point in practice, rather than guessing at a package-root-detection heuristic now.
+- ~~Dotted-symbol naming reads unnaturally for src-layout repos~~ **RESOLVED 2026-08-05 (pre-M9 audit remediation):** the audit showed this was worse than cosmetic — the scanner could not resolve its own repo's imports (0 of 74 internal edges resolved) and the oracle hard-failed real importable names. Fixed by the additive dual-key module map: `build_module_map` keeps every full-path key and additionally registers importable-name keys (leading non-package directories stripped, collision-safe, namespace-package-guarded). Self-scan went to 75/75 internal specifiers resolved. See section 14.
 
 ---
 
@@ -237,9 +237,9 @@ Build, then run repo-mapper against `reference-app` @ `<ref>` and compare the ge
 
 ## 12. Open items to confirm at implementation start
 
-1. Verify the `${CLAUDE_PLUGIN_ROOT}` (or equivalent) referencing mechanism for skills (§4 reconciliation note).
-2. Pin the exact Mermaid version to vendor.
-3. Confirm the secret-pattern set and entropy threshold against false-positive rate on a normal repo.
+1. ~~Verify the `${CLAUDE_PLUGIN_ROOT}` referencing mechanism~~ **CLOSED 2026-08-05:** confirmed by official Claude Code docs — the variable substitutes anywhere in skill content (prose and fenced bash). Layout stays as designed (top-level `core/`). One caveat for M10: it does NOT substitute in `allowed-tools` frontmatter (only `${CLAUDE_SKILL_DIR}`/`${CLAUDE_PROJECT_DIR}` do) — pre-approve via `Bash(python *)` or a `bin/` launcher. The plugin root is ephemeral across updates; never write state under it.
+2. ~~Pin the exact Mermaid version~~ **CLOSED at M7:** 11.16.0, vendored (`core/assets/MERMAID_VERSION`).
+3. Confirm the secret-pattern set and entropy threshold against false-positive rate on a normal repo — **lands in M11 Task 42** (inspect `secrets_redacted.by_type` on the reference scan, hand-check entropy-tier hits).
 
 ---
 
@@ -264,3 +264,47 @@ A standalone LLM review (verdict: *ship with changes*) was processed via `receiv
 - The reviewer's "downgrade to technical-only" recommendation was already the design (D3/C2); rev 2 only makes it explicit in §1.
 
 **Still open (see §12):** verify `${CLAUDE_PLUGIN_ROOT}`; pin Mermaid version; tune the entropy threshold on a real repo.
+
+---
+
+## 14. Pre-M9 audit and remediation (2026-08-05)
+
+Before dispatching M9, a four-lens parallel audit (cross-module seams, full
+end-to-end chains, docs-vs-reality, deferred-item triage) reviewed the whole
+M0-M8 branch as an integrated system - the thing per-milestone reviews
+structurally could not do. Outcomes, all landed on this branch:
+
+**Code fixes (all verified by replaying the audit's attacks):**
+- The oracle now recognizes exactly the fences the renderer renders (shared
+  fence-walker semantics; the trailing-whitespace opener that previously
+  rendered a diagram the oracle silently skipped now hard-fails fabricated
+  nodes). Citation extraction accepts case-insensitive and multi-line forms,
+  and ignores citation-shaped examples inside backticks or code fences.
+- Oracle CLI validates its input map (exit contract: 0 ok, 1 hard failures
+  with report, 2 tooling error with no report), reads BOM-tolerant UTF-8,
+  and never tracebacks on plausible wrong-file input.
+- Hard/soft boundary refined: tool sentinels/artifacts and bare single-word
+  diagram labels are advisory when unresolved (see section 3 C3); dotted or
+  slashed refs and all citations remain build-breaking.
+- Additive dual-key module map: importable names (src-layout aware) resolve
+  alongside full-path names; the self-scan's internal import edges went from
+  0/74 to 75/75 resolved.
+- Smaller: plain-dir scans no longer report a git version; trailing same-line
+  citations split into their own comment block instead of rendering as
+  escaped text; ignored-path advisories name only the matched segment.
+
+**Process corrections:**
+- 44 AI co-author trailers stripped from history (tree-verified identical;
+  violation of the repo owner's standing rule, introduced by an early commit
+  template and propagated through dispatch briefs).
+- New-content punctuation is ASCII-only from here; README acknowledgment
+  settled (standard section, recorded in project memory).
+
+**Closures:** section 12 items 1 and 2 closed (plugin-root mechanism
+confirmed by official docs; Mermaid pinned at M7); item 3 assigned to M11
+Task 42. Roadmap: src-layout naming RESOLVED (dual-key map); oracle
+resolution-set caching remains a watch-item.
+
+**Still deliberate:** truncation seam verified byte-identical clean in both
+directions; secrets keys-only guarantee re-verified end-to-end; unicode and
+space-bearing filenames round-trip the full chain.
