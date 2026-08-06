@@ -143,3 +143,31 @@ def test_missing_input_file_gives_actionable_error(tmp_path):
 
     assert result.returncode != 0
     assert "Traceback (most recent call last)" not in result.stderr
+
+
+def test_bom_prefixed_guide_still_renders_its_first_heading(tmp_path):
+    # A UTF-8 BOM ahead of "# Title" made the line unrecognizable to the
+    # heading rule: it rendered as a literal paragraph containing the
+    # BOM followed by "# Title", and dropped out of the nav entirely.
+    # Editors on Windows write BOMs routinely.
+    guide_md = tmp_path / "guide.md"
+    guide_md.write_text("# Title\n\n## Overview\n\nText.\n", encoding="utf-8-sig")
+    guide_html = tmp_path / "guide.html"
+
+    result = _run_cli([str(guide_md), "--out", str(guide_html)])
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+
+    text = guide_html.read_text(encoding="utf-8")
+    assert '<h1 id="title">Title</h1>' in text
+    assert "\ufeff" not in text
+
+
+def test_non_utf8_input_gives_concise_error_not_traceback(tmp_path):
+    guide_md = tmp_path / "guide.md"
+    guide_md.write_bytes(b"# Title \xff\xfe not utf-8\n")
+
+    result = _run_cli([str(guide_md)])
+
+    assert result.returncode == 1
+    assert "Traceback (most recent call last)" not in result.stderr
+    assert "could not read" in result.stderr

@@ -22,8 +22,10 @@ Usage::
     python core/scripts/check_identifiers.py <guide.md> <repo-map.json> \\
         [--report PATH]
 
-See ``python core/scripts/check_identifiers.py --help`` for the full flag
-reference.
+Exit codes are 0 (ok), 1 (hard failures found, report written), and 2
+(tooling or usage error, no report written) -- see ``_EPILOG`` below for the
+full contract and ``python core/scripts/check_identifiers.py --help`` for the
+flag reference.
 """
 
 from __future__ import annotations
@@ -45,8 +47,30 @@ if str(_CORE_DIR) not in sys.path:
     sys.path.insert(0, str(_CORE_DIR))
 
 from repomapper.oracle.identifiers import Report, check  # noqa: E402  (see sys.path setup above)
+from repomapper.scan.validate import validate  # noqa: E402  (see sys.path setup above)
+
+# Exit codes. The 1/2 split matters: "your guide is wrong" and "this tool
+# could not run" are different answers, and a caller (CI, SKILL.md) that
+# cannot tell them apart will treat a mistyped path or a corrupt map as a
+# documentation failure. 2 is also the code argparse itself uses for a usage
+# error, so every "you invoked this wrong" outcome shares one code.
+_EXIT_OK = 0
+_EXIT_HARD_FAILURES = 1
+_EXIT_TOOLING_ERROR = 2
+
+# How many validation errors to print before truncating. A map that is the
+# wrong KIND of file (a coverage-oracle.json, say) produces one error per
+# missing required key; the first few are enough to identify the problem.
+_MAX_VALIDATION_ERRORS_SHOWN = 5
 
 _EPILOG = """\
+exit codes:
+  0  no hard failures (a report is written; advisory soft flags may be present)
+  1  hard failures found: the guide references things the scan cannot back up
+     (a report is written)
+  2  tooling or usage error: an unreadable file, invalid JSON, or a
+     repo-map.json that fails structural validation (no report is written)
+
 examples:
   # Check a guide against its repo-map.json, writing a report next to the guide.
   python core/scripts/check_identifiers.py path/to/guide.md path/to/repo-map.json
@@ -115,23 +139,57 @@ def main(argv: Optional[List[str]] = None) -> int:
         args.report_path if args.report_path is not None else _default_report_path(guide_md_path)
     )
 
+    # "utf-8-sig" strips a leading BOM if present and behaves exactly like
+    # "utf-8" otherwise. Without it, a BOM lands at the start of the first
+    # line and makes that line unrecognizable to every line-anchored rule in
+    # the extractor -- a BOM'd guide whose diagram opens the file had its
+    # node labels silently skipped, reporting ok=true on unchecked claims.
+    # UnicodeDecodeError is caught alongside OSError: a non-UTF-8 input is a
+    # usage error to report, not a traceback to dump.
     try:
-        md = guide_md_path.read_text(encoding="utf-8")
-    except OSError as exc:
+        md = guide_md_path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
         print(f"error: could not read {guide_md_path} ({exc}).", file=sys.stderr)
-        return 1
+        return _EXIT_TOOLING_ERROR
 
     try:
-        repo_map_text = repo_map_json_path.read_text(encoding="utf-8")
-    except OSError as exc:
+        repo_map_text = repo_map_json_path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
         print(f"error: could not read {repo_map_json_path} ({exc}).", file=sys.stderr)
-        return 1
+        return _EXIT_TOOLING_ERROR
 
     try:
         repo_map = json.loads(repo_map_text)
     except json.JSONDecodeError as exc:
         print(f"error: {repo_map_json_path} is not valid JSON ({exc}).", file=sys.stderr)
-        return 1
+        return _EXIT_TOOLING_ERROR
+
+    # Validate the map's structure before drawing any conclusion from it.
+    # Skipping this step did not merely produce ugly tracebacks -- it
+    # produced CONFIDENT WRONG ANSWERS: a detail.files that is an object
+    # rather than an array iterates as its keys, so every citation in the
+    # guide came back "fabricated" with no error whatsoever. Handing the
+    # oracle its own coverage-oracle.json (deposited right next to
+    # repo-map.json, so a one-character slip away) went the other way and
+    # raised a raw KeyError.
+    validation_errors = validate(repo_map)
+    if validation_errors:
+        print(
+            f"error: {repo_map_json_path} does not look like a valid repo-map.json "
+            f"({len(validation_errors)} structural problem(s)); refusing to draw any "
+            "conclusion from it:",
+            file=sys.stderr,
+        )
+        for message in validation_errors[:_MAX_VALIDATION_ERRORS_SHOWN]:
+            print(f"  - {message}", file=sys.stderr)
+        remaining = len(validation_errors) - _MAX_VALIDATION_ERRORS_SHOWN
+        if remaining > 0:
+            print(f"  ... and {remaining} more.", file=sys.stderr)
+        print(
+            "Generate one with: python core/scripts/build_repo_map.py <repo>",
+            file=sys.stderr,
+        )
+        return _EXIT_TOOLING_ERROR
 
     report = check(repo_map, md)
 
@@ -156,7 +214,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         text += "\n"
     report_path.write_text(text, encoding="utf-8", newline="\n")
 
-    return 0 if report.ok else 1
+    return _EXIT_OK if report.ok else _EXIT_HARD_FAILURES
 
 
 if __name__ == "__main__":

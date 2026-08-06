@@ -101,9 +101,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     guide_md_path: Path = args.guide_md_path
     out_path = args.out if args.out is not None else _default_out_path(guide_md_path)
 
+    # "utf-8-sig" strips a leading BOM if present and behaves exactly like
+    # "utf-8" otherwise. Without it, a BOM lands at the start of the first
+    # line and defeats every line-anchored block rule: a BOM'd "# Title"
+    # rendered as a literal paragraph instead of an <h1>, and dropped out of
+    # the heading-derived nav entirely. UnicodeDecodeError is caught
+    # alongside OSError so a non-UTF-8 input is a reported usage error
+    # rather than a traceback.
     try:
-        md = guide_md_path.read_text(encoding="utf-8")
-    except OSError as exc:
+        md = guide_md_path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
         print(f"error: could not read {guide_md_path} ({exc}).", file=sys.stderr)
         return 1
 
