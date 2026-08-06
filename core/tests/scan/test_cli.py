@@ -128,6 +128,33 @@ def test_plain_dir_flag_succeeds_on_non_git_directory(tmp_path):
     assert any(f["path"] == "a.py" for f in data["detail"]["files"])
 
 
+def test_plain_dir_scan_does_not_claim_a_git_version(tmp_path):
+    # --plain-dir makes no git calls at all, so recording a real
+    # `git --version` string alongside the scan misrepresents what produced
+    # it: tool_versions exists to say which tools the OUTPUT depended on.
+    plain_dir = tmp_path / "not_a_repo"
+    plain_dir.mkdir()
+    (plain_dir / "a.py").write_text("x = 1\n", encoding="utf-8")
+    out_path = tmp_path / "out" / "repo-map.json"
+
+    result = _run_cli([str(plain_dir), "--out", str(out_path), "--plain-dir"])
+
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+    data = json.loads(out_path.read_bytes().decode("utf-8"))
+    assert data["tool_versions"]["git"] == "unused (plain-dir mode)"
+
+
+def test_git_scan_still_records_the_real_git_version(tmp_path):
+    root = _mkrepo(tmp_path)
+    out_path = tmp_path / "out" / "repo-map.json"
+
+    result = _run_cli([str(root), "--out", str(out_path)])
+
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+    data = json.loads(out_path.read_bytes().decode("utf-8"))
+    assert "plain-dir" not in data["tool_versions"]["git"]
+
+
 def test_max_tokens_flag_forces_truncation(tmp_path):
     root = _mkrepo(tmp_path)
     out_path = tmp_path / "out" / "repo-map.json"

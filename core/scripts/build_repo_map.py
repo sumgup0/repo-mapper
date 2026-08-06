@@ -103,6 +103,11 @@ def _resolve_ref(root: Path, requested_ref: Optional[str], *, plain_dir: bool) -
     return proc.stdout.decode("utf-8", "replace").strip() or _PLACEHOLDER_REF
 
 
+# Recorded as tool_versions.git for a --plain-dir scan: git was not merely
+# unavailable ("unknown"), it was never consulted.
+_PLAIN_DIR_GIT_VERSION = "unused (plain-dir mode)"
+
+
 def _git_version() -> str:
     """Best-effort ``git --version`` string, or ``"unknown"`` if unavailable."""
     try:
@@ -224,7 +229,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "tool_versions": {
             "python": platform.python_version(),
-            "git": _git_version(),
+            # tool_versions records what the OUTPUT actually depended on, so
+            # --plain-dir (which makes no git calls at all) must not report a
+            # git version merely because git happens to be installed on the
+            # machine that ran the scan.
+            "git": _PLAIN_DIR_GIT_VERSION if args.plain_dir else _git_version(),
         },
         "truncation_applied": result["truncation_applied"],
         "pruning_notes": result["pruning_notes"],
