@@ -7,3 +7,4 @@ artifacts/
 venv/
 *.egg-info/
 .claude/settings.local.json
+.claude/launch.json
