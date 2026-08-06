@@ -15,7 +15,7 @@ import ast
 import os
 import sys
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 from .fsutil import MAX_READ_BYTES, is_binary
 from .languages import detect_language
@@ -121,6 +121,43 @@ def _dotted_module_name(relpath: str) -> str:
     return ".".join(stem_parts)
 
 
+def _package_dirs(files: List[str]) -> Set[str]:
+    """The directories in ``files`` that contain an ``__init__.py``.
+
+    Derived purely from the input path list -- no filesystem access, so this
+    stays consistent with whatever set the caller actually scanned (including
+    a ``--plain-dir`` run or a hand-built file list).
+    """
+    suffix = "/__init__.py"
+    return {relpath[: -len(suffix)] for relpath in files if relpath.endswith(suffix)}
+
+
+def _stripped_module_name(relpath: str, package_dirs: Set[str]) -> Optional[str]:
+    """The importable dotted name for ``relpath``, ignoring non-package prefix dirs.
+
+    Walks ``relpath``'s directory prefixes outward-in and stops at the FIRST
+    one that is a package directory (contains ``__init__.py``); everything
+    before it is import-root scaffolding, not part of any module name.
+    ``core/repomapper/scan/inventory.py`` with ``core/repomapper`` a package
+    dir and ``core`` not one -> ``"repomapper.scan.inventory"``.
+
+    Returns ``None`` when there is nothing useful to add:
+
+    - no directory on the path is a package dir (a namespace-package layout
+      such as ``a/b/c.py``): stripping would have no principled stopping
+      point, so nothing is derived and the full-path key stands alone.
+    - the first directory segment is already a package dir: nothing gets
+      stripped, so the result would just be the full-path key again.
+    """
+    segments = PurePosixPath(relpath).parts
+    for index in range(len(segments) - 1):  # directory prefixes only
+        if "/".join(segments[: index + 1]) in package_dirs:
+            if index == 0:
+                return None  # already rooted at a package; nothing stripped
+            return _dotted_module_name("/".join(segments[index:]))
+    return None  # namespace-package layout: no package dir anywhere on the path
+
+
 def build_module_map(files: List[str]) -> Dict[str, str]:
     """Map dotted Python module names to their source file, over ``files``.
 
@@ -131,16 +168,71 @@ def build_module_map(files: List[str]) -> Dict[str, str]:
     ``"pkg.sub.__init__"`` key, since that package name is what other code
     actually writes in an ``import``/``from`` statement.
 
-    The output is a plain ``dict`` built in a single pass over the input
-    order, but the *mapping itself* — the set of key/value pairs — is
-    identical regardless of input order, so repeated calls on the same file
-    set are interchangeable for resolution purposes.
+    **Dual keying.** Every file is keyed by the dotted name derived from its
+    ENTIRE scan-root-relative path, and, where the two differ, ALSO by its
+    real importable name -- the same path with the leading directories above
+    its top-level package stripped off. Both keys point at the same file.
+    ``core/repomapper/scan/inventory.py`` in this repo is reachable as both
+    ``"core.repomapper.scan.inventory"`` and ``"repomapper.scan.inventory"``.
+
+    The stripped form exists because in any repo whose import root sits below
+    the scan root (a ``src/`` layout, or this repo's own ``core/``) the
+    full-path name is a name that resolves nowhere: real code writes
+    ``import repomapper.scan.inventory``. Without it, ``extract_edges``
+    cannot resolve a single one of that repo's internal imports (this
+    scanner could not resolve its own), and the oracle -- which rebuilds this
+    same map to decide which dotted symbols a guide may cite -- hard-fails
+    guides for naming modules by the name they are actually imported by.
+    The full-path keys are kept unchanged alongside them: they are what a
+    caller reading paths straight out of repo-map.json would reach for, and
+    dropping them would break resolution for callers that already use them.
+
+    Two rules keep the added keys honest, since a stripped key is a derived
+    convenience rather than a literal fact about the file tree:
+
+    - *Namespace guard.* A file with no ``__init__.py`` in ANY directory on
+      its path (``a/b/c.py``) gets no stripped key at all. Stripping there
+      has no principled stopping point, and the full-path key already serves
+      the file.
+    - *Collision rule.* A stripped key is added only when it names exactly
+      one file: if two files strip to the same key (``src/pkg/__init__.py``
+      and ``lib/pkg/__init__.py`` both -> ``"pkg"``), or if the key already
+      exists as some OTHER file's full-path key, it is skipped entirely for
+      every file involved. First-write-wins would resolve to a real path
+      while being a coin flip about which one -- exactly the confident-but-
+      wrong edge this scanner must never emit -- so an ambiguous name is
+      left unresolvable instead, and the colliding files keep only their
+      unambiguous full-path keys.
+
+    The output is a plain ``dict``, but the *mapping itself* — the set of
+    key/value pairs — is identical regardless of input order (the collision
+    rule is evaluated over all candidates at once, not as files arrive), so
+    repeated calls on the same file set are interchangeable for resolution
+    purposes.
     """
     module_map: Dict[str, str] = {}
-    for relpath in files:
-        if not relpath.endswith(".py"):
-            continue
+    py_files = [relpath for relpath in files if relpath.endswith(".py")]
+    for relpath in py_files:
         module_map[_dotted_module_name(relpath)] = relpath
+
+    # Collect every stripped candidate before adding any, so the collision
+    # rule below sees all claimants on a name regardless of input order.
+    package_dirs = _package_dirs(py_files)
+    candidates: Dict[str, Set[str]] = {}
+    for relpath in py_files:
+        stripped = _stripped_module_name(relpath, package_dirs)
+        if not stripped:
+            continue
+        candidates.setdefault(stripped, set()).add(relpath)
+
+    for stripped, claimants in candidates.items():
+        if len(claimants) > 1:
+            continue  # two files claim this name: ambiguous, add neither
+        (relpath,) = tuple(claimants)
+        existing = module_map.get(stripped)
+        if existing is not None and existing != relpath:
+            continue  # some other file already owns this name by its full path
+        module_map[stripped] = relpath
     return module_map
 
 
