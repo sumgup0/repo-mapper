@@ -52,7 +52,14 @@ Recognized block types, each producing one HTML element:
   particular, paragraph accumulation) is allowed to swallow, escape, wrap,
   or otherwise touch them. A comment is treated as its own block: it never
   merges into a surrounding paragraph even if adjacent lines have no blank
-  line between them.
+  line between them. A paragraph line that ENDS with a complete single-line
+  comment is split at that boundary -- the text joins the paragraph, the
+  comment becomes its own block -- so a citation appended to the end of a
+  sentence renders the same way as one written on its own line, instead of
+  as visible escaped junk that the oracle nonetheless reads as a real
+  citation. A comment with prose after it on the same line is deliberately
+  left alone (inline and escaped): splitting a line into three blocks would
+  reorder the author's sentence.
 
 Blank lines separate blocks but never appear in the output themselves.
 """
@@ -74,6 +81,16 @@ _TABLE_SEPARATOR_CELL_RE = re.compile(r"^:?-+:?$")
 _BLOCKQUOTE_RE = re.compile(r"^>\s?(.*)$")
 _HTML_COMMENT_START_RE = re.compile(r"^\s*<!--")
 _HTML_COMMENT_END_RE = re.compile(r"-->\s*$")
+
+# A paragraph line ending in a COMPLETE, single-line HTML comment, e.g.
+# "Some sentence. <!-- src: a.py -->". The text part must contain at least
+# one non-space character (a line that is only a comment is already handled
+# by _HTML_COMMENT_START_RE, which takes priority). "(?:(?!-->).)*" keeps the
+# comment body from swallowing an earlier "-->" so the match really is one
+# complete comment, and the trailing "\s*$" anchors it to the end of the
+# line -- a comment with prose after it deliberately does not match; see
+# render_markdown.
+_TRAILING_HTML_COMMENT_RE = re.compile(r"^(?P<text>.*\S)\s*(?P<comment><!--(?:(?!-->).)*-->)\s*$")
 
 
 def _split_table_row(line: str) -> List[str]:
@@ -219,6 +236,24 @@ def render_markdown(md: str) -> str:
         if blockquote_match:
             _flush_open_blocks()
             output.append(f"<blockquote>{render_inline(blockquote_match.group(1))}</blockquote>")
+            index += 1
+            continue
+
+        # A line ending in a complete HTML comment is split: the text joins
+        # the paragraph, the comment becomes its own verbatim block. Without
+        # this, "Some sentence. <!-- src: a.py -->" rendered the citation as
+        # visible escaped junk inside the paragraph while the oracle read it
+        # as a perfectly good citation -- the renderer and the oracle
+        # disagreeing about what the guide says. Only this one case is
+        # handled; a comment with prose after it stays inline and escaped,
+        # since splitting a line into three blocks would reorder the
+        # author's sentence.
+        trailing_comment_match = _TRAILING_HTML_COMMENT_RE.match(line)
+        if trailing_comment_match:
+            _flush_list()
+            paragraph_buffer.append(trailing_comment_match.group("text"))
+            _flush_paragraph()
+            output.append(trailing_comment_match.group("comment"))
             index += 1
             continue
 

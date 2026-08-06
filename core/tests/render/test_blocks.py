@@ -166,6 +166,32 @@ def test_multiline_html_comment_survives():
     assert render_markdown(md) == md
 
 
+def test_trailing_html_comment_splits_off_the_paragraph_text():
+    # A citation appended to the end of a sentence used to render as visible
+    # escaped junk inside the paragraph while the oracle happily extracted
+    # it as a real citation -- the renderer and the oracle disagreeing about
+    # what the guide says. The text joins the paragraph; the comment becomes
+    # its own verbatim block, exactly as if it had been written on its own
+    # line.
+    md = "Text. <!-- src: a.py -->"
+    assert render_markdown(md) == "<p>Text.</p>\n<!-- src: a.py -->"
+
+
+def test_trailing_html_comment_split_keeps_surrounding_paragraph_lines():
+    md = "First line.\nText. <!-- src: a.py -->\nAfter."
+    result = render_markdown(md)
+    assert result == "<p>First line.\nText.</p>\n<!-- src: a.py -->\n<p>After.</p>"
+
+
+def test_html_comment_in_the_middle_of_a_line_is_left_escaped_in_the_paragraph():
+    # Deliberately out of scope: only a COMPLETE comment at the very end of
+    # a line is split off. A comment with prose after it stays inline and
+    # escaped, as it always has -- splitting a line into three blocks would
+    # reorder the author's sentence.
+    md = "Text <!-- src: a.py --> more text"
+    assert render_markdown(md) == "<p>Text &lt;!-- src: a.py --&gt; more text</p>"
+
+
 def test_mixed_document():
     md = (
         "# Guide\n\n"
