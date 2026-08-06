@@ -51,10 +51,21 @@ Three extraction channels, each answering a different question:
   failure.
 
 ``citations`` and ``mermaid_refs`` together form ``hard`` -- the
-deduplicated, sorted union Task 33 validates strictly (a citation or a
-diagram-node reference is a deliberate, explicit claim; an unresolved one is
-the exact fabrication this oracle exists to catch). ``prose_backticks`` never
+deduplicated, sorted union Task 33 validates (a citation or a diagram-node
+reference is a deliberate, explicit claim; an unresolved one is the exact
+fabrication this oracle exists to catch). ``prose_backticks`` never
 contributes to ``hard``.
+
+``hard`` is the set that gets CHECKED, not the set that necessarily fails:
+``check`` validates every member but classifies a few kinds of unresolved
+member as advisory rather than build-breaking. What actually breaks a build
+is an unresolved citation (any shape) or an unresolved dotted/slashed
+mermaid ref. An unresolved BARE-WORD mermaid ref does not: a bare word in a
+node label is ambiguous between a concept label written for a human reader
+and a claim that a module by that name exists -- the same ambiguity that
+already keeps prose back-ticks in the soft channel. See ``check`` for the
+full classification order, including the ``ignored_paths`` and tool-artifact
+carve-outs.
 
 Note on ``Claims``/``Report`` being ``@dataclass``: every other M1-M7 module
 returns a plain ``dict``, a ``List[Dict[str, Any]]``, or a bare tuple (e.g.
@@ -205,6 +216,38 @@ _CODE_EXTENSIONS = frozenset(
         "py", "js", "jsx", "ts", "tsx", "go", "rs", "java", "rb", "php",
         "cs", "kt", "swift", "c", "h", "cc", "cpp", "hpp", "sh",
         "yaml", "yml", "toml", "json", "md",
+    }
+)
+
+
+# Tokens that are real, meaningful things to write in a guide but are not,
+# and can never be, part of the SCANNED file set -- so an unresolved one is
+# never evidence of fabrication. A hard claim matching one of these is
+# downgraded to an advisory rather than failing the build. Each entry's
+# origin:
+#
+# - "external" / "(external)": assemble.py's own sentinel. A truncated map
+#   collapses import_edges[] into {from_module, to_module, count} aggregates
+#   and writes to_module: "(external)" for edges leaving the repo, so any
+#   diagram drawn from a truncated map legitimately carries that node. (Both
+#   spellings are listed because a mermaid node written A[(external)] has its
+#   outer brackets consumed as node-shape syntax, yielding the bare
+#   "external", while a citation or a quoted label preserves the parentheses.)
+# - "repo-map.json", "coverage-oracle.json", "coverage-summary.json",
+#   "guide.md", "guide.html": this tool's own input and output artifacts.
+#   Guides describing the repo-mapper workflow name them constantly, and they
+#   are generated INTO the artifacts directory rather than being scanned out
+#   of the repo, so they never appear in detail.files[] even when they exist
+#   on disk right next to the guide.
+_KNOWN_TOOL_TOKENS = frozenset(
+    {
+        "external",
+        "(external)",
+        "repo-map.json",
+        "guide.md",
+        "guide.html",
+        "coverage-oracle.json",
+        "coverage-summary.json",
     }
 )
 
@@ -369,10 +412,11 @@ class Claims:
     """Every checkable claim extracted from one guide.md's raw text.
 
     ``hard`` is the deduplicated, sorted union of ``citations`` +
-    ``mermaid_refs`` -- the set Task 33's ``check`` validates strictly (an
-    unresolved entry is a hard failure, modulo the ``ignored_paths``
-    advisory carve-out). ``prose_backticks`` is a separate, soft-only
-    channel and never contributes to ``hard``.
+    ``mermaid_refs`` -- the set Task 33's ``check`` validates. An unresolved
+    entry is a hard failure unless it is carved out as advisory: a tool
+    artifact or sentinel, a path under ``ignored_paths``, or a bare-word
+    mermaid ref (see ``check``). ``prose_backticks`` is a separate,
+    soft-only channel and never contributes to ``hard``.
     """
 
     citations: List[str] = field(default_factory=list)
@@ -443,8 +487,12 @@ def _resolve_ref(
     return False
 
 
-def _is_under_ignored_path(ref: str, ignored_paths: List[str]) -> bool:
-    """True if any path segment of ``ref`` matches an ``ignored_paths`` entry.
+def _matched_ignored_segment(ref: str, ignored_paths: List[str]) -> str | None:
+    """The ``ignored_paths`` entry one of ``ref``'s directory segments matches.
+
+    Returns the matched segment (so the advisory can name just that one
+    rather than inlining the whole ignored list into every message), or
+    ``None`` if no segment matches.
 
     ``detail["ignored_paths"]`` (assemble.py, sourced from
     ``inventory.DEFAULT_IGNORES``) is a list of bare *directory names*
@@ -458,10 +506,26 @@ def _is_under_ignored_path(ref: str, ignored_paths: List[str]) -> bool:
     means this returns ``False`` -- the normal hard-failure rule applies.
     """
     if not ignored_paths:
-        return False
+        return None
     ignored = frozenset(ignored_paths)
-    segments = ref.split("/")[:-1]
-    return any(segment in ignored for segment in segments)
+    for segment in ref.split("/")[:-1]:
+        if segment in ignored:
+            return segment
+    return None
+
+
+def _is_bare_word(ref: str) -> bool:
+    """True if ``ref`` is a single identifier-ish word: no ``/`` and no ``.``.
+
+    A bare word extracted from a mermaid node label is ambiguous between a
+    concept label a diagram author wrote for a human reader (``R["Repository"]``,
+    or sequence-message text like ``validate(repo_map)`` yielding ``repo_map``)
+    and an actual claim that a module by that name exists. Dotted (``pkg.mod``)
+    and slashed (``core/a.py``) refs carry no such ambiguity -- nobody writes
+    those as a decorative label -- so only the bare case is demoted; see
+    ``check``.
+    """
+    return "/" not in ref and "." not in ref
 
 
 @dataclass
@@ -486,11 +550,23 @@ def check(repo_map: Dict[str, Any], md: str) -> Report:
     ``extract_claims(md).hard``:
 
     - resolves against any of the three sets -> fine, no report entry.
+    - else matches ``_KNOWN_TOOL_TOKENS`` -> ``soft_flags`` (advisory: this
+      tool's own sentinel or artifact names are real, meaningful things to
+      write in a guide, but are not and never can be part of the scanned
+      set, so an unresolved one is not evidence of fabrication).
     - else matches an ``ignored_paths`` entry -> ``soft_flags`` (advisory:
       the scanner deliberately never walked this path, so it may be a real
       file the scanner chose to skip rather than a fabrication).
+    - else is a BARE-WORD mermaid ref (no ``/``, no ``.``, and not also
+      written as a citation) -> ``soft_flags``, for the ambiguity reason in
+      ``_is_bare_word``. A bare word that RESOLVES still counts as verified
+      -- this only changes what an UNRESOLVED one costs.
     - else -> ``hard_failures``, with a message naming the exact unresolved
       reference.
+
+    So the hard channel is: citations (any shape -- a citation is a
+    deliberate, explicit claim regardless of how it looks) plus dotted or
+    slashed mermaid refs. Bare-word mermaid refs join the soft channel.
 
     Every item in ``extract_claims(md).prose_backticks`` that does not
     resolve against any of the three sets is added to ``soft_flags`` (never
@@ -503,9 +579,22 @@ def check(repo_map: Dict[str, Any], md: str) -> Report:
     file_paths = {f["path"] for f in detail["files"]}
     module_map = build_module_map([f["path"] for f in detail["files"]])
     module_names = {m["name"] for m in detail["modules"]}
+
+    # A non-list ignored_paths (e.g. a bare string) would be frozenset()-ed
+    # into a set of CHARACTERS downstream, silently downgrading any hard
+    # failure whose directory segments happen to be single characters.
+    # validate() is the real gate for anything arriving via the CLI; this
+    # guards direct-API callers handing over a hand-built dict.
     ignored_paths = detail["ignored_paths"]
+    if not isinstance(ignored_paths, list):
+        ignored_paths = []
 
     claims = extract_claims(md)
+
+    # A ref written as BOTH a citation and a bare mermaid label stays hard:
+    # the citation is the deliberate claim, and the label's ambiguity does
+    # not retract it.
+    cited = set(claims.citations)
 
     hard_failures: List[str] = []
     soft_flags: List[str] = []
@@ -513,11 +602,25 @@ def check(repo_map: Dict[str, Any], md: str) -> Report:
     for ref in claims.hard:
         if _resolve_ref(ref, file_paths, module_map, module_names):
             continue
-        if _is_under_ignored_path(ref, ignored_paths):
+        if ref in _KNOWN_TOOL_TOKENS:
             soft_flags.append(
-                f"advisory: '{ref}' is not in the scanned file set but matches an "
-                f"ignored path ({', '.join(sorted(ignored_paths))}) -- may be real "
-                f"but out of scan scope, not necessarily fabricated."
+                f"advisory: '{ref}' is a tool artifact or sentinel, not part of "
+                f"the scanned set."
+            )
+            continue
+        ignored_segment = _matched_ignored_segment(ref, ignored_paths)
+        if ignored_segment is not None:
+            soft_flags.append(
+                f"advisory: '{ref}' is not in the scanned file set but sits under "
+                f"the ignored path segment '{ignored_segment}' -- may be real but "
+                f"out of scan scope, not necessarily fabricated."
+            )
+            continue
+        if ref not in cited and _is_bare_word(ref):
+            soft_flags.append(
+                f"advisory: diagram label '{ref}' is a bare word that does not match "
+                f"any scanned file, module, or import-graph symbol -- may be a concept "
+                f"label rather than a claim about the repo."
             )
             continue
         hard_failures.append(

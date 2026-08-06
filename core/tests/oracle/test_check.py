@@ -262,6 +262,119 @@ def test_no_claims_at_all_is_ok():
     assert report.soft_flags == []
 
 
+# --- Tool artifacts and sentinels (soft, never hard) ------------------------
+
+
+def test_external_sentinel_node_is_advisory_not_hard_failure():
+    # assemble.py emits to_module: "(external)" in truncated maps, so a
+    # diagram drawn from one legitimately carries an "(external)" node. That
+    # is the tool's own sentinel, not a claim about a file.
+    repo_map = _hand_built_repo_map(files=[{"path": "core/a.py", "lang": "python"}])
+    md = "```mermaid\nflowchart TD\n  A[core/a.py] --> B[(external)]\n```\n"
+    report = check(repo_map, md)
+    assert report.hard_failures == []
+    assert report.ok is True
+    assert any("external" in flag for flag in report.soft_flags)
+
+
+def test_citation_of_the_tools_own_artifact_is_advisory_not_hard_failure():
+    repo_map = _hand_built_repo_map(files=[{"path": "core/a.py", "lang": "python"}])
+    md = "<!-- src: repo-map.json -->"
+    report = check(repo_map, md)
+    assert report.hard_failures == []
+    assert report.ok is True
+    assert any("repo-map.json" in flag for flag in report.soft_flags)
+
+
+def test_fabricated_python_path_still_hard_fails_alongside_tool_artifacts():
+    repo_map = _hand_built_repo_map(files=[{"path": "core/a.py", "lang": "python"}])
+    md = "<!-- src: repo-map.json, core/fabricated.py -->"
+    report = check(repo_map, md)
+    assert report.ok is False
+    assert any("core/fabricated.py" in failure for failure in report.hard_failures)
+
+
+# --- Bare single-word mermaid tokens are soft, not hard ---------------------
+#
+# A bare word inside a mermaid node label is ambiguous between a concept
+# label ("Repository") and a module claim -- the same ambiguity that already
+# makes prose back-ticks soft-only. Dotted and slashed refs stay hard: those
+# are unambiguously structural claims.
+
+
+def test_bare_word_mermaid_label_unresolved_is_advisory_not_hard_failure():
+    repo_map = _hand_built_repo_map(files=[{"path": "core/a.py", "lang": "python"}])
+    md = '```mermaid\nflowchart TD\n  R["Repository"] --> A[core/a.py]\n```\n'
+    report = check(repo_map, md)
+    assert report.hard_failures == []
+    assert report.ok is True
+    assert any("Repository" in flag for flag in report.soft_flags)
+
+
+def test_bare_word_mermaid_label_that_resolves_is_not_flagged_at_all():
+    repo_map = _hand_built_repo_map(
+        files=[{"path": "core/a.py", "lang": "python"}],
+        modules=[{"name": "core", "files": ["core/a.py"]}],
+    )
+    md = "```mermaid\nflowchart TD\n  A[core/a.py] --> B[core]\n```\n"
+    report = check(repo_map, md)
+    assert report.hard_failures == []
+    assert report.soft_flags == []
+    assert report.ok is True
+
+
+def test_dotted_mermaid_label_unresolved_is_still_a_hard_failure():
+    repo_map = _hand_built_repo_map(files=[{"path": "core/a.py", "lang": "python"}])
+    md = "```mermaid\nflowchart TD\n  A[core/a.py] --> B[pkg.fake]\n```\n"
+    report = check(repo_map, md)
+    assert report.ok is False
+    assert any("pkg.fake" in failure for failure in report.hard_failures)
+
+
+def test_bare_word_citation_is_still_a_hard_failure():
+    # Only MERMAID-extracted bare words are ambiguous. A citation is a
+    # deliberate, explicit claim regardless of its shape.
+    repo_map = _hand_built_repo_map(files=[{"path": "core/a.py", "lang": "python"}])
+    md = "<!-- src: Repository -->"
+    report = check(repo_map, md)
+    assert report.ok is False
+    assert any("Repository" in failure for failure in report.hard_failures)
+
+
+# --- Advisory message brevity -----------------------------------------------
+
+
+def test_ignored_path_advisory_names_only_the_matched_segment():
+    repo_map = _hand_built_repo_map(
+        files=[{"path": "core/a.py", "lang": "python"}],
+        ignored_paths=["node_modules", "vendor", "dist", "build", ".venv"],
+    )
+    md = "<!-- src: frontend/node_modules/some_pkg/index.js -->"
+    report = check(repo_map, md)
+    assert report.hard_failures == []
+    assert len(report.soft_flags) == 1
+    flag = report.soft_flags[0]
+    assert "node_modules" in flag
+    # The whole ignored list used to be inlined into every flag.
+    for unmatched in ("vendor", "dist", "build", ".venv"):
+        assert unmatched not in flag
+
+
+def test_non_list_ignored_paths_is_treated_as_empty_not_a_character_set():
+    # A repo-map whose ignored_paths is a bare string would otherwise be
+    # frozenset()-ed into a set of CHARACTERS, silently downgrading hard
+    # failures whose directory segments happen to be single characters.
+    # validate() is the real gate; this guards direct-API callers.
+    repo_map = _hand_built_repo_map(
+        files=[{"path": "core/a.py", "lang": "python"}],
+        ignored_paths="node_modules",
+    )
+    md = "<!-- src: n/o/fabricated.py -->"
+    report = check(repo_map, md)
+    assert report.ok is False
+    assert any("n/o/fabricated.py" in failure for failure in report.hard_failures)
+
+
 def test_multiple_hard_failures_all_reported():
     repo_map = _hand_built_repo_map(files=[{"path": "core/a.py", "lang": "python"}])
     md = "<!-- src: core/missing1.py, core/missing2.py -->"
