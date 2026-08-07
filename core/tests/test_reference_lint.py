@@ -54,6 +54,20 @@ _REQUIRED_SECTIONS: dict[str, tuple[str, ...]] = {
         "<!-- src:",
         "<!-- why:",
     ),
+    "reference/diagram-cookbook.md": (
+        "## Budget: how many diagrams",
+        "## The ~25-node cap",
+        "## Type-unlock rules",
+        "## Label discipline",
+        "## Pattern: flowchart",
+        "## Pattern: sequenceDiagram",
+        "## Pattern: erDiagram",
+        "## Pattern: stateDiagram-v2",
+        "## Pattern: mindmap",
+        "## Pattern: block-beta",
+        "```mermaid",
+        "(external)",
+    ),
 }
 
 _ALL_FILES = sorted(_REQUIRED_SECTIONS)
