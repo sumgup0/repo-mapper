@@ -18,6 +18,13 @@
   nav h2{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:18px 0 8px}
   nav a{display:block;color:var(--muted);text-decoration:none;padding:3px 8px;border-radius:6px}
   nav a:hover{color:var(--ink);background:var(--panel2)}
+  /* Two-tier nav hierarchy (repo-mapper addition to the lifted gold-standard
+     styles): h2-derived entries read as section headers, h3-derived entries
+     indent beneath them. build_nav emits the matching classes. */
+  nav a.nav-h2{color:#c9d6e2;font-weight:600;font-size:13px;margin-top:10px}
+  nav a.nav-h2:first-child{margin-top:0}
+  nav a.nav-h3{padding-left:24px;font-size:12.5px;position:relative}
+  nav a.nav-h3::before{content:"";position:absolute;left:12px;top:0;bottom:0;border-left:1px solid var(--line)}
   main{padding:30px 38px 90px;min-width:0}
   h1{font-size:25px;margin:0 0 4px}
   h2{font-size:20px;margin:34px 0 12px;padding-bottom:6px;border-bottom:1px solid var(--line)}

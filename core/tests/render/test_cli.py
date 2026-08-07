@@ -81,8 +81,8 @@ def test_renders_fixture_guide_to_self_contained_html(tmp_path):
     assert not any(src.startswith("http") for src in script_srcs)
 
     # Nav entries match the fixture's h2 headings.
-    assert '<a href="#overview">Overview</a>' in text
-    assert '<a href="#diagram">Diagram</a>' in text
+    assert '<a class="nav-h2" href="#overview">Overview</a>' in text
+    assert '<a class="nav-h2" href="#diagram">Diagram</a>' in text
     assert '<h2 id="overview">Overview</h2>' in text
     assert '<h2 id="diagram">Diagram</h2>' in text
 

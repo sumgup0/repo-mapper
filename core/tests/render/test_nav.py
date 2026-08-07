@@ -23,21 +23,21 @@ from repomapper.render.markdown import slugify
 def test_build_nav_includes_h2_and_h3():
     md = "## Section One\n### Subsection"
     nav = build_nav(md)
-    assert '<a href="#section-one">Section One</a>' in nav
-    assert '<a href="#subsection">Subsection</a>' in nav
+    assert '<a class="nav-h2" href="#section-one">Section One</a>' in nav
+    assert '<a class="nav-h3" href="#subsection">Subsection</a>' in nav
 
 
 def test_build_nav_skips_h1():
     md = "# Page Title\n## Real Section"
     nav = build_nav(md)
     assert "Page Title" not in nav
-    assert '<a href="#real-section">Real Section</a>' in nav
+    assert '<a class="nav-h2" href="#real-section">Real Section</a>' in nav
 
 
 def test_build_nav_skips_h4():
     md = "## Real Section\n#### Too Granular"
     nav = build_nav(md)
-    assert '<a href="#real-section">Real Section</a>' in nav
+    assert '<a class="nav-h2" href="#real-section">Real Section</a>' in nav
     assert "Too Granular" not in nav
 
 
@@ -68,7 +68,7 @@ def test_assemble_html_fills_all_placeholders():
     result = assemble_html(md, "My Guide", shell, "console.log('mermaid');")
 
     assert "<title>My Guide</title>" in result
-    assert '<a href="#section">Section</a>' in result
+    assert '<a class="nav-h2" href="#section">Section</a>' in result
     assert '<h2 id="section">Section</h2>' in result
     assert "<p>Hello.</p>" in result
     assert "console.log('mermaid');" in result

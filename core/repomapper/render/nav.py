@@ -5,8 +5,11 @@ Two entry points:
 * ``build_nav(md)`` scans ``md`` for ``##``/``###`` ATX headings (h1 is the
   page title, not nav-worthy; h4 is too granular for a sticky nav -- see
   ``repomapper.render.blocks`` for the full heading-level story) and
-  returns an HTML string of ``<a href="#slug">Heading text</a>`` entries in
-  document order.
+  returns an HTML string of level-classed
+  ``<a class="nav-h2|nav-h3" href="#slug">Heading text</a>`` entries in
+  document order. The classes drive the shell's two-tier nav hierarchy:
+  h2-derived entries render as section headers, h3-derived entries indent
+  beneath them (see the nav rules in ``core/assets/shell.html``).
 * ``assemble_html(md, title, shell, mermaid_js)`` renders ``md`` to HTML
   body content, builds its nav, and fills a shell template's four
   placeholders (``{{TITLE}}``, ``{{NAV}}``, ``{{CONTENT}}``,
@@ -50,7 +53,10 @@ def build_nav(md: str) -> str:
     for match in _NAV_HEADING_RE.finditer(md):
         heading_text = match.group(2)
         slug = slugify(heading_text)
-        entries.append(f'<a href="#{slug}">{render_inline(heading_text)}</a>')
+        level_class = "nav-h2" if match.group(1) == "##" else "nav-h3"
+        entries.append(
+            f'<a class="{level_class}" href="#{slug}">{render_inline(heading_text)}</a>'
+        )
     return "\n".join(entries)
 
 
