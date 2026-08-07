@@ -64,7 +64,10 @@ on a line from stdin:
   Phase 3 begins. Anything else re-emits.
 
 A non-interactive run therefore stops at Gate A rather than proceeding
-unattended. That is the intended behavior, not a limitation to design around.
+unattended. That is the intended v1 behavior. If an unattended batch mode is
+ever wanted, it needs an explicit opt-in flag and its own design pass (Gate B
+is the design's core hallucination guard, so auto-accepting it is a real
+tradeoff, not a wiring detail) - never a workaround that treats EOF as consent.
 
 ## `--continue` over the on-disk artifacts
 
