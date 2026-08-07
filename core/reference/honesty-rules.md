@@ -78,6 +78,16 @@ The same rule applies in reverse: do not launder a *negative* verdict either.
 "Poorly written" is not an observation; "12 functions exceed 200 lines
 `[verified]`" is.
 
+And do not let this rule scare product narrative out of the guide. A
+plain-language statement of what the system is for, resting on a `why:`
+citation into the repository's own requirements or domain docs, is not
+verdict laundering - it is the `why:` channel doing its job. The boundary:
+state the mission as the repo's stated mission ("the business requirements
+frame the goal as X"), never as the guide's own certification that X is
+achieved. A guide with a STRONG evidence signal and no product story has
+under-used its ledger, which is a real quality failure, just a quieter one
+than fabrication.
+
 **Never infer a security verdict at all.** Reporting "no secrets were detected"
 is a statement about the scanner's two-tier detector, not about the repository.
 Say what was checked, and name the known scope boundary (below).

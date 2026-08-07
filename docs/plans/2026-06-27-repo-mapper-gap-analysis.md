@@ -65,11 +65,26 @@ drew equivalent arrows solid with no confidence disclosure.
 
 Evidence signal STRONG (15 domain docs, 5-file plans tree, design-rationale
 docstrings), and the guide uses it: 13 `why:` citations grounding domain callouts,
-plus the earned fifth significance-table column. Where the gold standard freely
-narrates domain stakes, the generated guide is more conservative: it states in the
-Overview that no domain claim was evaluated for correctness, and it defers domain judgment entirely (the first question a domain expert would ask goes unasked). That conservatism is the design working as intended (no verdict laundering,
-under-draw), but it is a real depth gap vs a domain expert and should be understood
-as the tool's ceiling: evidence-grounded narration, not expertise.
+plus the earned fifth significance-table column.
+
+**Correction (2026-08-07, post-acceptance user review).** The first accepted
+version of this analysis attributed the guide's narrative conservatism entirely
+to "the design working as intended". User review disproved half of that: the
+guide contained NO product-level narrative at all (the domain's own key terms appeared zero times in prose) even though the ledger
+carried it verbatim - its requirements document states the product's mission directly. Root cause was an
+archetype gap, not an honesty ceiling: `archetype-pipeline.md` had no
+"Why <system> exists" section and its Overview rule let one clause satisfy
+"what the system is for", while the anti-laundering rules pushed the authoring
+model toward safely-citable mechanism prose. Fixed the same day: the archetype
+now requires a plain-language product-narrative first paragraph in the Overview
+plus an evidence-gated "Why <system> exists" section, honesty-rules.md states
+explicitly that cited product narrative is not laundering, and the reference guide's
+opening was regenerated under the amended rules (oracle re-passed, 0 hard
+failures).
+
+What remains true, and stands as the tool's ceiling: the guide defers domain judgment entirely (the first question a domain expert would ask goes unasked), and it states in the Overview that no domain claim was evaluated for
+correctness. That part is the design working as intended: evidence-grounded
+narration, not expertise.
 
 ## The honesty layer (where the generated guide exceeds the gold standard)
 

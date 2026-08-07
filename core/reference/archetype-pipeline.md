@@ -76,6 +76,7 @@ MIDDLE appear when the repository has the evidence for them, in this order.
 
 ```markdown
 ## Overview                              (ANCHOR)
+## Why <system> exists                   (MIDDLE - first when evidence permits)
 ## What the input data is                (MIDDLE)
 ## How processing and matching works     (MIDDLE)
 ## Significance of each pipeline stage   (MIDDLE - the significance table)
@@ -97,8 +98,15 @@ MIDDLE appear when the repository has the evidence for them, in this order.
 
 ### Overview (ANCHOR)
 
-Three to six paragraphs. What the system is for, what enters, what leaves, and
-the one-sentence shape of the middle. State here, explicitly:
+Three to six paragraphs. **The first paragraph is plain-language product
+narrative, not architecture:** what problem this system solves, for whom, and
+what happens without it - written so a reader who knows nothing about software
+or the domain still understands why the repository exists. When the evidence
+ledger supports it (a requirements doc, a README mission statement, domain
+docs), cite it with a `why:` citation; mechanism prose ("what enters, what
+leaves, the shape of the middle") starts at the second paragraph, never the
+first. A guide that opens with transport protocols and worker queues has
+buried its own lede. Then state, explicitly:
 
 - The domain-evidence signal from Gate B (`STRONG` / `WEAK` / `NONE`). If it is
   `NONE`, say plainly that this guide is technical-only and contains no domain
@@ -107,6 +115,28 @@ the one-sentence shape of the middle. State here, explicitly:
 
 One overview `flowchart LR` with the whole pipeline in under ~15 nodes. This is
 the diagram most readers will look at and nothing else, so spend the effort here.
+
+### Why <system> exists (MIDDLE - first among the middle sections when evidence permits)
+
+The product story, told from the repository's own evidence. Present when the
+evidence signal is STRONG or WEAK; absent when it is NONE (a technical-only
+guide says so in the Overview instead of faking a mission statement).
+
+Two to four short paragraphs answering, in order: what real-world problem
+exists, what this system does about it, and what the stakes of getting it
+wrong are. Every sentence rests on a `why:` citation into the ledger (a
+requirements document, README mission text, domain docs) or a `src:` citation
+where the code itself names the stakes (curated data, allow-lists, domain
+constants). This is the section a non-technical reader - a stakeholder, a new
+hire, a buyer - reads first and possibly alone, so it contains no
+architecture vocabulary at all: no transport, no queues, no file paths in
+prose (citations carry the paths).
+
+This section is narrative, not laundering: quoting and citing the repo's own
+stated purpose is exactly what the `why:` channel is for. See the
+verdict-laundering rule in `core/reference/honesty-rules.md` for the
+boundary - state the mission as the repo's stated mission, never as the
+guide's own certification that the mission is achieved.
 
 ### What the input data is (MIDDLE)
 
