@@ -1,0 +1,247 @@
+# repo-map.json - reader's guide
+
+A human-readable walk of the deterministic scan artifact. The machine-readable
+form is `core/schema/repo-map.schema.json`.
+
+**Two things to know before reading either.**
+
+1. **The JSON Schema file is documentation and editor tooling only.** It is
+   deliberately permissive, because draft-07 cannot express "this array's item
+   shape depends on a sibling field". The enforced contract is the stdlib
+   validator (`repomapper.scan.validate.validate()`), which runs before any map
+   is written to disk. When the two disagree, the validator is right.
+2. **The map is a shareable intermediate.** Redaction has already been applied to
+   it. Secret values are not in this file and cannot be recovered from it - only
+   counts and key names.
+
+---
+
+## The envelope
+
+Nine required top-level fields.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | string | Version of the schema this map was produced against, e.g. `"1.0"`. |
+| `repo_root` | string | Absolute, resolved path to the scanned repository root. |
+| `git_ref` | string | The ref this scan represents - **see the caveat below.** |
+| `generated_at` | string | ISO-8601 UTC timestamp stamped at scan time. |
+| `tool_versions` | object | String-to-string, e.g. `{"python": "3.11.4", "git": "git version 2.43.0"}`. A plain-directory scan reports no git version at all. |
+| `truncation_applied` | boolean | Whether the detail tier was pruned. **Governs two array shapes - see below.** |
+| `pruning_notes` | string array | What was pruned, in the order the pruning steps ran. Empty when `truncation_applied` is `false`. |
+| `summary` | object | The compact tier. Never pruned. |
+| `detail` | object | The full tier. Possibly pruned; always carries every key. |
+
+### The `git_ref` placeholder caveat
+
+`git_ref` may hold the literal string `"HEAD"`. That is a **sentinel meaning "no
+real ref could be determined"** - a plain-directory scan, a non-git directory, or
+a real repository whose HEAD lookup failed.
+
+It collides textually with git's own symbolic ref name, which is the trap: a
+consumer that runs `git show <git_ref>` against this value without knowing where
+it came from will get a plausible-looking answer on a real repository and
+nothing meaningful on a plain-directory scan. Report the value as-is; never
+assert that it resolves to a commit.
+
+---
+
+## The two tiers
+
+The map is layered so a large repository never enters context whole.
+
+**`summary`** is what you load first. Required keys: `modules`, `entrypoints`,
+`languages`, `edge_counts`, `stub_count`. It is **never pruned**, even when
+`truncation_applied` is `true`, so it is always a complete answer to "what is in
+this repository, roughly".
+
+**`detail`** is what you pull per-section, one array at a time. It always carries
+all twelve of its keys - `files`, `languages`, `entrypoints`, `manifests`,
+`config_files`, `tests`, `import_edges`, `modules`, `stubs`,
+`secrets_redacted`, `ignored_paths`, `warnings` - but their contents may have
+been pruned.
+
+---
+
+## `truncation_applied` and the conditional shapes
+
+This one boolean changes the item shape of **two** arrays. It is the single most
+important field to read before parsing anything else.
+
+**Check `truncation_applied` first, then read the arrays assuming the matching
+shape.** Do not infer the shape from which keys happen to be present: the
+collapsed shapes' keys are strict subsets of the full shapes', so key-sniffing
+gives the wrong answer on a full-shaped item.
+
+### `detail.import_edges[]`
+
+Untruncated (`truncation_applied: false`) - one item per edge:
+
+```json
+{
+  "from_path": "core/repomapper/scan/assemble.py",
+  "to_path": "core/repomapper/scan/inventory.py",
+  "raw_specifier": "repomapper.scan.inventory",
+  "lang": "python",
+  "resolution": "resolved",
+  "confidence": "high"
+}
+```
+
+Truncated (`truncation_applied: true`) - one item per module pair:
+
+```json
+{ "from_module": "core", "to_module": "(external)", "count": 12 }
+```
+
+Collapsing to aggregate counts rather than dropping individual edges is a
+deliberate, reviewed choice: an aggregate asserts nothing about *which* edges
+mattered, which is the honest option under the under-draw principle.
+
+### `detail.manifests[]`
+
+Untruncated - full: `{path, ecosystem, declared_dependencies, scripts}`, plus
+optional `warnings` and `confidence` on degraded parses (a malformed
+`package.json` or `pom.xml` sets `warnings`; the TOML fallback used when
+`tomllib` is unavailable sets both `confidence: "low"` and `warnings`).
+
+Truncated - collapsed: `{path, ecosystem}` only.
+
+### Also pruned
+
+`size_bytes` and `loc` are dropped from every `detail.files[]` entry in
+truncation's first pruning step. That is why they are optional in the schema
+while `path`, `lang`, `is_test`, `is_config`, and `is_entrypoint` are required.
+
+### The ceiling is best-effort
+
+`--max-tokens` is a **best-effort ceiling, not a bound**. `truncation_applied:
+true` means "pruning ran", not "the result fits". Never assume a map fits a
+stated budget.
+
+---
+
+## `detail` field by field
+
+### `files[]`
+
+One entry per scanned file. Required: `path`, `lang`, `is_test`, `is_config`,
+`is_entrypoint`. Optional (dropped by truncation): `size_bytes`, `loc`.
+
+`path` values here are the primary resolution set for the oracle: a citation or a
+diagram label that matches one of these is verified.
+
+### `languages{}`
+
+Language name to `{files, loc}` aggregate counts, by extension. Extension-based,
+so it measures what files exist, not what the build actually compiles.
+
+### `entrypoints[]`
+
+`{path, kind, evidence}`. `kind` is one of `cli`, `server`, `main` **only**. A
+`build` kind was sketched during design and explicitly descoped from v1 - no
+detector produces it and nothing consumes it, so it was dropped rather than left
+as an unfulfilled promise.
+
+`evidence` is a short string naming why the file was classified as an entrypoint.
+Quote it rather than paraphrasing when a guide explains the classification.
+
+### `manifests[]`
+
+Parsed dependency manifests. **Parsed, therefore reliable** - this is the
+strongest non-Python evidence in the whole map, and the basis for a monorepo
+guide's dependency-direction section. Shape depends on `truncation_applied`.
+
+### `config_files[]`
+
+Sensitive configuration files, **keys only**. Real shape is
+`{path, kind, keys}` - `keys` is an intentional extra field beyond the shape the
+design originally sketched, carrying the extracted key names. Consumers should
+not reject it as unexpected.
+
+Values are never present. Summarize configuration as keys, always.
+
+### `tests`
+
+`{frameworks, test_dirs, test_files}`. Framework detection comes from manifests
+and imports; a framework listed here was found, not inferred from a directory
+name.
+
+### `import_edges[]`
+
+The Python-only resolved import graph plus external and unresolved edges. Shape
+depends on `truncation_applied`.
+
+In the full shape:
+
+- `resolution` is `resolved`, `unresolved`, or `external`.
+- `confidence` is `high` or `low`. Only resolved plus high-confidence edges may
+  be drawn as solid arrows; low-confidence render dashed; anything else is a
+  footnote, not an arrow.
+
+**`to_path` nullability.** `to_path` is `string` **or `null`**, and `null` is a
+normal, expected value - it means `resolution` is `unresolved` or `external`,
+i.e. the target is not a file in the scanned set. It is not missing data and not
+a quality problem. A consumer walking this array must treat `null` as "no target
+file", never as invalid.
+
+**v1 scope.** Only Python edges resolve, via `ast`. Every other language's
+cross-file specifiers are reported `unresolved` or `external`, never guessed.
+Say so in the guide's Known limitations rather than letting a reader assume the
+graph is complete.
+
+### The `"(external)"` sentinel
+
+In the **collapsed** edge shape, `to_module` may be the literal string
+`"(external)"`. It is a synthetic sentinel, not a module name: it aggregates the
+edges whose full-shape `to_path` would have been `null`.
+
+It will **not** appear in `detail.modules[]`. A consumer cross-referencing
+`to_module` against the real module list should expect this one value to be
+absent by design and must not treat it as a dangling reference. It is also
+soft-allowlisted by the oracle, so naming it in a guide or a diagram draws at
+most an advisory.
+
+### `modules[]`
+
+`{name, files}` - top-level module/package groupings of `files[]`. These are
+coarse first-path-segment buckets (`core`, `docs`, `.` for the root), **not**
+Python dotted module names. They resolve as oracle references but say very
+little; use them for grouping labels, not for claims.
+
+Note the correlation: `modules[]` and `import_edges[]` shapes are linked through
+`truncation_applied`, and that flag is the only way to know - neither array is
+self-describing.
+
+### `stubs[]`
+
+`{path, line, marker}` for every detected stub or unfinished-code marker:
+`NotImplementedError`, bare `raise`, `TODO`/`FIXME`, hardcoded returns, and
+`mock`/`fake` in non-test paths. `summary.stub_count` is the same population,
+counted.
+
+This array feeds the guide's Stubs, fallbacks, and experimental code section -
+the section a reader deciding whether to depend on the system needs most.
+
+### `secrets_redacted`
+
+`{count, by_type}` - **counts only, never values**. The values do not exist
+anywhere in this file to leak.
+
+A `count` of `0` means the two-tier detector found nothing, not that the
+repository has no secrets. State the disclosed scope boundary (in
+`core/reference/honesty-rules.md`) rather than implying full coverage.
+
+### `ignored_paths[]`
+
+Bare **directory names** skipped beyond `.gitignore` (`vendor`, `node_modules`,
+`dist`, `build`, `.venv`, `target`, ...) - not path prefixes. A reference whose
+directory segments match one of these draws an oracle advisory rather than a
+hard failure, since the scanner deliberately never walked there.
+
+### `warnings[]`
+
+Free-text degradation notes, folded from every scanner module's own warnings
+channel into one flat, sorted, deduplicated list. Every entry must surface in the
+guide's Known limitations and trust contract - this array is the scanner telling
+you exactly where it under-delivered.
