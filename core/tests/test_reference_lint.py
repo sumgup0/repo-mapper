@@ -68,6 +68,21 @@ _REQUIRED_SECTIONS: dict[str, tuple[str, ...]] = {
         "```mermaid",
         "(external)",
     ),
+    "reference/archetype-pipeline.md": (
+        "## When this archetype applies",
+        "## Structural rules of the outline",
+        "## The outline",
+        "## The per-stage significance table",
+        "## The worked end-to-end example (required)",
+        "## Diagram budget for this archetype",
+        "## Overview",
+        "## Architecture",
+        "## Module graph",
+        "## Run locally",
+        "## Understanding checklist",
+        "8-16+",
+        "~25-node cap",
+    ),
 }
 
 _ALL_FILES = sorted(_REQUIRED_SECTIONS)
