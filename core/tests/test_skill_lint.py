@@ -37,6 +37,7 @@ import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SKILL_MD = _REPO_ROOT / "skills" / "repo-mapper" / "SKILL.md"
+_CODEX_AGENTS_MD = _REPO_ROOT / "adapters" / "codex" / "AGENTS.md"
 
 # A one-screen index. 150 is the target from task 40; 160 is the hard ceiling,
 # leaving a little room without letting the file drift into a second manual.
@@ -58,7 +59,7 @@ _MIN_TRIGGER_PHRASES = 3
 _PLUGIN_ROOT_PLACEHOLDER = "${CLAUDE_PLUGIN_ROOT}"
 _PLUGIN_ROOT_PATH_RE = re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}/core/[A-Za-z0-9_./-]+")
 
-_AUTHORED_FILES = (_SKILL_MD,)
+_AUTHORED_FILES = (_SKILL_MD, _CODEX_AGENTS_MD)
 
 
 def _read(path: Path) -> str:
@@ -138,3 +139,13 @@ def test_skill_md_has_no_dead_core_references():
         if not (_REPO_ROOT / reference.removeprefix(f"{_PLUGIN_ROOT_PLACEHOLDER}/").rstrip(".")).exists()
     ]
     assert not missing, f"SKILL.md references paths that do not exist: {missing}"
+
+
+def test_codex_agents_md_is_marked_as_an_unwired_scaffold():
+    """The one semantic claim worth pinning: it is a pointer, not a driver.
+
+    Nothing in adapters/codex/ is implemented or exercised, so a reader who
+    mistakes it for a shipped adapter will try to run it. Everything else about
+    this file is the human reviewer's call.
+    """
+    assert "not wired" in _read(_CODEX_AGENTS_MD).lower()
