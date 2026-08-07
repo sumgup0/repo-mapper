@@ -83,7 +83,7 @@ The reference app reads as "reference-grade" largely because it ships ~14 hand-w
 
 ### C7 — Lean adapter + machine-checkable trust contract
 - `SKILL.md` is a **one-screen orchestration index**; phase detail lives in `core/playbook/phases.md`. Gates are **loud STOP checkpoints** near the top (skills cannot deterministically pause — the model must be told loudly to halt).
-- The honesty/coverage summary becomes a **deterministic contract** containing: count & % of files read vs total; per-section provenance (cited / inferred / assumed); list of unresolved import edges; low-confidence/fallback flags; stubs/TODOs surfaced; untrusted-data + injection-attempts-ignored count; secrets-redacted count; **`truncation_applied` + what was pruned** (large-repo budgeting, §6/§9); oracle soft-flags; explicit **"NOT verified"** list. Two runs on the same ref produce the same summary.
+- The honesty/coverage summary becomes a **deterministic contract** containing: count & % of files read vs total; per-section provenance (cited / inferred / assumed); list of unresolved import edges; low-confidence/fallback flags; stubs/TODOs surfaced; untrusted-data + injection-attempts-ignored count; secrets-redacted count; **`truncation_applied` + what was pruned** (large-repo budgeting, §6/§9); oracle soft-flags; explicit **"NOT verified"** list. Two runs on the same ref produce the same summary. *(Precision added at M9: every field is copied or counted from `repo-map.json` or `coverage-oracle.json` - see the field-by-field provenance table in `core/playbook/phases.md` - with ONE disclosed exception: the injection-attempts-ignored count has no scanner-side source and is agent-maintained from the Phase 2 ledger, held to a stricter bare-count-plus-paths form. "Deterministic" is therefore exact for every field but that one, which is deterministic in form though not in producer.)*
 
 ---
 
@@ -127,6 +127,8 @@ repo-mapper/                          # the plugin — a versioned git repo
 **Reconciliation note (confirm in implementation step 0):** Claude Code auto-discovers a skill only at `skills/<name>/SKILL.md`, so the Claude adapter lives there (not under `adapters/claude/`). It references the shared top-level `core/` via the plugin-root mechanism (`${CLAUDE_PLUGIN_ROOT}`). Verify this env/path mechanism resolves for skills before building on it; fallback is to relocate `core/` under the skill dir.
 
 **Rule:** nothing in `core/` may name a runtime (no "Claude", no "Codex", no tool names). Adapters contain only: frontmatter/discovery, gate-UX bindings (Claude `AskUserQuestion` vs Codex stdin), and the deep-mode driver.
+
+*Reconciliation (2026-08-05, M9):* two narrow, deliberate exceptions to the letter of this rule exist in `core/playbook/` - prose, not code. `phases.md` writes skill-facing paths as `${CLAUDE_PLUGIN_ROOT}/core/...` (per the M9 conventions; the Codex adapter documents its own root-resolution and substitutes accordingly), and `roadmap.md` names Codex because this section itself mandates quarantining Codex there. The spirit of the rule - the Python package, scripts, schema, and assets stay runtime-agnostic - is unchanged.
 
 ---
 
