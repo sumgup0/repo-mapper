@@ -1,0 +1,267 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/sumgup0/repo-mapper/main/core/schema/repo-map.schema.json",
+  "title": "repo-map.json",
+  "description": "Deterministic, schema-shaped ground-truth scan of a repository at a git ref (repo-mapper v1, design doc section 6). This file is illustrative/permissive and intended for documentation and editor tooling ONLY -- it is NOT the enforcement mechanism. In particular, draft-07 JSON Schema cannot cleanly express that an array's item shape depends on a sibling field elsewhere in the document, which is exactly the relationship between truncation_applied and the item shapes of detail.import_edges[] and detail.manifests[] (see each property's own description below). The real, enforced contract lives in the stdlib validator repomapper.scan.validate.validate() -- treat that function, not this file, as the source of truth for what is actually checked before a repo-map.json is written to disk.",
+  "$comment": "Source of truth for enforcement is repomapper.scan.validate.validate(), not this file. This schema is deliberately permissive on the truncation_applied-conditional shapes of detail.import_edges[] and detail.manifests[]: it accepts either the full (untruncated) or collapsed (truncated) item shape for both arrays regardless of the sibling truncation_applied value, because draft-07 cannot express a cross-field conditional constraint like 'this array's required item shape depends on truncation_applied' without becoming unreadable. validate.py enforces the real, branched constraint at scan time.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "repo_root",
+    "git_ref",
+    "generated_at",
+    "tool_versions",
+    "truncation_applied",
+    "pruning_notes",
+    "summary",
+    "detail"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "description": "Version of this schema the map was produced against, e.g. \"1.0\"."
+    },
+    "repo_root": {
+      "type": "string",
+      "description": "Absolute, resolved path to the repository root that was scanned."
+    },
+    "git_ref": {
+      "type": "string",
+      "description": "The git ref this scan represents, or the placeholder \"HEAD\" when no meaningful ref could be resolved (e.g. --plain-dir mode, or a real git repo whose HEAD lookup failed). WARNING: this placeholder is a sentinel meaning 'no real ref could be determined', not necessarily a symbolic reference to a checked-out commit -- it collides textually with git's own \"HEAD\" symbolic-ref name. A consumer that runs `git show <git_ref>` or similar against this value without first checking whether it came from a real resolution should not assume it will resolve to anything meaningful on a --plain-dir scan or a non-git directory."
+    },
+    "generated_at": {
+      "type": "string",
+      "description": "ISO-8601 UTC timestamp stamped at scan time."
+    },
+    "tool_versions": {
+      "type": "object",
+      "description": "Versions of the tools used to produce this map, e.g. {\"python\": \"3.11.4\", \"git\": \"git version 2.43.0\"}.",
+      "additionalProperties": { "type": "string" }
+    },
+    "truncation_applied": {
+      "type": "boolean",
+      "description": "Whether the detail tier was pruned under the --max-tokens ceiling. This flag governs the required item shape of detail.import_edges[] and detail.manifests[] -- see those properties' descriptions -- a constraint this schema cannot express structurally and instead only documents in prose."
+    },
+    "pruning_notes": {
+      "type": "array",
+      "description": "Human-readable notes describing what was pruned, in the order pruning steps were applied. Empty when truncation_applied is false.",
+      "items": { "type": "string" }
+    },
+    "summary": {
+      "type": "object",
+      "description": "Compact tier: module list, entrypoints, language/LOC counts, edge counts by resolution, stub count. Always intact -- never pruned, even when truncation_applied is true.",
+      "required": ["modules", "entrypoints", "languages", "edge_counts", "stub_count"],
+      "properties": {
+        "modules": { "type": "array" },
+        "entrypoints": { "type": "array" },
+        "languages": { "type": "object" },
+        "edge_counts": { "type": "object" },
+        "stub_count": { "type": "integer" }
+      }
+    },
+    "detail": {
+      "type": "object",
+      "description": "Full tier, pulled per-section. Possibly pruned (see truncation_applied) but always carries every key listed here.",
+      "required": [
+        "files",
+        "languages",
+        "entrypoints",
+        "manifests",
+        "config_files",
+        "tests",
+        "import_edges",
+        "modules",
+        "stubs",
+        "secrets_redacted",
+        "ignored_paths",
+        "warnings"
+      ],
+      "properties": {
+        "files": {
+          "type": "array",
+          "description": "One entry per scanned file.",
+          "items": {
+            "type": "object",
+            "required": ["path", "lang", "is_test", "is_config", "is_entrypoint"],
+            "properties": {
+              "path": { "type": "string" },
+              "lang": { "type": "string" },
+              "size_bytes": { "type": "integer" },
+              "loc": { "type": "integer" },
+              "is_test": { "type": "boolean" },
+              "is_config": { "type": "boolean" },
+              "is_entrypoint": { "type": "boolean" }
+            },
+            "additionalProperties": true,
+            "$comment": "size_bytes/loc are optional here (not in 'required') because truncation's first pruning step drops them from every files[] entry -- see truncation_applied above."
+          }
+        },
+        "languages": {
+          "type": "object",
+          "description": "Language name -> {files, loc} aggregate counts.",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "files": { "type": "integer" },
+              "loc": { "type": "integer" }
+            }
+          }
+        },
+        "entrypoints": {
+          "type": "array",
+          "description": "Detected probable program entrypoints with evidence. kind is one of cli|server|main only -- a 'build' kind was originally sketched but explicitly descoped from v1 (no detector produces it, nothing consumes it).",
+          "items": {
+            "type": "object",
+            "required": ["path", "kind", "evidence"],
+            "properties": {
+              "path": { "type": "string" },
+              "kind": { "type": "string", "enum": ["cli", "server", "main"] },
+              "evidence": { "type": "string" }
+            }
+          }
+        },
+        "manifests": {
+          "type": "array",
+          "description": "Parsed dependency manifests. ITEM SHAPE DEPENDS ON truncation_applied (see that property): full {path, ecosystem, declared_dependencies, scripts} when truncation_applied is false; collapsed {path, ecosystem} when true. This schema permissively accepts either shape via oneOf, since draft-07 cannot reference the sibling truncation_applied field to make this conditional precise -- repomapper.scan.validate.validate() enforces the real, branched requirement. Consumers: check truncation_applied FIRST, then read this array assuming the matching shape -- do not infer the shape from which keys happen to be present, since the collapsed shape's keys are a strict subset of the full shape's.",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "description": "Full shape (truncation_applied = false). additionalProperties:false is set deliberately: the collapsed branch's required keys (path, ecosystem) are a strict subset of this branch's, so without it, a full-shaped item would ambiguously satisfy both oneOf branches (extra properties otherwise default-permitted) and fail oneOf's 'exactly one match' rule for the wrong reason. `warnings` and `confidence` are listed as OPTIONAL (not required) properties, not additional ones, because parse_manifest()'s raw output legitimately carries them on degraded manifests (a malformed package.json/pom.xml sets `warnings`; the tomllib-absent TOML fallback sets both `confidence: \"low\"` and `warnings`) -- these survive untouched in the full shape and are stripped only when truncation collapses the item.",
+                "required": ["path", "ecosystem", "declared_dependencies", "scripts"],
+                "properties": {
+                  "path": { "type": "string" },
+                  "ecosystem": { "type": "string" },
+                  "declared_dependencies": { "type": "array" },
+                  "scripts": { "type": "object" },
+                  "warnings": { "type": "array", "items": { "type": "string" } },
+                  "confidence": { "type": "string", "enum": ["low"] }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "description": "Collapsed shape (truncation_applied = true).",
+                "required": ["path", "ecosystem"],
+                "properties": {
+                  "path": { "type": "string" },
+                  "ecosystem": { "type": "string" }
+                },
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "config_files": {
+          "type": "array",
+          "description": "Sensitive config files, keys only (values always redacted). Real implementation shape is {path, kind, keys} -- keys (the sensitive file's extracted key names) is an intentional, real extra field beyond the originally-sketched {path, kind}; consumers should not reject it as unexpected.",
+          "items": {
+            "type": "object",
+            "required": ["path", "kind"],
+            "properties": {
+              "path": { "type": "string" },
+              "kind": { "type": "string" },
+              "keys": { "type": "array", "items": { "type": "string" } }
+            },
+            "additionalProperties": true
+          }
+        },
+        "tests": {
+          "type": "object",
+          "required": ["frameworks", "test_dirs", "test_files"],
+          "properties": {
+            "frameworks": { "type": "array", "items": { "type": "string" } },
+            "test_dirs": { "type": "array", "items": { "type": "string" } },
+            "test_files": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "import_edges": {
+          "type": "array",
+          "description": "Python-only resolved import graph (v1 scope) plus external/third-party/unresolved edges. ITEM SHAPE DEPENDS ON truncation_applied (see that property): full per-edge {from_path, to_path, raw_specifier, lang, resolution, confidence} when truncation_applied is false; collapsed per-module aggregate {from_module, to_module, count} when true. This is a deliberate, reviewed design choice -- aggregate counts assert nothing about which specific edges 'mattered', which is more honest under the project's under-draw/anti-hallucination principle than dropping specific edges would be. This schema permissively accepts either shape via oneOf, since draft-07 cannot reference the sibling truncation_applied field to make this conditional precise -- repomapper.scan.validate.validate() enforces the real, branched requirement.",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "description": "Full shape (truncation_applied = false).",
+                "required": ["from_path", "to_path", "raw_specifier", "lang", "resolution", "confidence"],
+                "properties": {
+                  "from_path": { "type": "string" },
+                  "to_path": {
+                    "type": ["string", "null"],
+                    "description": "null is a normal, expected value -- it means resolution is anything other than \"resolved\" (the target isn't a file in the scanned set), not a data-quality problem. A consumer walking this array should treat null to_path as 'no target file', never as missing/invalid data."
+                  },
+                  "raw_specifier": { "type": "string" },
+                  "lang": { "type": "string" },
+                  "resolution": {
+                    "type": "string",
+                    "enum": ["resolved", "unresolved", "external", "third_party"],
+                    "description": "How much is known about this specifier's target. \"resolved\": a real file in the scanned set (to_path is non-null). \"external\": a stdlib module. \"third_party\": not in the scanned set, but its top-level name matches a dependency this repository declares in its own Python manifests. \"unresolved\": nothing accounts for it -- the label that deserves a reader's attention. A declared dependency whose import name differs from its distribution name (PyYAML -> yaml) stays \"unresolved\" by design: that mapping needs installed package metadata the scanner does not have for a repository it never installs, and under-classifying is preferred to asserting an unverified link."
+                  },
+                  "confidence": { "type": "string", "enum": ["high", "low"] }
+                }
+              },
+              {
+                "type": "object",
+                "description": "Collapsed shape (truncation_applied = true).",
+                "required": ["from_module", "to_module", "count"],
+                "properties": {
+                  "from_module": { "type": "string" },
+                  "to_module": {
+                    "type": "string",
+                    "description": "The literal string \"(external)\" is a synthetic sentinel value (not a real module name) used when the collapsed edge's target has no resolvable module -- i.e. it aggregates edges whose full-shape to_path would have been null. It will NOT appear in detail.modules[]; a consumer cross-referencing to_module against the real module list should expect this one value to be absent there by design, not treat it as a dangling reference."
+                  },
+                  "count": { "type": "integer" }
+                }
+              }
+            ]
+          }
+        },
+        "modules": {
+          "type": "array",
+          "description": "Top-level module/package groupings of files[]. Consumers: check truncation_applied before assuming import_edges[]'s item shape (see that property) -- the two arrays' shapes are correlated by that one flag, not independently discoverable from either array alone.",
+          "items": {
+            "type": "object",
+            "required": ["name", "files"],
+            "properties": {
+              "name": { "type": "string" },
+              "files": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        },
+        "stubs": {
+          "type": "array",
+          "description": "Detected stub/placeholder/unfinished-code markers.",
+          "items": {
+            "type": "object",
+            "required": ["path", "line", "marker"],
+            "properties": {
+              "path": { "type": "string" },
+              "line": { "type": "integer" },
+              "marker": { "type": "string" }
+            }
+          }
+        },
+        "secrets_redacted": {
+          "type": "object",
+          "description": "Counts only -- never the redacted values themselves.",
+          "required": ["count", "by_type"],
+          "properties": {
+            "count": { "type": "integer" },
+            "by_type": { "type": "object", "additionalProperties": { "type": "integer" } }
+          }
+        },
+        "ignored_paths": {
+          "type": "array",
+          "description": "Directory names skipped beyond .gitignore (vendor/, node_modules/, dist/, etc).",
+          "items": { "type": "string" }
+        },
+        "warnings": {
+          "type": "array",
+          "description": "Free-text degradation notes, folded from every scanner module's own warnings channel into one flat, sorted, deduplicated list.",
+          "items": { "type": "string" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,14 @@
+# Enforce LF line endings so tool output is byte-identical across platforms
+# (the design relies on deterministic, reproducible repo-map.json / guide output)
+* text=auto eol=lf
+
+# Vendored third-party asset: opaque to git's newline handling. Without this,
+# the `* text=auto eol=lf` rule above would classify this minified JS file as
+# text and attempt line-ending normalization on checkout/checkin. The file is
+# ~3.5MB and, while not a single giant line, does contain many embedded
+# newlines inside string literals and code -- normalization could silently
+# corrupt it on some future checkout (different git config, a Windows client
+# that reintroduces CRLF, etc.). `-text` marks it binary/opaque regardless of
+# the general rule above; git attributes resolve last-match-wins per path, so
+# this more specific rule for this exact path overrides the catch-all.
+core/assets/mermaid.min.js -text

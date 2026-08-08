@@ -49,6 +49,7 @@ The skill ingests untrusted repo text, secret-bearing config, and possibly a rem
 - **Secret redaction by default.** Never read value-bodies of `.env*`, `*.pem/.key/.p12/.pfx`, `id_rsa*`, `*.keystore`; record **key names only**. Two-tier scan to balance precision vs recall: **(a) high-precision patterns applied globally** (AWS `AKIA…`, `ghp_`, `xox[baprs]-`, JWTs, `-----BEGIN … PRIVATE KEY-----`) — near-zero false-positive; **(b) the fuzzy high-entropy heuristic (≥20 chars) applied only to values under suspicious keys** (`*secret*|*key*|*token*|*pwd*|*password*`) or inside secret-y files (`.env*`) — so commit hashes, UUIDs, and base64 fixtures are not nuked. Matches → `‹redacted:TYPE›`. Summarize config as **keys, not values**. Redaction applies to `repo-map.json` too (it is a shareable intermediate).
 - **Safe acquisition.** **Confirm-before-clone** the exact URL; clone with hooks disabled and credential helpers off; **never execute target-repo code** (no build/test/scripts).
 - **Write/share gate.** Emit `guide.html` only after the redaction pass; warn that the artifact may be shared.
+- **Known scope boundary (M4 implementation, confirmed real and intentional):** the two tiers above catch *recognizable vendor-format secrets* (AWS/GitHub/Slack/JWT/PEM prefixes) and *suspicious-key-named config-line values* — they do NOT catch a generic, unprefixed high-entropy secret embedded outside a `KEY=VALUE`-shaped line (e.g. `os.environ["X"] = "<secret>"` in Python source, a JSON-quoted key, a `.sh` `export` line). Widening tier (b) to scan arbitrary source text for high entropy would reopen the exact over-redaction problem it was narrowed to avoid (nuking UUIDs/hashes/base64 fixtures repo-wide). This is a disclosed residual risk for repos that inject secrets via non-config-file patterns, not a defect — flag to users of `repo-mapper` on unconventional secret-storage setups rather than silently assuming full coverage.
 
 ### C2 — Evidence ledger before Gate B
 The reference app reads as "reference-grade" largely because it ships ~14 hand-written domain docs. The skill can't manufacture that depth, but it can **measure** it:
@@ -60,7 +61,7 @@ The reference app reads as "reference-grade" largely because it ships ~14 hand-w
 - A post-generation check (`check_identifiers.py`) validates the guide against the **scanned file set**, scoped narrowly to avoid false positives on ordinary prose (e.g. a domain concept written as `Payment Gateway`):
   - **Hard-fail** on (i) every **file-path citation** (`<!-- src: ... -->` / `<!-- why: ... -->`) and (ii) every **Mermaid node that names a file / module / symbol** — these must resolve to an entry in the scanned set.
   - **Soft-flag** (advisory in the trust contract, never fatal) any back-ticked code identifier in prose with no match — surfaces likely fabrication without blocking legitimate domain phrasing.
-  - References to **generated / untracked artifacts** (outside the scanned set) are advisory, never fatal — the scanned set, not the whole application, is the oracle's authority.
+  - Two narrow advisory carve-outs, exactly as implemented (narrowed 2026-08-05 from an earlier overstated "any generated/untracked artifact" phrasing, which is not implementable without gutting the gate — every fabrication is "untracked"): (i) a reference whose directory segments match a scanner-ignored dir name (`vendor`, `node_modules`, ...) is advisory, since the scanner deliberately never walked there; (ii) a small explicit allowlist of the tool's own sentinel and artifact names (`(external)`, `repo-map.json`, `guide.html`, `coverage-oracle.json`, ...) is advisory, since those are real things a guide legitimately names that can never be in the scanned set. Everything else unresolved is fatal for citations and dotted/slashed diagram refs; bare single-word diagram labels are advisory when unresolved (ambiguous between concept label and module claim — 2026-08-05 boundary refinement).
 - Confidence tags on inferred structure: `[verified]` (read in code) / `[inferred]` (pattern-guessed) / `[unverifiable]`.
 - Domain "why" is rendered in a **visually distinct callout** so mechanism is never confused with interpretation.
 
@@ -82,7 +83,7 @@ The reference app reads as "reference-grade" largely because it ships ~14 hand-w
 
 ### C7 — Lean adapter + machine-checkable trust contract
 - `SKILL.md` is a **one-screen orchestration index**; phase detail lives in `core/playbook/phases.md`. Gates are **loud STOP checkpoints** near the top (skills cannot deterministically pause — the model must be told loudly to halt).
-- The honesty/coverage summary becomes a **deterministic contract** containing: count & % of files read vs total; per-section provenance (cited / inferred / assumed); list of unresolved import edges; low-confidence/fallback flags; stubs/TODOs surfaced; untrusted-data + injection-attempts-ignored count; secrets-redacted count; **`truncation_applied` + what was pruned** (large-repo budgeting, §6/§9); oracle soft-flags; explicit **"NOT verified"** list. Two runs on the same ref produce the same summary.
+- The honesty/coverage summary becomes a **deterministic contract** containing: count & % of files read vs total; per-section provenance (cited / inferred / assumed); list of unresolved import edges; low-confidence/fallback flags; stubs/TODOs surfaced; untrusted-data + injection-attempts-ignored count; secrets-redacted count; **`truncation_applied` + what was pruned** (large-repo budgeting, §6/§9); oracle soft-flags; explicit **"NOT verified"** list. Two runs on the same ref produce the same summary. *(Precision added at M9: every field is copied or counted from `repo-map.json` or `coverage-oracle.json` - see the field-by-field provenance table in `core/playbook/phases.md` - with ONE disclosed exception: the injection-attempts-ignored count has no scanner-side source and is agent-maintained from the Phase 2 ledger, held to a stricter bare-count-plus-paths form. "Deterministic" is therefore exact for every field but that one, which is deterministic in form though not in producer.)*
 
 ---
 
@@ -127,6 +128,8 @@ repo-mapper/                          # the plugin — a versioned git repo
 
 **Rule:** nothing in `core/` may name a runtime (no "Claude", no "Codex", no tool names). Adapters contain only: frontmatter/discovery, gate-UX bindings (Claude `AskUserQuestion` vs Codex stdin), and the deep-mode driver.
 
+*Reconciliation (2026-08-05, M9):* two narrow, deliberate exceptions to the letter of this rule exist in `core/playbook/` - prose, not code. `phases.md` writes skill-facing paths as `${CLAUDE_PLUGIN_ROOT}/core/...` (per the M9 conventions; the Codex adapter documents its own root-resolution and substitutes accordingly), and `roadmap.md` names Codex because this section itself mandates quarantining Codex there. The spirit of the rule - the Python package, scripts, schema, and assets stay runtime-agnostic - is unchanged.
+
 ---
 
 ## 5. Phase flow
@@ -163,7 +166,7 @@ Versioned (`schema_version`). Fields:
 - **Two-tier layout:** a compact `summary` (modules, entrypoints, language/LOC counts, edge counts) the agent loads first, plus a `detail` (full `files[]`, `import_edges[]`, …) pulled per-section — large maps never enter context whole. A token ceiling prunes the detail tier (drop file-level minutiae; keep modules/entrypoints/classes) and sets `truncation_applied`.
 - `files[]`: `{path, lang, size_bytes, loc?, is_test, is_config, is_entrypoint}`
 - `languages{}`: lang → file count / LOC (by extension)
-- `entrypoints[]`: `{path, kind(cli|server|main|build), evidence}`
+- `entrypoints[]`: `{path, kind(cli|server|main), evidence}` *(descoped from v1: a `build` kind was originally sketched here but no detector produces it and nothing downstream consumes it — dropped rather than left as an unfulfilled promise; a Makefile/CI-entrypoint detector can reintroduce it later if a real need appears, per M2 code review)*
 - `manifests[]`: `{path, ecosystem, declared_dependencies[], scripts?}` *(parsed — reliable)*
 - `config_files[]`: `{path, kind}` *(keys only; values redacted)*
 - `tests`: `{frameworks[], test_dirs[], test_files[]}`
@@ -220,6 +223,14 @@ Each diagram must earn its place with a one-line "what this reveals." The refere
 - **PR-level mode** — Phase 0 gains a `--pr <n>` path (diff the PR), Phase 3 scopes to changed subsystems + impact/risk. Reuses scanner + renderer. Likely a sibling skill sharing `core/`.
 - **Deep mode** — Phase 3 per-section deep dives swap from inline to parallel subagents behind the same interface; no change to gates or rendering. (Blueprint: Cursor `agent-compatibility` "one subagent per task, don't collapse".)
 - **Codex adapter** — `adapters/codex/AGENTS.md` drives the same `core/` with stdin-based gates and subprocess script calls.
+- **`validate.py` DRY cleanup (non-blocking, from M6 review).** `_validate_files`/`_validate_entrypoints`/`_validate_stubs`/`_validate_config_files` each hand-roll the same "for each item, check required keys present" loop instead of sharing one helper (unlike `import_edges[]`/`manifests[]`, which correctly share `_validate_truncation_conditional_array`). Extracting a `_validate_required_fields_array(items, *, required, array_label)` would cut ~50 duplicated lines to one shared helper + four one-line callers, behavior-preserving by construction. Low priority — do opportunistically if `validate.py` is touched again, not urgent enough to warrant its own pass.
+- **Duplicate heading slug disambiguation (non-blocking, from M7 review).** Two `##`/`###` headings with identical text (e.g. two `## Overview` sections) currently produce colliding `id`/`href="#..."` slugs — invalid HTML, and the second instance is unreachable by its own nav anchor. This is confirmed real, but is NOT a cheap one-line fix: `blocks.py`'s heading-id assignment and `nav.py`'s `build_nav` are two independent traversals over the same document (`blocks.py` scans line-by-line and recognizes h1–h4; `nav.py` runs a whole-document regex `finditer` recognizing only h2/h3), so a naive "count how many times I've seen this slug" counter added independently to each would compute **different** disambiguated slugs for the same duplicate heading in each module — silently reintroducing the exact nav/id mismatch this design prevents, in a subtler form that looks fixed but isn't. A correct fix needs either a shared, document-scoped slug registry threaded through both call sites, or unifying the two heading traversals into one pass both modules consume. Revisit once M9/M11's actual guide-generation content conventions exist — the better fix may be an authoring-level rule (guide sections carry disambiguating context in their titles, e.g. "Payment Gateway Overview" not bare "Overview") rather than a purely mechanical anchor-suffix patch, since bare duplicate labels are also confusing to a human reader independent of the anchor-collision bug.
+- **Renderer minor DRY opportunities (non-blocking, from M7 review).** `blocks.py`'s fence/HTML-comment/table block types each hand-roll their own "collect lines until a terminator (or EOF)" lookahead loop; `render_html.py`'s three sequential file reads (guide.md/shell.html/mermaid.min.js) each hand-roll an identical read-catch-`OSError`-report shape differing only in which path/label appears in the message. Same low-priority bucket as the `validate.py` item above — cheap, behavior-preserving, do opportunistically if these files are touched again.
+- **Confidence-tag rendering (non-blocking, from visual-design-loop run 2).** The ~112 bare `[verified]`/`[inferred]` tags render as plain gray bracket text in every paragraph - honest but visually noisy at volume. A renderer feature (recognize the three tag literals and emit a subtle styled chip) would cut the noise without touching content; behavior change, so out of CSS-loop scope. Do alongside the continuation-line and hr work if the renderer gets a polish pass.
+- **Nav heading scan is fence-blind (non-blocking, noticed 2026-08-07 while adding nav hierarchy).** `build_nav`'s regex scans raw markdown, so a `## `-shaped line inside a fenced code block would produce a phantom nav entry whose anchor has no matching heading (blocks.py correctly treats the line as fence body). Same seam class the audit fixed in the oracle; the fix is the same shape (skip fenced regions before scanning). No generated guide has hit it yet - archetype content keeps headings out of fences - so tracked rather than fixed.
+- **V1 validation follow-ups (non-blocking, from the Task 44 gap analysis, 2026-08-07).** Five tracked items in `docs/plans/2026-06-27-repo-mapper-gap-analysis.md`: renderer blockquote/hr polish, the `secrets_redacted.by_type` bucket naming, a distinct `third_party` edge classification, the expert-depth ceiling (product work), and the injection-count field's benign-instruction-file nuance. V1 accepted with these open.
+- **Oracle resolution-set caching for multi-guide validation (non-blocking, from M8 review).** `check()` rebuilds its three valid-reference sets (file paths, `build_module_map` reconstruction, coarse module names) from scratch on every call — O(files) work, currently fine for one guide per scan. If M11's real-world validation run ends up calling `check()` repeatedly against the same `repo_map` (e.g. checking multiple guide variants, or a loop across sections), hoist the set-building into a small reusable object built once and passed in. Not worth doing speculatively — profile first if M11 actually exhibits this pattern.
+- ~~Dotted-symbol naming reads unnaturally for src-layout repos~~ **RESOLVED 2026-08-05 (pre-M9 audit remediation):** the audit showed this was worse than cosmetic — the scanner could not resolve its own repo's imports (0 of 74 internal edges resolved) and the oracle hard-failed real importable names. Fixed by the additive dual-key module map: `build_module_map` keeps every full-path key and additionally registers importable-name keys (leading non-package directories stripped, collision-safe, namespace-package-guarded). Self-scan went to 75/75 internal specifiers resolved. See section 14.
 
 ---
 
@@ -231,9 +242,9 @@ Build, then run repo-mapper against `reference-app` @ `<ref>` and compare the ge
 
 ## 12. Open items to confirm at implementation start
 
-1. Verify the `${CLAUDE_PLUGIN_ROOT}` (or equivalent) referencing mechanism for skills (§4 reconciliation note).
-2. Pin the exact Mermaid version to vendor.
-3. Confirm the secret-pattern set and entropy threshold against false-positive rate on a normal repo.
+1. ~~Verify the `${CLAUDE_PLUGIN_ROOT}` referencing mechanism~~ **CLOSED 2026-08-05:** confirmed by official Claude Code docs — the variable substitutes anywhere in skill content (prose and fenced bash). Layout stays as designed (top-level `core/`). One caveat for M10: it does NOT substitute in `allowed-tools` frontmatter (only `${CLAUDE_SKILL_DIR}`/`${CLAUDE_PROJECT_DIR}` do) — pre-approve via `Bash(python *)` or a `bin/` launcher. The plugin root is ephemeral across updates; never write state under it.
+2. ~~Pin the exact Mermaid version~~ **CLOSED at M7:** 11.16.0, vendored (`core/assets/MERMAID_VERSION`).
+3. Confirm the secret-pattern set and entropy threshold against false-positive rate on a normal repo — **lands in M11 Task 42** (inspect `secrets_redacted.by_type` on the reference scan, hand-check entropy-tier hits).
 
 ---
 
@@ -258,3 +269,47 @@ A standalone LLM review (verdict: *ship with changes*) was processed via `receiv
 - The reviewer's "downgrade to technical-only" recommendation was already the design (D3/C2); rev 2 only makes it explicit in §1.
 
 **Still open (see §12):** verify `${CLAUDE_PLUGIN_ROOT}`; pin Mermaid version; tune the entropy threshold on a real repo.
+
+---
+
+## 14. Pre-M9 audit and remediation (2026-08-05)
+
+Before dispatching M9, a four-lens parallel audit (cross-module seams, full
+end-to-end chains, docs-vs-reality, deferred-item triage) reviewed the whole
+M0-M8 branch as an integrated system - the thing per-milestone reviews
+structurally could not do. Outcomes, all landed on this branch:
+
+**Code fixes (all verified by replaying the audit's attacks):**
+- The oracle now recognizes exactly the fences the renderer renders (shared
+  fence-walker semantics; the trailing-whitespace opener that previously
+  rendered a diagram the oracle silently skipped now hard-fails fabricated
+  nodes). Citation extraction accepts case-insensitive and multi-line forms,
+  and ignores citation-shaped examples inside backticks or code fences.
+- Oracle CLI validates its input map (exit contract: 0 ok, 1 hard failures
+  with report, 2 tooling error with no report), reads BOM-tolerant UTF-8,
+  and never tracebacks on plausible wrong-file input.
+- Hard/soft boundary refined: tool sentinels/artifacts and bare single-word
+  diagram labels are advisory when unresolved (see section 3 C3); dotted or
+  slashed refs and all citations remain build-breaking.
+- Additive dual-key module map: importable names (src-layout aware) resolve
+  alongside full-path names; the self-scan's internal import edges went from
+  0/74 to 75/75 resolved.
+- Smaller: plain-dir scans no longer report a git version; trailing same-line
+  citations split into their own comment block instead of rendering as
+  escaped text; ignored-path advisories name only the matched segment.
+
+**Process corrections:**
+- 44 AI co-author trailers stripped from history (tree-verified identical;
+  violation of the repo owner's standing rule, introduced by an early commit
+  template and propagated through dispatch briefs).
+- New-content punctuation is ASCII-only from here; README acknowledgment
+  settled (standard section, recorded in project memory).
+
+**Closures:** section 12 items 1 and 2 closed (plugin-root mechanism
+confirmed by official docs; Mermaid pinned at M7); item 3 assigned to M11
+Task 42. Roadmap: src-layout naming RESOLVED (dual-key map); oracle
+resolution-set caching remains a watch-item.
+
+**Still deliberate:** truncation seam verified byte-identical clean in both
+directions; secrets keys-only guarantee re-verified end-to-end; unicode and
+space-bearing filenames round-trip the full chain.

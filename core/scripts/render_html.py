@@ -1,0 +1,140 @@
+"""Render a Markdown guide into a self-contained ``guide.html``.
+
+This is the entry point for Milestone 7's renderer: given a hand-written or
+LLM-authored ``guide.md`` (Markdown with fenced ```mermaid blocks), produce
+a single ``guide.html`` file with the project's dark-theme shell, rendered
+Markdown content, a sticky nav built from its headings, and the pinned
+Mermaid.js source inlined so the result never depends on a CDN at view
+time. Runtime code stays stdlib-only per the project conventions; only
+``sys.path`` needs adjusting so ``repomapper`` (living under ``core/``, a
+sibling of this ``scripts/`` directory) is importable when this file is
+run directly.
+
+This renderer does not read ``repo-map.json`` -- it is a pure
+``guide.md -> guide.html`` converter. The LLM-driven phases that read
+``repo-map.json`` and write ``guide.md`` are separate, later work.
+
+Usage::
+
+    python core/scripts/render_html.py <guide.md> [--out PATH] [--title TITLE]
+
+See ``python core/scripts/render_html.py --help`` for the full flag
+reference.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+from typing import List, Optional
+
+# ``repomapper`` lives under ``core/repomapper``; this script lives under
+# ``core/scripts``. Insert core/ (this file's parent's parent) at the front
+# of sys.path so `import repomapper` resolves the same way
+# core/tests/conftest.py already makes it resolve for the test suite,
+# without requiring repomapper to be pip-installed. Matches
+# build_repo_map.py's setup exactly.
+_CORE_DIR = Path(__file__).resolve().parent.parent
+if str(_CORE_DIR) not in sys.path:
+    sys.path.insert(0, str(_CORE_DIR))
+
+from repomapper.render.nav import assemble_html  # noqa: E402  (see sys.path setup above)
+
+DEFAULT_TITLE = "Repository Guide"
+
+_SHELL_PATH = _CORE_DIR / "assets" / "shell.html"
+_MERMAID_JS_PATH = _CORE_DIR / "assets" / "mermaid.min.js"
+
+_EPILOG = """\
+examples:
+  # Render a guide with the default title, writing guide.html next to it.
+  python core/scripts/render_html.py path/to/guide.md
+
+  # Render with an explicit title and output path.
+  python core/scripts/render_html.py path/to/guide.md \\
+      --out /tmp/guide.html --title "My Project Guide"
+"""
+
+
+def _default_out_path(guide_md_path: Path) -> Path:
+    """Default ``--out``: ``guide.html`` next to the input file."""
+    return guide_md_path.resolve().parent / "guide.html"
+
+
+def _build_argument_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="render_html.py",
+        description=(
+            "Render a Markdown guide (with fenced ```mermaid blocks) into a "
+            "single self-contained guide.html file: dark-theme shell, "
+            "rendered Markdown content, a heading-derived sticky nav, and "
+            "the pinned Mermaid.js source inlined so the result never "
+            "depends on a CDN."
+        ),
+        epilog=_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "guide_md_path",
+        type=Path,
+        help="Path to the input guide.md file.",
+    )
+    parser.add_argument(
+        "--out",
+        default=None,
+        type=Path,
+        help="Output path for guide.html. Default: guide.html next to guide_md_path.",
+    )
+    parser.add_argument(
+        "--title",
+        default=DEFAULT_TITLE,
+        help=f'Page title, used in <title> and the top <h1>. Default: "{DEFAULT_TITLE}".',
+    )
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = _build_argument_parser()
+    args = parser.parse_args(argv)
+
+    guide_md_path: Path = args.guide_md_path
+    out_path = args.out if args.out is not None else _default_out_path(guide_md_path)
+
+    # "utf-8-sig" strips a leading BOM if present and behaves exactly like
+    # "utf-8" otherwise. Without it, a BOM lands at the start of the first
+    # line and defeats every line-anchored block rule: a BOM'd "# Title"
+    # rendered as a literal paragraph instead of an <h1>, and dropped out of
+    # the heading-derived nav entirely. UnicodeDecodeError is caught
+    # alongside OSError so a non-UTF-8 input is a reported usage error
+    # rather than a traceback.
+    try:
+        md = guide_md_path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"error: could not read {guide_md_path} ({exc}).", file=sys.stderr)
+        return 1
+
+    try:
+        shell = _SHELL_PATH.read_text(encoding="utf-8")
+    except OSError as exc:
+        print(f"error: could not read shell template {_SHELL_PATH} ({exc}).", file=sys.stderr)
+        return 1
+
+    try:
+        mermaid_js = _MERMAID_JS_PATH.read_text(encoding="utf-8")
+    except OSError as exc:
+        print(f"error: could not read vendored mermaid.js {_MERMAID_JS_PATH} ({exc}).", file=sys.stderr)
+        return 1
+
+    html = assemble_html(md, args.title, shell, mermaid_js)
+    if not html.endswith("\n"):
+        html += "\n"
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(html, encoding="utf-8", newline="\n")
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

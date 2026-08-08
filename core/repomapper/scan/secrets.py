@@ -1,0 +1,635 @@
+"""Secret redaction: high-precision global patterns plus key-scoped entropy.
+
+Design doc §3 C1 mandates redact-by-default: secrets that leak into
+``repo-map.json`` or the rendered guide are an irreversible credential
+disclosure, because both artifacts are meant to be shared and reviewed. This
+module implements both of the scanner's redaction tiers (§3 C1):
+
+- **(a) High-precision patterns applied globally** -- :func:`redact`.
+  Patterns are deliberately narrow and unambiguous (a fixed vendor prefix
+  plus a well-known character shape), so they can be applied to *any* text
+  -- READMEs, source, docs -- with a near-zero false-positive rate.
+- **(b) The fuzzy high-entropy heuristic, scoped to suspicious keys/files**
+  -- :func:`redact_config_line` (line-level, conditional redaction) and
+  :func:`config_keys_only` (whole-file, unconditional value discard for
+  ``.env*``/key-material files). This tier trades some precision for recall
+  on generic-looking secrets that (a)'s exact patterns cannot recognize
+  (e.g. an opaque high-entropy string under ``API_SECRET``), which is
+  exactly why it is deliberately **not** applied globally the way (a) is --
+  doing so would redact every UUID and commit hash in the repo (§3 C1's own
+  stated false-positive concern) and make the config summary useless.
+- **Orchestration across a file set** -- :func:`scan_and_redact_repo_text`
+  routes each file to the right combination of the above by filename (see
+  its docstring for the exact routing table and the reasoning for it), and
+  aggregates the result into the shape the design doc's schema (§6) expects:
+  ``secrets_redacted: {count, by_type}``.
+
+Failure-mode asymmetry: a missed secret here is a security incident (the
+value ends up verbatim in a shareable artifact); an over-redacted false
+positive is merely annoying. Every choice in this module is biased toward the
+former never happening at the cost of occasionally being slightly
+over-eager -- but note the patterns below are already precise enough that
+false positives from them specifically are effectively impossible (unlike the
+entropy heuristic in Task 19, which trades deliberately).
+
+ReDoS hardening (M2 precedent): M2 shipped a real, independently-reproduced
+O(n^2) DoS (XML entity-expansion in ``manifests.py``'s pom.xml parser, fixed
+in 72120e6). This module is held to the same bar. Every pattern here is
+either a fixed-width/simple-character-class match with no nested or
+ambiguous quantifiers (AWS/GitHub/Slack/JWT: all provably linear, confirmed
+by adversarial timing), or -- for the PEM block, which *cannot* be expressed
+this way as a single lazy-dot-star regex without reintroducing exactly M2's
+failure shape -- implemented as a two-pass linear scan (see
+``_find_pem_spans``) instead of the naive
+``-----BEGIN [^-]+PRIVATE KEY-----.*?-----END [^-]+PRIVATE KEY-----`` pattern
+applied with ``re.DOTALL`` + ``findall``/``finditer``. That naive form was
+measured (during implementation) to scale quadratically: repeated
+``-----BEGIN...-----`` occurrences with no matching ``-----END...-----``
+anywhere force a full failed lazy scan to end-of-string at *each* BEGIN
+position, which is O(n) per attempt and O(n) attempts -- confirmed O(n^2) by
+direct measurement (500/1000/2000/3000 repeated fragments scaling
+~3.8x/~4x/~2.3x, consistent with quadratic growth), reaching multi-second
+times well under the ``fsutil.MAX_READ_BYTES`` (2 MB) cap this scanner
+applies to every file read. See ``_find_pem_spans`` for the linear
+replacement and ``test_secrets.py``'s "ReDoS / performance hardening"
+section for the pinned regression tests.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+from collections import Counter
+from pathlib import Path
+from typing import Any, Dict, List, Tuple, Union
+
+from .fsutil import MAX_READ_BYTES, is_binary
+
+StrPath = Union[str, "os.PathLike[str]"]
+
+# --- High-precision patterns -------------------------------------------
+#
+# Each pattern is a fixed literal prefix (a real vendor-specific token
+# format) followed by a single, non-nested, bounded-or-simple quantifier
+# over an unambiguous character class. None of these can backtrack
+# catastrophically: there is exactly one quantifier per pattern, no
+# quantifier is nested inside another, and no two adjacent quantifiers
+# share an overlapping alphabet in a way that creates ambiguity about where
+# one ends and the next begins (the JWT pattern's three segments are
+# separated by a literal "." that is itself excluded from the `[\w-]`
+# segment alphabet, so each segment's match boundary is unambiguous).
+
+AWS_ACCESS_KEY = "aws_access_key"
+GITHUB_PAT = "github_pat"
+SLACK_TOKEN = "slack_token"
+JWT = "jwt"
+PRIVATE_KEY = "private_key"
+
+_AWS_ACCESS_KEY_RE = re.compile(r"AKIA[0-9A-Z]{16}")
+_GITHUB_PAT_RE = re.compile(r"ghp_[0-9A-Za-z]{20,}")
+_SLACK_TOKEN_RE = re.compile(r"xox[baprs]-[0-9A-Za-z-]+")
+_JWT_RE = re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]+")
+
+# Simple, single-quantifier patterns applied via re.sub in a fixed order.
+# Order matters only in that later patterns run against text already
+# redacted by earlier ones -- none of these patterns can match inside
+# another's replacement token (`‹redacted:TYPE›` contains no dashes,
+# digits-only-16, "ghp_", "xox?-", or "eyJ...." shapes), so in practice the
+# order is not load-bearing for correctness, only kept stable for
+# deterministic `by_type` ordering in tests/diffs.
+_SIMPLE_PATTERNS: List[Tuple[str, "re.Pattern[str]"]] = [
+    (AWS_ACCESS_KEY, _AWS_ACCESS_KEY_RE),
+    (GITHUB_PAT, _GITHUB_PAT_RE),
+    (SLACK_TOKEN, _SLACK_TOKEN_RE),
+    (JWT, _JWT_RE),
+]
+
+# PEM private-key block markers, matched independently (see _find_pem_spans)
+# rather than as a single DOTALL `.*?`-spanning pattern -- see the module
+# docstring for why. Each half is itself a simple, linear, single-quantifier
+# pattern: a literal marker, an algorithm label bounded to a single line (no
+# stray inclusion of the next block's marker), and the literal "PRIVATE
+# KEY-----" close. Restricting the label to `[^-\n]` (not just `[^-]`) also
+# guards against a label somehow spanning a newline into unrelated content --
+# real PEM labels are always a single line.
+_PEM_LABEL_MAX = 200  # generous; no real PEM algorithm label is remotely this long
+_PEM_BEGIN_RE = re.compile(r"-----BEGIN [^-\n]{0,%d}PRIVATE KEY-----" % _PEM_LABEL_MAX)
+_PEM_END_RE = re.compile(r"-----END [^-\n]{0,%d}PRIVATE KEY-----" % _PEM_LABEL_MAX)
+
+_REDACTED_TOKEN = "‹redacted:{type_name}›"  # ‹redacted:TYPE›
+
+
+def _find_pem_spans(text: str) -> List[Tuple[int, int]]:
+    """Find ``(start, end)`` spans of PEM private-key blocks in ``text``.
+
+    Deliberately *not* a single ``-----BEGIN...-----.*?-----END...-----``
+    regex with ``re.DOTALL`` (see the module docstring for the measured
+    O(n^2) blowup that shape causes on adversarial input). Instead: find
+    every ``BEGIN`` marker and every ``END`` marker independently (each a
+    single linear regex pass, O(n) total, no backtracking hazard since
+    neither has a DOTALL-spanning quantifier), then pair them up with one
+    forward sweep over both sorted-by-position lists -- also O(n) total,
+    since each list is consumed in order and never re-scanned.
+
+    Pairing rule: each ``BEGIN`` claims the *next* ``END`` that starts at or
+    after that ``BEGIN``'s own end (so a ``BEGIN`` can never "pair" with an
+    ``END`` that appears before it), and each ``END`` is consumed by at most
+    one ``BEGIN`` (advancing a single shared index, never rewound). A
+    ``BEGIN`` with no remaining ``END`` to its right yields no span for it
+    (and, since the index only advances, no span for any later ``BEGIN``
+    either -- correctly reflecting that an unterminated block, and anything
+    that follows it, cannot be a complete, well-formed block). This does not
+    attempt to validate that a ``BEGIN``'s algorithm label matches its
+    paired ``END``'s label (e.g. ``BEGIN RSA...`` / ``END EC...``): a
+    mismatched-but-otherwise-key-shaped block is still redacted, since
+    over-redacting a malformed-but-clearly-key-shaped block is the safe-side
+    outcome this module is biased toward.
+    """
+    begins = list(_PEM_BEGIN_RE.finditer(text))
+    if not begins:
+        return []
+    ends = list(_PEM_END_RE.finditer(text))
+    spans: List[Tuple[int, int]] = []
+    end_idx = 0
+    for begin_match in begins:
+        while end_idx < len(ends) and ends[end_idx].start() < begin_match.end():
+            end_idx += 1
+        if end_idx >= len(ends):
+            break  # no END left for this or any later BEGIN
+        spans.append((begin_match.start(), ends[end_idx].end()))
+        end_idx += 1  # this END is now spoken for; never reused
+    return spans
+
+
+def _redact_pem_blocks(text: str, counts: Dict[str, int]) -> str:
+    spans = _find_pem_spans(text)
+    if not spans:
+        return text
+    counts[PRIVATE_KEY] = counts.get(PRIVATE_KEY, 0) + len(spans)
+    token = _REDACTED_TOKEN.format(type_name=PRIVATE_KEY)
+    pieces: List[str] = []
+    cursor = 0
+    for start, end in spans:
+        pieces.append(text[cursor:start])
+        pieces.append(token)
+        cursor = end
+    pieces.append(text[cursor:])
+    return "".join(pieces)
+
+
+def redact(text: str) -> Tuple[str, Dict[str, int]]:
+    """Redact high-precision secret patterns from ``text``.
+
+    Applies, in order: AWS access keys (``AKIA`` + 16 alphanumeric),
+    GitHub PATs (``ghp_`` + 20-or-more alphanumeric), Slack tokens
+    (``xox[baprs]-...``), JWT-shaped strings (``eyJ...\\.eyJ...\\....``), and
+    PEM private-key blocks (``-----BEGIN ... PRIVATE KEY-----`` through the
+    matching ``-----END ... PRIVATE KEY-----``, spanning newlines). Each
+    match is replaced with ``‹redacted:TYPE›`` using the pattern's
+    type name as ``TYPE`` (the exact strings ``"aws_access_key"``,
+    ``"github_pat"``, ``"slack_token"``, ``"jwt"``, ``"private_key"``).
+
+    Safe to call on arbitrary text: never raises regardless of how
+    malformed, binary-derived (e.g. containing the Unicode replacement
+    character or control bytes), or adversarial the input is, and every
+    pattern is either provably linear by construction (no nested/ambiguous
+    quantifiers) or, for the PEM block, implemented as an explicitly linear
+    two-pass scan rather than a backtracking-prone single regex (see
+    ``_find_pem_spans`` and the module docstring for the measured DoS this
+    avoids). Ordinary text containing none of these shapes is returned
+    completely unchanged -- these patterns are precise enough that they do
+    not fire on commit hashes, UUIDs, or other incidental-looking strings.
+
+    Args:
+        text: Arbitrary text to scan. Never mutated in place (a new string
+            is returned); the caller decides what to do with the original.
+
+    Returns:
+        ``(redacted_text, counts_by_type)``. ``counts_by_type`` only
+        contains keys for patterns that matched at least once (an ordinary
+        string with no secrets yields ``{}``, not a dict of zeros).
+    """
+    counts: Dict[str, int] = {}
+    for type_name, pattern in _SIMPLE_PATTERNS:
+        text, n = pattern.subn(_REDACTED_TOKEN.format(type_name=type_name), text)
+        if n:
+            counts[type_name] = counts.get(type_name, 0) + n
+    text = _redact_pem_blocks(text, counts)
+    return text, counts
+
+
+# --- Key-scoped entropy heuristic (tier b) ----------------------------------
+#
+# This tier exists because tier (a)'s exact patterns cannot recognize a
+# generic-looking secret with no distinctive vendor prefix -- an opaque
+# random string assigned to `API_SECRET` in a config file looks, byte for
+# byte, like any other string unless you also look at *where* it is (the key
+# name) or *how random* it is (its entropy). Both signals are individually
+# weak (a suspicious key name alone proves nothing about the value; a
+# high-entropy value alone is indistinguishable from a UUID or commit hash),
+# so they are combined: only a suspicious key name is allowed to trigger the
+# entropy/length check at all, and only a value that also looks random or
+# long enough is actually redacted. This keeps a benign key's value (a UUID,
+# a commit hash, a build number) intact even though its raw length or
+# entropy might otherwise cross the same threshold -- see
+# ``test_shannon_entropy_uuid_below_threshold`` /
+# ``test_benign_key_uuid_value_preserved`` for the concrete worked example
+# from the design doc.
+
+ENTROPY = "entropy"
+
+# Key names considered "suspicious enough that its value deserves scrutiny."
+# Matched case-insensitively, as a substring (not an anchored full-key
+# match), since real-world config keys embed these words inside longer names
+# (`STRIPE_API_SECRET`, `dbPasswordHash`, `OAUTH_CLIENT_SECRET`) as often as
+# they equal them outright.
+#
+# `key` alone is deliberately NOT a bare-substring match (unlike the other
+# words here) -- post-M4-review testing found it matches essentially every
+# `*_key` field name that has nothing to do with secret material (`cache_key`,
+# `sort_key`, `s3_object_key`, `primary_key`, `partition_key`,
+# `idempotency_key`, `foreign_key`, `map_key`, even `keyword`), a 100%
+# false-positive rate on that sample. `key` only counts when paired with a
+# secret-qualifying word (`api_key`, `secret_key`, `private_key`,
+# `encryption_key`, `access_key`, `auth_key`, `signing_key`, `session_key`,
+# `master_key`) or when it IS the entire key name (`KEY=...`).
+SUSPICIOUS_KEY_PATTERN = re.compile(
+    r"secret|token|pwd|password|passwd|credential"
+    r"|(?:api|private|access|auth|encrypt\w*|signing|session|master)[_-]?key"
+    r"|^key$",
+    re.IGNORECASE,
+)
+
+# Minimum value length, independent of entropy, that alone is enough to
+# treat a suspicious key's value as secret-shaped (per task spec: `len(value)
+# >= 20 OR entropy >= 4.0`). A short suspicious-keyed value (`API_KEY=abc`)
+# is left alone -- the key name alone is not sufficient evidence; the value
+# also has to look like it could plausibly be a real credential.
+_MIN_SUSPICIOUS_VALUE_LEN = 20
+
+# Shannon-entropy threshold (bits per character) above which a value is
+# treated as "looks random enough to be a generated secret," independent of
+# length. 4.0 sits between typical structured/hex-ish identifiers (a UUID's
+# hex+dash alphabet measures ~3.4 bits/char, comfortably below this) and
+# typical generated secrets (mixed-case alphanumeric API keys commonly land
+# in the 4.5-6.0 bits/char range) -- this is the literal threshold specified
+# in the design doc / implementation plan (§3 C1, Task 19), which already
+# reflects a considered choice between false-positive and false-negative
+# rates for this exact use case; not re-derived here.
+_ENTROPY_THRESHOLD = 4.0
+
+# A KEY=VALUE or KEY: VALUE -shaped line. Deliberately permissive about the
+# key (allows the common `export KEY=...` shell/`.env` convention by not
+# anchoring the key to the start of the match, only requiring it be the last
+# whitespace-delimited token before the separator) and splits on the FIRST
+# '=' or ':' only, so a value that itself contains either character (e.g.
+# base64 padding "==", or a URL value with a scheme colon) is captured
+# whole rather than truncated. A line is only recognized as KEY=VALUE-shaped
+# at all if it does not start with '#' (comments are never parsed as
+# assignments, regardless of what they contain) and the key portion looks
+# like a real identifier (letters/digits/underscore/dash only) -- this is
+# what excludes ordinary prose ("just some text: more text") and code
+# ("def foo():") from being misparsed as a config line.
+_COMMENT_LINE_RE = re.compile(r"^\s*#")
+_KEY_VALUE_LINE_RE = re.compile(
+    r"^\s*(?:export\s+)?([A-Za-z0-9_.-]+)\s*[:=]\s*(.*)$"
+)
+
+
+def shannon_entropy(s: str) -> float:
+    """Return the Shannon entropy of ``s``, in bits per character.
+
+    Standard formula: ``-sum(p * log2(p) for p in symbol_frequencies)``,
+    where ``p`` is each distinct character's relative frequency in ``s``.
+    Returns ``0.0`` for an empty string (rather than raising on
+    ``log2(0)``) and for any string made of a single repeated character
+    (zero uncertainty either way).
+    """
+    if not s:
+        return 0.0
+    length = len(s)
+    counts = Counter(s)
+    return -sum(
+        (count / length) * math.log2(count / length) for count in counts.values()
+    )
+
+
+def _strip_matching_quotes(value: str) -> str:
+    """Strip one layer of matching single/double quotes around ``value``.
+
+    ``.env``/YAML/ini-style files near-universally allow (and often require,
+    for values containing spaces) wrapping a value in quotes -- e.g.
+    ``API_SECRET="Zx9p..."``. Stripping them before the length/entropy check
+    measures the actual secret's characteristics rather than the syntactic
+    wrapper's, which is the more correct interpretation of "the value" in
+    either direction (a wrapped short value should not be padded past the
+    length threshold by its quotes; a wrapped long value should not be
+    shorted below it either). Only a single matching pair is stripped (not
+    repeatedly), and only when both the leading and trailing character are
+    present and match -- an unbalanced or absent quote is left as-is.
+    """
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        return value[1:-1]
+    return value
+
+
+def _parse_key_value_line(line: str) -> Union[Tuple[str, str], None]:
+    """Parse a ``KEY=VALUE``/``KEY: VALUE``-shaped line into ``(key, value)``.
+
+    Returns ``None`` for anything that is not recognizably a single
+    assignment: comments (``#``-prefixed), blank/whitespace-only lines, and
+    lines with no ``=``/``:`` separator at all (ordinary prose, code, etc.).
+    The returned ``value`` has one layer of surrounding quotes stripped (see
+    ``_strip_matching_quotes``) but is otherwise exactly what followed the
+    first separator, untrimmed of anything else.
+    """
+    if _COMMENT_LINE_RE.match(line) or not line.strip():
+        return None
+    match = _KEY_VALUE_LINE_RE.match(line)
+    if not match:
+        return None
+    key, value = match.group(1), match.group(2)
+    return key, _strip_matching_quotes(value.strip())
+
+
+def _looks_secret_shaped(value: str) -> bool:
+    return len(value) >= _MIN_SUSPICIOUS_VALUE_LEN or shannon_entropy(value) >= _ENTROPY_THRESHOLD
+
+
+def redact_config_line(line: str) -> Tuple[str, Dict[str, int]]:
+    """Redact ``line`` if it is a suspicious-key assignment with a
+    secret-shaped value.
+
+    Parses ``line`` as ``KEY=VALUE`` or ``KEY: VALUE`` (see
+    ``_parse_key_value_line`` for the exact grammar, including the
+    ``export KEY=...`` convention). If parsing fails (the line is a
+    comment, blank, or not assignment-shaped at all), ``line`` is returned
+    completely unchanged with an empty counts dict -- this function never
+    guesses at content it cannot confidently parse as a single assignment.
+
+    When the line does parse, the value is redacted (replaced with
+    ``‹redacted:entropy›``, appended after the key/separator exactly as
+    written) **only if both**:
+
+    1. The key matches :data:`SUSPICIOUS_KEY_PATTERN` (contains
+       ``secret``/``token``/``pwd``/``password``/``passwd``/``credential``,
+       or ``key`` paired with a secret-qualifying word such as
+       ``api_key``/``secret_key``/``encryption_key``, or is the bare key
+       ``KEY``, case-insensitively), **and**
+    2. The value looks secret-shaped: ``len(value) >= 20`` **or**
+       :func:`shannon_entropy` ``(value) >= 4.0``.
+
+    Both conditions are required. A suspicious key with a short,
+    low-entropy value (``API_KEY=abc``) is left alone -- the key name alone
+    is not sufficient evidence. Symmetrically, and this is the load-bearing
+    false-positive guard: a **non-suspicious** key's value is *never*
+    touched regardless of its length or entropy -- a UUID or commit hash
+    under a benign key (``commit=550e8400-...``) survives completely
+    unchanged, because condition 1 alone already fails for it, so condition
+    2 is never even evaluated. Lines that are not ``KEY=VALUE``-shaped at
+    all pass through completely untouched.
+    """
+    parsed = _parse_key_value_line(line)
+    if parsed is None:
+        return line, {}
+    key, value = parsed
+    if not SUSPICIOUS_KEY_PATTERN.search(key):
+        return line, {}
+    if not _looks_secret_shaped(value):
+        return line, {}
+    separator_match = re.search(r"[:=]", line)
+    prefix = line[: separator_match.end()] if separator_match else line
+    return f"{prefix} {_REDACTED_TOKEN.format(type_name=ENTROPY)}", {ENTROPY: 1}
+
+
+# Bucket name for a whole-value discard from a sensitive file. Deliberately
+# NOT ``ENTROPY``: no entropy was measured for these -- the value was dropped
+# because of the filename alone, unconditionally. Sharing the bucket made the
+# entropy count mean "entropy redactions plus every value in every .env",
+# which reliably misread as "this repo is full of high-entropy secrets" (a
+# real 142-file scan reported 12 under "entropy" of which 11 were .env
+# discards, and the guide had to spend a paragraph explaining the field name).
+SENSITIVE_FILE = "sensitive_file"
+
+# --- Sensitive-file keys-only extraction ------------------------------------
+#
+# Per design §3 C1: "Never read value-bodies of .env*, *.pem/.key/.p12/.pfx,
+# id_rsa*, *.keystore; record key names only." This is a stronger guarantee
+# than redact_config_line's conditional redaction -- for these specific
+# file-type patterns, EVERY value is discarded unconditionally (not even
+# entropy-checked), because a file that is *itself* a secret-material file
+# (an actual private key, an actual .env) is not a place where "some values
+# are safe to keep" is a defensible default; the safe default is "no values
+# from this file ever appear in an artifact, full stop."
+
+_SENSITIVE_FILENAME_PATTERNS: List["re.Pattern[str]"] = [
+    re.compile(r"^\.env(\..*)?$", re.IGNORECASE),  # .env, .env.local, .env.production, ...
+    re.compile(r".*\.pem$", re.IGNORECASE),
+    re.compile(r".*\.key$", re.IGNORECASE),
+    re.compile(r"^id_rsa(\..*)?$", re.IGNORECASE),  # id_rsa, id_rsa.pub
+    re.compile(r".*\.keystore$", re.IGNORECASE),
+    re.compile(r".*\.p12$", re.IGNORECASE),
+    re.compile(r".*\.pfx$", re.IGNORECASE),
+]
+
+
+def _is_sensitive_filename(relpath: str) -> bool:
+    name = Path(relpath).name
+    return any(pattern.match(name) for pattern in _SENSITIVE_FILENAME_PATTERNS)
+
+
+def config_keys_only(relpath: str, text: str) -> List[str]:
+    """Return only the key names from ``text``, for sensitive-file types.
+
+    Applies to files matching the patterns design §3 C1 calls out by name:
+    ``.env`` and its variants (``.env.local``, ``.env.production``, ...),
+    ``*.pem``, ``*.key``, ``id_rsa``/``id_rsa.pub`` (and other
+    ``id_rsa.*`` variants), ``*.keystore``, ``*.p12``, ``*.pfx`` -- matched
+    against ``relpath``'s basename, case-insensitively. For any other
+    filename, this function is not the applicable guard (whole-file secret
+    scanning for those goes through ``redact``/``redact_config_line``
+    instead) and it returns ``[]`` without inspecting ``text`` at all.
+
+    For a recognized sensitive file, every line is parsed the same way as
+    ``redact_config_line`` (``KEY=VALUE``/``KEY: VALUE``, ``#`` comments and
+    blank lines skipped, ``export KEY=...`` recognized) but **unconditionally
+    discards the value** for every line, regardless of the key's name or the
+    value's length/entropy -- this is deliberately not gated the way
+    ``redact_config_line`` is, per §3 C1's "never read value-bodies" for
+    these specific file types. Keys are returned in file order (not sorted)
+    since this is meant to read as "the keys as they appear in the file,"
+    matching how a human would skim a ``.env`` file's shape; determinism
+    still holds because the input file's line order is itself fixed.
+    """
+    if not _is_sensitive_filename(relpath):
+        return []
+    keys: List[str] = []
+    for line in text.splitlines():
+        parsed = _parse_key_value_line(line)
+        if parsed is not None:
+            keys.append(parsed[0])
+    return keys
+
+
+# --- Orchestration: redaction enforced at every artifact boundary ----------
+#
+# Task 20 (design §3 C1's "write/share gate"): nothing that could contain a
+# secret is allowed to flow into any artifact without passing through one of
+# the functions above first. This is the thin wiring layer that decides,
+# per file, *which* combination applies -- the routing choice itself is the
+# security-relevant decision here (the individual redaction functions were
+# already covered by Tasks 18-19), so it is spelled out explicitly rather
+# than left implicit in a generic file loop.
+#
+# Routing (checked in this order, first match wins):
+#
+#   1. Sensitive filename (config_keys_only's own patterns: .env*, *.pem,
+#      *.key, id_rsa*, *.keystore, *.p12, *.pfx) -> config_keys_only ONLY.
+#      This is the strongest available guarantee (whole-value discard,
+#      never entropy-gated) and it must be checked FIRST, before the file's
+#      raw content is handed to anything else: a real private-key file or
+#      .env must never have its actual body passed to redact()/
+#      redact_config_line, even transiently, even if doing so would
+#      *probably* still redact whatever those functions recognize. "Never
+#      read value-bodies" (§3 C1) is a stronger, simpler-to-audit promise
+#      than "read them but always redact what we find" -- fewer code paths
+#      ever see the plaintext at all.
+#   2. Config-like extension (.ini, .cfg, .yaml, .yml, .toml, .json --
+#      chosen as "files whose grammar is fundamentally KEY=VALUE or
+#      KEY: VALUE pairs, where the entropy heuristic's key-name signal is
+#      directly applicable") -> BOTH redact_config_line per line AND the
+#      global redact() over the whole file. Deliberately layered rather
+#      than line-level-only: redact_config_line's KEY=VALUE grammar does
+#      not recognize JSON's quoted keys (`"API_SECRET": "..."`) or values
+#      nested inside YAML/TOML structures beyond one level, so relying on
+#      it alone would silently miss a high-precision-pattern secret (e.g.
+#      an AWS key) embedded in exactly those shapes -- confirmed by testing
+#      before writing this: a quoted-key line like
+#      `"API_SECRET": "Zx9p..."` does not match the KEY=VALUE regex and
+#      passes through redact_config_line completely untouched. The global
+#      pass is what still catches it. Running both is strictly safer than
+#      either alone and the cost is negligible (a handful of extra regex
+#      passes per config file).
+#   3. Everything else (source, docs, READMEs, unrecognized extensions) ->
+#      global redact() only. This is what catches a stray secret pasted
+#      into a README code block or hardcoded in source -- the scenario the
+#      Task 20 test brief itself uses as its worked example.
+#
+# Binary and unreadable files contribute nothing (skip, don't crash) -- the
+# same "expected messiness" posture as every other content reader in this
+# scanner (fsutil's guards are reused here, not re-implemented).
+
+_CONFIG_LIKE_EXTENSIONS = frozenset({"ini", "cfg", "yaml", "yml", "toml", "json"})
+
+
+def _is_config_like_filename(relpath: str) -> bool:
+    suffix = Path(relpath).suffix  # includes leading dot, empty if none
+    return bool(suffix) and suffix[1:].lower() in _CONFIG_LIKE_EXTENSIONS
+
+
+def _read_text_guarded(root: Path, relpath: str) -> Union[str, None]:
+    """Read ``relpath``'s text via the shared binary/size guards.
+
+    Mirrors ``imports_py._read_source_guarded`` / ``stubs._read_text_guarded``:
+    returns ``None`` (never raises) for binary, missing, or otherwise
+    unreadable files.
+    """
+    abs_path = root / relpath
+    if is_binary(abs_path):
+        return None
+    try:
+        with open(abs_path, "rb") as handle:
+            raw = handle.read(MAX_READ_BYTES)
+    except OSError:
+        return None
+    return raw.decode("utf-8", "replace")
+
+
+def _merge_counts(total: Dict[str, int], addition: Dict[str, int]) -> None:
+    for type_name, n in addition.items():
+        total[type_name] = total.get(type_name, 0) + n
+
+
+def scan_and_redact_repo_text(root: StrPath, files: List[str]) -> Dict[str, Any]:
+    """Apply the full redaction pipeline across ``files`` and aggregate results.
+
+    This is the Task 20 "every artifact boundary" wiring: for each file in
+    ``files``, routes its content through the appropriate combination of
+    :func:`config_keys_only`, :func:`redact_config_line`, and :func:`redact`
+    based on the filename (see the section comment above this function for
+    the exact routing table and rationale), so that nothing entering
+    ``repo-map.json`` or the rendered guide can carry a secret value that
+    any of those functions would have caught.
+
+    Args:
+        root: Repository root that ``files`` are relative to.
+        files: POSIX, root-relative file paths (as from
+            :func:`repomapper.scan.inventory.list_files`).
+
+    Returns:
+        A dict with two keys, matching the design doc's schema (§6) field
+        names:
+
+        - ``"secrets_redacted"``: ``{"count": int, "by_type": {type: int}}``
+          -- aggregated across every file and every redaction function that
+          ran: the global pattern redactor (one bucket per vendor pattern),
+          the per-line entropy redactor (``"entropy"``), and the
+          sensitive-file keys-only extractor (``"sensitive_file"``, one per
+          discarded value -- a discarded value is still a redaction event
+          for accounting purposes even though ``config_keys_only`` never
+          constructs a ``‹redacted:...›`` replacement string for it). The
+          two heuristic buckets are kept separate so ``"entropy"`` counts
+          only values an entropy measurement actually judged.
+        - ``"config_files"``: ``{relpath: [key, ...]}`` -- for every
+          sensitive file (matched via :func:`config_keys_only`'s own
+          filename patterns) that yielded at least one recognized
+          ``KEY=VALUE`` line, its extracted key names. Files with no
+          recognized key/value lines (or that are not sensitive filenames
+          at all) do not appear as keys in this dict.
+
+        Binary, missing, or otherwise unreadable files contribute nothing
+        to either field and never raise -- consistent with every other
+        content reader in this scanner.
+    """
+    root_path = Path(root)
+    total_counts: Dict[str, int] = {}
+    config_files: Dict[str, List[str]] = {}
+
+    for relpath in files:
+        text = _read_text_guarded(root_path, relpath)
+        if text is None:
+            continue
+
+        if _is_sensitive_filename(relpath):
+            keys = config_keys_only(relpath, text)
+            if keys:
+                config_files[relpath] = keys
+                # A discarded value is a redaction event even though
+                # config_keys_only never builds a replacement token for it,
+                # so it is counted -- under its own SENSITIVE_FILE type,
+                # because the decision that discarded it was "this filename
+                # is key material", not the entropy heuristic. The aggregate
+                # count still reflects every value this pipeline kept out of
+                # the artifact; only the attribution is now accurate.
+                total_counts[SENSITIVE_FILE] = total_counts.get(SENSITIVE_FILE, 0) + len(keys)
+            continue
+
+        if _is_config_like_filename(relpath):
+            redacted_lines = []
+            for line in text.splitlines():
+                redacted_line, line_counts = redact_config_line(line)
+                redacted_lines.append(redacted_line)
+                _merge_counts(total_counts, line_counts)
+            text = "\n".join(redacted_lines)
+
+        _, global_counts = redact(text)
+        _merge_counts(total_counts, global_counts)
+
+    return {
+        "secrets_redacted": {
+            "count": sum(total_counts.values()),
+            "by_type": total_counts,
+        },
+        "config_files": config_files,
+    }

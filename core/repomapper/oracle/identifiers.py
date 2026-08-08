@@ -1,0 +1,639 @@
+"""Extract checkable claims from a guide.md's raw Markdown text (Task 32).
+
+This is the first half of Milestone 8's identifier oracle (design doc's
+anti-hallucination contract): before anything can be validated against the
+scanned repo-map.json (``check``, Task 33), every claim a guide actually
+*makes* about the repo's structure has to be pulled out of its Markdown
+source first. This module does only the extraction -- it never judges
+whether a claim is true.
+
+The oracle operates on the guide's Markdown SOURCE, not rendered HTML.
+``<!-- src: ... -->`` / ``<!-- why: ... -->`` HTML comments and fenced
+```mermaid blocks survive Markdown-to-HTML rendering verbatim (M7's
+``render_html.py`` / ``repomapper.render.markdown`` never touch HTML comment
+or fenced-code-block content -- verified by
+``core/tests/render/test_cli.py::test_html_comment_and_mermaid_survive_in_rendered_output``),
+so scanning the Markdown source directly is equivalent to scanning the
+rendered output for these two constructs, and is simpler: no HTML parser
+needed, no risk of the renderer's own transformations (bold/italic/link
+spans, HTML-escaping) getting in the way of matching.
+
+Scanning the source rather than the HTML does carry one obligation: this
+module has to decide "is this a mermaid fence?" the same way the renderer
+does, or the two halves of the tool disagree about what the guide even
+says. ``_scan_fences`` mirrors ``repomapper.render.blocks``'s fence state
+machine exactly for that reason -- see the comment above ``_FENCE_OPEN_RE``
+for the full list of semantics being replicated and what each divergence
+would cost.
+
+Three extraction channels, each answering a different question:
+
+- ``citations``: explicit, deliberate references a guide author places in
+  ``<!-- src: ... -->`` / ``<!-- why: ... -->`` comments specifically so a
+  tool (this oracle) can check them. These are never rendered visibly (HTML
+  comments), so they carry no other purpose.
+- ``mermaid_refs``: file- or Python-symbol-shaped tokens appearing as node
+  labels inside fenced ```mermaid blocks. A flowchart node like
+  ``A[core/a.py]`` or ``B[pkg.mod]`` is an implicit claim that
+  ``core/a.py``/``pkg.mod`` are real -- diagram edges are exactly the
+  "claims about dependency structure" this whole project exists to guard
+  (see the milestone's framing: a diagram node claiming an edge to a module
+  that isn't real is the failure mode this project prevents). Only
+  bracketed/quoted node *label* content is inspected, not bare node ids or
+  Mermaid's own syntax keywords -- see ``_MERMAID_LABEL_RE`` and
+  ``_MERMAID_KEYWORDS``.
+- ``prose_backticks``: every back-ticked `` `token` `` appearing in ordinary
+  prose, outside of citations and mermaid fences. These are informal,
+  frequently non-referential (a prose author might backtick a concept name,
+  a config key, a CLI flag -- not necessarily a file or symbol) so they are
+  kept as a separate, soft-only signal: Task 33's ``check`` only ever
+  downgrades an unresolved prose-backtick token to an advisory, never a hard
+  failure.
+
+``citations`` and ``mermaid_refs`` together form ``hard`` -- the
+deduplicated, sorted union Task 33 validates (a citation or a diagram-node
+reference is a deliberate, explicit claim; an unresolved one is the exact
+fabrication this oracle exists to catch). ``prose_backticks`` never
+contributes to ``hard``.
+
+``hard`` is the set that gets CHECKED, not the set that necessarily fails:
+``check`` validates every member but classifies a few kinds of unresolved
+member as advisory rather than build-breaking. What actually breaks a build
+is an unresolved citation (any shape) or an unresolved dotted/slashed
+mermaid ref. An unresolved BARE-WORD mermaid ref does not: a bare word in a
+node label is ambiguous between a concept label written for a human reader
+and a claim that a module by that name exists -- the same ambiguity that
+already keeps prose back-ticks in the soft channel. See ``check`` for the
+full classification order, including the ``ignored_paths`` and tool-artifact
+carve-outs.
+
+Note on ``Claims``/``Report`` being ``@dataclass``: every other M1-M7 module
+returns a plain ``dict``, a ``List[Dict[str, Any]]``, or a bare tuple (e.g.
+``extract_edges`` -> ``(edges, warnings)``, ``prune`` -> ``(detail,
+truncation_applied, pruning_notes)``, ``validate`` -> ``List[str]``). This
+module deliberately departs from that convention: a bare tuple of
+(``hard_failures``, ``soft_flags``, ``ok``) is exactly the kind of
+positional-return shape that's easy to destructure in the wrong order at a
+call site with no error until the wrong field is misread as the wrong thing
+-- and given this module's entire job is being a trustworthy pass/fail
+signal, that's a worse risk here than the convenience of matching every
+other module's shape. Named dataclass fields make a misordering a
+type/attribute error at the call site instead of a silent logic bug. This is
+a one-off exception, not a signal that dataclasses are now preferred
+project-wide -- keep using the established tuple/dict/list conventions
+elsewhere unless a future module has the same "wrong-field-read would be
+dangerous" property this one does.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any, Dict, List
+
+from repomapper.scan.imports_py import build_module_map
+
+# --- Citations: <!-- src: ... --> / <!-- why: ... --> ----------------------
+#
+# Matches the *entire* HTML comment, capturing the prefix ("src" or "why")
+# and the raw content after the colon separately so the content can be
+# split on commas independently of which prefix introduced it.
+#
+# IGNORECASE and DOTALL are both required, because the renderer accepts more
+# than the single-line lowercase form: it copies ANY HTML comment through
+# verbatim and explicitly supports comments spanning multiple lines
+# (blocks.py's module docstring). So "<!-- SRC: a.py -->" and
+#
+#     <!-- src:
+#       a.py,
+#       b.py
+#     -->
+#
+# both reach guide.html looking exactly as authoritative as the canonical
+# form, and an oracle that silently declines to validate them is the same
+# false negative as not seeing them at all. The pattern stays non-greedy up
+# to the first "-->", so a malformed "<!--" with no closer anywhere still
+# matches nothing rather than swallowing the rest of the document.
+_CITATION_RE = re.compile(r"<!--\s*(src|why)\s*:\s*(.*?)\s*-->", re.IGNORECASE | re.DOTALL)
+
+# --- Fenced blocks: mirrored from the renderer's own state machine ----------
+#
+# These two patterns and the walker below (``_scan_fences``) replicate
+# ``repomapper.render.blocks``'s fence handling EXACTLY, character for
+# character. That equivalence is load-bearing, not cosmetic: the oracle must
+# scan precisely the fences the renderer draws as diagrams. A fence the
+# renderer draws but this module skips is a silent false negative (a guide
+# ships fabricated diagram nodes with ok=true); a fence this module scans but
+# the renderer never draws is a false positive (hard failures for text no
+# reader ever sees as a diagram). The earlier single-regex approach
+# (``r"```mermaid\n(.*?)```"``, DOTALL) diverged in both directions at once:
+# it missed a ```mermaid opener with a trailing space or tab (which the
+# renderer DOES draw), and it matched openers the renderer does not treat as
+# mermaid fences at all -- indented ones, four-backtick ones, and openers
+# sitting inside an already-open ```python block that merely documents
+# mermaid syntax.
+#
+# The exact semantics being mirrored (see blocks.py's ``render_markdown``):
+#
+# - An opener must start at column 0 (no indentation), be exactly three
+#   backticks, and carry a non-whitespace info string followed only by
+#   optional trailing whitespace. So "````mermaid" has info "`mermaid" (not
+#   "mermaid"), "  ```mermaid" is not an opener at all, and
+#   "```mermaid extra" is not an opener at all (the trailing words fail the
+#   ``\s*$`` tail) -- all three render as something other than a diagram.
+# - A closer must be exactly three backticks plus optional trailing
+#   whitespace; an info-carrying line never closes an open fence, so an
+#   opener appearing inside an open fence is body text.
+# - An unterminated fence at EOF still yields everything collected so far.
+# - HTML comments are recognized BEFORE fences and may span lines, so a
+#   fence-opener-looking line inside a multi-line comment is comment text,
+#   not an opener.
+#
+# Duplicated here rather than imported from ``repomapper.render.blocks``
+# because the oracle deliberately does not depend on the renderer (it scans
+# Markdown source, never rendered HTML -- see the module docstring), matching
+# how ``_CODE_EXTENSIONS`` below mirrors ``languages.EXT_LANG``'s key set
+# instead of importing it. The duplication is guarded against drift by the
+# renderer/oracle agreement tests in
+# ``core/tests/oracle/test_identifiers.py``, which assert the biconditional
+# directly for every edge case above.
+_FENCE_OPEN_RE = re.compile(r"^```(\S*)\s*$")
+_FENCE_CLOSE_RE = re.compile(r"^```\s*$")
+_HTML_COMMENT_START_RE = re.compile(r"^\s*<!--")
+_HTML_COMMENT_END_RE = re.compile(r"-->\s*$")
+
+# An inline code span (`token`). Stripped before citation scanning so a
+# citation written as a prose EXAMPLE -- `<!-- src: x -->` -- is never
+# mistaken for a real citation; see ``_extract_citations``.
+_INLINE_CODE_SPAN_RE = re.compile(r"`[^`]*`")
+
+# Node/edge label content: text inside [...], (...), {...}, or "..." --
+# Mermaid's own node-shape and label delimiters. This deliberately targets
+# *label* content only (what a node is displayed as / annotated with), not
+# bare node ids or arrows, so plumbing like "A --> B" never contributes a
+# ref merely because "A" and "B" exist.
+_MERMAID_LABEL_RE = re.compile(r'[\[({]"?([^\[\]({})"]+?)"?[\])}]|"([^"]+)"')
+
+# A ref-shaped token: looks like a file path (handled separately, see
+# _looks_like_file_ref) or a dotted/bare Python-identifier-style symbol
+# (`pkg.mod`, `manifests`, `a.b.c`). This is deliberately permissive about
+# what counts as "symbol-shaped" at the extraction stage -- Task 33's
+# ``check`` is what actually decides whether a given token resolves to
+# anything real; extraction only needs to avoid capturing obvious Mermaid
+# syntax/keywords and punctuation-heavy label prose.
+_DOTTED_SYMBOL_RE = re.compile(r"^[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)*$")
+
+# Mermaid syntax keywords / directions that must never be treated as a ref
+# even though they are bare identifier-shaped tokens. Not exhaustive of all
+# Mermaid syntax -- just the common flowchart/sequence-diagram vocabulary
+# likely to appear as a bare (non-bracketed) word that _MERMAID_LABEL_RE
+# might otherwise be tempted to match if used more loosely; kept as an
+# explicit denylist since _MERMAID_LABEL_RE already restricts matching to
+# label content, not bare words, so this is a second, defense-in-depth
+# filter rather than the primary mechanism.
+_MERMAID_KEYWORDS = frozenset(
+    {
+        "flowchart", "graph", "sequencediagram", "classdiagram", "statediagram",
+        "erdiagram", "gantt", "pie", "journey", "gitgraph",
+        "td", "tb", "bt", "rl", "lr",
+        "subgraph", "end", "participant", "actor", "note", "loop", "alt",
+        "else", "opt", "par", "and", "rect", "activate", "deactivate",
+        "class", "state", "click", "style", "classdef", "linkstyle",
+    }
+)
+
+# Recognized code-file extensions, for deciding whether a mermaid label or
+# citation token "looks like a file" (contains a "/" is the other, stronger
+# signal -- this extension list is the fallback for a bare filename with no
+# directory component, e.g. a mermaid node labeled just "utils.py"). Mirrors
+# repomapper.scan.languages.EXT_LANG's key set rather than importing it
+# directly, since that dict is keyed for a different purpose (extension ->
+# language name) and this only needs the key set; duplicating a short,
+# stable list here avoids coupling this module's "does this look like a
+# file" heuristic to languages.py's exact dict shape.
+_CODE_EXTENSIONS = frozenset(
+    {
+        "py", "js", "jsx", "ts", "tsx", "go", "rs", "java", "rb", "php",
+        "cs", "kt", "swift", "c", "h", "cc", "cpp", "hpp", "sh",
+        "yaml", "yml", "toml", "json", "md",
+    }
+)
+
+
+# Tokens that are real, meaningful things to write in a guide but are not,
+# and can never be, part of the SCANNED file set -- so an unresolved one is
+# never evidence of fabrication. A hard claim matching one of these is
+# downgraded to an advisory rather than failing the build. Each entry's
+# origin:
+#
+# - "external" / "(external)": assemble.py's own sentinel. A truncated map
+#   collapses import_edges[] into {from_module, to_module, count} aggregates
+#   and writes to_module: "(external)" for edges leaving the repo, so any
+#   diagram drawn from a truncated map legitimately carries that node. (Both
+#   spellings are listed because a mermaid node written A[(external)] has its
+#   outer brackets consumed as node-shape syntax, yielding the bare
+#   "external", while a citation or a quoted label preserves the parentheses.)
+# - "repo-map.json", "coverage-oracle.json", "coverage-summary.json",
+#   "guide.md", "guide.html": this tool's own input and output artifacts.
+#   Guides describing the repo-mapper workflow name them constantly, and they
+#   are generated INTO the artifacts directory rather than being scanned out
+#   of the repo, so they never appear in detail.files[] even when they exist
+#   on disk right next to the guide.
+_KNOWN_TOOL_TOKENS = frozenset(
+    {
+        "external",
+        "(external)",
+        "repo-map.json",
+        "guide.md",
+        "guide.html",
+        "coverage-oracle.json",
+        "coverage-summary.json",
+    }
+)
+
+
+def _looks_like_file_ref(token: str) -> bool:
+    """True if ``token`` looks like a file path (has a "/" or a code extension)."""
+    if "/" in token:
+        return True
+    if "." in token:
+        ext = token.rsplit(".", 1)[-1].lower()
+        return ext in _CODE_EXTENSIONS
+    return False
+
+
+def _looks_like_symbol_ref(token: str) -> bool:
+    """True if ``token`` looks like a dotted or bare Python-identifier symbol.
+
+    Matches ``pkg.mod``, ``manifests``, ``a.b.c`` -- but excludes Mermaid's
+    own syntax keywords (see ``_MERMAID_KEYWORDS``), checked
+    case-insensitively since Mermaid keywords are conventionally written
+    however the diagram author likes (``TD``, ``td``, ``Flowchart``, ...).
+    """
+    if not _DOTTED_SYMBOL_RE.match(token):
+        return False
+    return token.lower() not in _MERMAID_KEYWORDS
+
+
+def _scan_fences(md: str) -> "tuple[List[str], str]":
+    """Walk ``md``'s fenced blocks exactly as the renderer's state machine does.
+
+    Returns ``(mermaid_bodies, outside_text)``:
+
+    - ``mermaid_bodies``: the body of every fence whose info string is
+      exactly ``"mermaid"`` -- i.e. exactly the fences the renderer emits as
+      ``<pre class="mermaid">`` -- in document order.
+    - ``outside_text``: ``md`` with every fenced block (opener line, body,
+      and closer line) removed, remaining lines rejoined with newlines.
+      HTML comments survive here untouched, since citations live in them.
+
+    Fences are walked SEQUENTIALLY, so an opener-shaped line appearing while
+    a fence is already open is body text rather than a new fence -- the
+    property a single regex over the whole document cannot express. See the
+    ``_FENCE_OPEN_RE``/``_FENCE_CLOSE_RE`` comment above for the full list of
+    semantics being mirrored and why.
+
+    This one walker serves all three extraction channels: mermaid bodies for
+    ``_extract_mermaid_refs``, and ``outside_text`` for both
+    ``_extract_citations`` and ``_extract_prose_backticks`` (neither of which
+    may ever see fenced-code content -- a citation written as a code example
+    is not a citation, and a code fence's own delimiters otherwise pair with
+    back-ticks in the code body to manufacture nonsense prose tokens).
+    """
+    lines = md.split("\n")
+    total = len(lines)
+    mermaid_bodies: List[str] = []
+    outside_lines: List[str] = []
+
+    index = 0
+    while index < total:
+        line = lines[index]
+
+        # HTML comments are recognized before fences (blocks.py checks them
+        # first) and may span lines, so a fence-opener-looking line inside
+        # one is comment text, not an opener. Comments are kept in
+        # outside_text -- they are where citations live.
+        if _HTML_COMMENT_START_RE.match(line):
+            outside_lines.append(line)
+            while not _HTML_COMMENT_END_RE.search(lines[index]) and index + 1 < total:
+                index += 1
+                outside_lines.append(lines[index])
+            index += 1
+            continue
+
+        open_match = _FENCE_OPEN_RE.match(line)
+        if not open_match:
+            outside_lines.append(line)
+            index += 1
+            continue
+
+        info_string = open_match.group(1)
+        body: List[str] = []
+        index += 1
+        while index < total and not _FENCE_CLOSE_RE.match(lines[index]):
+            body.append(lines[index])
+            index += 1
+        # Consume the closing fence line if there is one; an unterminated
+        # fence at EOF still yields everything collected so far.
+        if index < total:
+            index += 1
+        if info_string == "mermaid":
+            mermaid_bodies.append("\n".join(body))
+
+    return mermaid_bodies, "\n".join(outside_lines)
+
+
+def _extract_citations(outside_text: str) -> List[str]:
+    """Extract every ``<!-- src: ... -->`` / ``<!-- why: ... -->`` path list.
+
+    Each matched comment's content is split on commas and each piece
+    stripped of surrounding whitespace (newlines included, so a multi-line
+    citation's entries come out clean); empty pieces (e.g. a trailing comma)
+    are dropped.
+
+    ``outside_text`` already has every fenced block removed (``_scan_fences``),
+    and inline code spans are stripped here as well, so a citation written as
+    an EXAMPLE -- inside a fence, or back-ticked in prose as
+    `` `<!-- src: x -->` `` -- never becomes a real claim about a file named
+    "x". Real citations are never back-ticked: blocks.py's comment detection
+    is line-anchored, so a citation the renderer honours sits on its own line.
+    """
+    citations: List[str] = []
+    scannable = _INLINE_CODE_SPAN_RE.sub("", outside_text)
+    for _prefix, content in _CITATION_RE.findall(scannable):
+        for piece in content.split(","):
+            stripped = piece.strip()
+            if stripped:
+                citations.append(stripped)
+    return citations
+
+
+def _extract_mermaid_refs(mermaid_bodies: List[str]) -> List[str]:
+    """Extract file-/symbol-shaped label tokens from every ```mermaid fence body.
+
+    Takes the fence bodies ``_scan_fences`` collected (not raw Markdown), so
+    the set of fences inspected is exactly the set the renderer draws as
+    diagrams. Only bracketed/quoted node label content is inspected (see
+    ``_MERMAID_LABEL_RE``); a matched label is kept as a ref only if it
+    looks like a file path or a dotted/bare symbol and is not a Mermaid
+    syntax keyword.
+    """
+    refs: List[str] = []
+    for fence_body in mermaid_bodies:
+        for match in _MERMAID_LABEL_RE.finditer(fence_body):
+            label = (match.group(1) or match.group(2) or "").strip()
+            if not label:
+                continue
+            if _looks_like_file_ref(label) or _looks_like_symbol_ref(label):
+                refs.append(label)
+    return refs
+
+
+def _extract_prose_backticks(outside_text: str) -> List[str]:
+    """Extract back-ticked tokens from the guide's non-fenced text.
+
+    ``outside_text`` already has EVERY fenced block removed (see
+    ``_scan_fences``), not just mermaid ones: a ```python block's own
+    delimiters would otherwise pair with back-ticks inside the code body and
+    manufacture nonsense tokens that surface as advisories about text no
+    prose author ever wrote. Citations are stripped here too, so a
+    back-ticked-looking substring inside one is never counted as prose.
+    """
+    without_citations = _CITATION_RE.sub("", outside_text)
+    return re.findall(r"`([^`]+)`", without_citations)
+
+
+def _dedupe_sorted(items: List[str]) -> List[str]:
+    return sorted(set(items))
+
+
+@dataclass
+class Claims:
+    """Every checkable claim extracted from one guide.md's raw text.
+
+    ``hard`` is the deduplicated, sorted union of ``citations`` +
+    ``mermaid_refs`` -- the set Task 33's ``check`` validates. An unresolved
+    entry is a hard failure unless it is carved out as advisory: a tool
+    artifact or sentinel, a path under ``ignored_paths``, or a bare-word
+    mermaid ref (see ``check``). ``prose_backticks`` is a separate,
+    soft-only channel and never contributes to ``hard``.
+    """
+
+    citations: List[str] = field(default_factory=list)
+    mermaid_refs: List[str] = field(default_factory=list)
+    prose_backticks: List[str] = field(default_factory=list)
+    hard: List[str] = field(default_factory=list)
+
+
+def extract_claims(md: str) -> Claims:
+    """Extract every checkable claim from ``md`` (a guide's raw Markdown text).
+
+    Returns a :class:`Claims` with ``citations``, ``mermaid_refs``,
+    ``prose_backticks`` in first-seen order (not deduplicated -- a guide
+    citing the same path twice is not an error at this stage), and ``hard``
+    as the deduplicated, sorted union of ``citations`` + ``mermaid_refs``.
+    See the module docstring for what each channel means and why prose
+    backticks are kept separate.
+    """
+    mermaid_bodies, outside_text = _scan_fences(md)
+    citations = _extract_citations(outside_text)
+    mermaid_refs = _extract_mermaid_refs(mermaid_bodies)
+    prose_backticks = _extract_prose_backticks(outside_text)
+    hard = _dedupe_sorted(citations + mermaid_refs)
+    return Claims(
+        citations=citations,
+        mermaid_refs=mermaid_refs,
+        prose_backticks=prose_backticks,
+        hard=hard,
+    )
+
+
+# --- Task 33: validate claims against the scanned set -----------------------
+#
+# A ref is validated against THREE distinct, non-interchangeable sets
+# reconstructed from repo_map["detail"] -- see this module's docstring and
+# the milestone brief for the full "why three sets" rationale. In resolution
+# order:
+#
+#   (a) exact match against a real file path (detail["files"][*]["path"])
+#   (b) exact match against a key in the reconstructed Python dotted-module
+#       namespace (build_module_map(files) -- NOT anything stored in
+#       repo-map.json; reconstructed here so this oracle's notion of "valid
+#       dotted symbol" exactly matches what the scanner itself used when
+#       building import_edges[])
+#   (c) exact match against a coarse module/directory grouping name
+#       (detail["modules"][*]["name"] -- e.g. "core", ".", "docs"; these are
+#       first-path-segment buckets from assemble.py's _module_name_for, NOT
+#       Python dotted-module names)
+#
+# All three are tried for every ref regardless of its "shape" (a citation is
+# free-form text; a mermaid ref could be either a file or a symbol) --
+# trying all three is cheap (set membership) and correct: a ref that happens
+# to look dotted but is actually a real file path (or vice versa) still
+# resolves either way, rather than being routed down a single guessed path
+# and incorrectly rejected.
+
+
+def _resolve_ref(
+    ref: str, file_paths: "set[str]", module_map: Dict[str, str], module_names: "set[str]"
+) -> bool:
+    """True if ``ref`` resolves against any of the three valid-reference sets."""
+    if ref in file_paths:
+        return True
+    if ref in module_map:
+        return True
+    if ref in module_names:
+        return True
+    return False
+
+
+def _matched_ignored_segment(ref: str, ignored_paths: List[str]) -> str | None:
+    """The ``ignored_paths`` entry one of ``ref``'s directory segments matches.
+
+    Returns the matched segment (so the advisory can name just that one
+    rather than inlining the whole ignored list into every message), or
+    ``None`` if no segment matches.
+
+    ``detail["ignored_paths"]`` (assemble.py, sourced from
+    ``inventory.DEFAULT_IGNORES``) is a list of bare *directory names*
+    (``"node_modules"``, ``"vendor"``, ...), not path prefixes -- so "is
+    ``ref`` under an ignored path" means "does any of ``ref``'s directory
+    segments match one of these names," mirroring
+    ``inventory._is_ignored_path``'s own predicate exactly (only the leading
+    directory segments are checked, not the final filename segment, so a
+    file merely *named* like an ignored directory is never treated as
+    ignored). An empty ``ignored_paths`` (or a ref with no segment match)
+    means this returns ``False`` -- the normal hard-failure rule applies.
+    """
+    if not ignored_paths:
+        return None
+    ignored = frozenset(ignored_paths)
+    for segment in ref.split("/")[:-1]:
+        if segment in ignored:
+            return segment
+    return None
+
+
+def _is_bare_word(ref: str) -> bool:
+    """True if ``ref`` is a single identifier-ish word: no ``/`` and no ``.``.
+
+    A bare word extracted from a mermaid node label is ambiguous between a
+    concept label a diagram author wrote for a human reader (``R["Repository"]``,
+    or sequence-message text like ``validate(repo_map)`` yielding ``repo_map``)
+    and an actual claim that a module by that name exists. Dotted (``pkg.mod``)
+    and slashed (``core/a.py``) refs carry no such ambiguity -- nobody writes
+    those as a decorative label -- so only the bare case is demoted; see
+    ``check``.
+    """
+    return "/" not in ref and "." not in ref
+
+
+@dataclass
+class Report:
+    """Result of validating one guide's claims against a scanned repo-map.json.
+
+    ``ok`` is ``True`` iff ``hard_failures`` is empty -- ``soft_flags`` never
+    affect ``ok`` (that is precisely what makes them "soft": an advisory a
+    reader may want to double check, not a build-breaking problem).
+    """
+
+    hard_failures: List[str] = field(default_factory=list)
+    soft_flags: List[str] = field(default_factory=list)
+    ok: bool = True
+
+
+def check(repo_map: Dict[str, Any], md: str) -> Report:
+    """Validate every claim ``extract_claims(md)`` finds against ``repo_map``.
+
+    Builds the three valid-reference sets once from ``repo_map["detail"]``
+    (see the section comment above), then, for each item in
+    ``extract_claims(md).hard``:
+
+    - resolves against any of the three sets -> fine, no report entry.
+    - else matches ``_KNOWN_TOOL_TOKENS`` -> ``soft_flags`` (advisory: this
+      tool's own sentinel or artifact names are real, meaningful things to
+      write in a guide, but are not and never can be part of the scanned
+      set, so an unresolved one is not evidence of fabrication).
+    - else matches an ``ignored_paths`` entry -> ``soft_flags`` (advisory:
+      the scanner deliberately never walked this path, so it may be a real
+      file the scanner chose to skip rather than a fabrication).
+    - else is a BARE-WORD mermaid ref (no ``/``, no ``.``, and not also
+      written as a citation) -> ``soft_flags``, for the ambiguity reason in
+      ``_is_bare_word``. A bare word that RESOLVES still counts as verified
+      -- this only changes what an UNRESOLVED one costs.
+    - else -> ``hard_failures``, with a message naming the exact unresolved
+      reference.
+
+    So the hard channel is: citations (any shape -- a citation is a
+    deliberate, explicit claim regardless of how it looks) plus dotted or
+    slashed mermaid refs. Bare-word mermaid refs join the soft channel.
+
+    Every item in ``extract_claims(md).prose_backticks`` that does not
+    resolve against any of the three sets is added to ``soft_flags`` (never
+    ``hard_failures`` -- prose backticks are never hard-classified,
+    regardless of ``ignored_paths``).
+
+    Returns a :class:`Report` with ``ok`` set from ``hard_failures`` alone.
+    """
+    detail = repo_map["detail"]
+    file_paths = {f["path"] for f in detail["files"]}
+    module_map = build_module_map([f["path"] for f in detail["files"]])
+    module_names = {m["name"] for m in detail["modules"]}
+
+    # A non-list ignored_paths (e.g. a bare string) would be frozenset()-ed
+    # into a set of CHARACTERS downstream, silently downgrading any hard
+    # failure whose directory segments happen to be single characters.
+    # validate() is the real gate for anything arriving via the CLI; this
+    # guards direct-API callers handing over a hand-built dict.
+    ignored_paths = detail["ignored_paths"]
+    if not isinstance(ignored_paths, list):
+        ignored_paths = []
+
+    claims = extract_claims(md)
+
+    # A ref written as BOTH a citation and a bare mermaid label stays hard:
+    # the citation is the deliberate claim, and the label's ambiguity does
+    # not retract it.
+    cited = set(claims.citations)
+
+    hard_failures: List[str] = []
+    soft_flags: List[str] = []
+
+    for ref in claims.hard:
+        if _resolve_ref(ref, file_paths, module_map, module_names):
+            continue
+        if ref in _KNOWN_TOOL_TOKENS:
+            soft_flags.append(
+                f"advisory: '{ref}' is a tool artifact or sentinel, not part of "
+                f"the scanned set."
+            )
+            continue
+        ignored_segment = _matched_ignored_segment(ref, ignored_paths)
+        if ignored_segment is not None:
+            soft_flags.append(
+                f"advisory: '{ref}' is not in the scanned file set but sits under "
+                f"the ignored path segment '{ignored_segment}' -- may be real but "
+                f"out of scan scope, not necessarily fabricated."
+            )
+            continue
+        if ref not in cited and _is_bare_word(ref):
+            soft_flags.append(
+                f"advisory: diagram label '{ref}' is a bare word that does not match "
+                f"any scanned file, module, or import-graph symbol -- may be a concept "
+                f"label rather than a claim about the repo."
+            )
+            continue
+        hard_failures.append(
+            f"unresolved reference: '{ref}' does not match any scanned file, "
+            f"module, or import-graph symbol -- likely fabricated."
+        )
+
+    for token in claims.prose_backticks:
+        if _resolve_ref(token, file_paths, module_map, module_names):
+            continue
+        soft_flags.append(
+            f"advisory: prose token '{token}' does not match any scanned file, "
+            f"module, or import-graph symbol."
+        )
+
+    return Report(hard_failures=hard_failures, soft_flags=soft_flags, ok=not hard_failures)
