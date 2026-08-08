@@ -1,6 +1,6 @@
 ---
 name: repo-mapper
-description: Generates a self-contained HTML architecture guide grounded in a deterministic scan and honest about what is verified versus inferred. Use when the user wants to map the codebase, document this repository, produce an onboarding doc for a new engineer, or asks questions like how does this repo work.
+description: Generates a self-contained HTML architecture guide for any repository, grounded in a deterministic scan and honest about what is verified versus inferred. Use when the user wants to map the codebase, document this repository, produce an onboarding doc for a new engineer, get a codebase overview, or asks questions like how does this repo work.
 ---
 
 # repo-mapper

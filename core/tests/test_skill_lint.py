@@ -46,12 +46,18 @@ _MAX_SKILL_LINES = 160
 # User-facing synonyms the description exists to be discovered by. At least
 # three must survive any rewording -- not all six, so the description stays
 # writable as prose rather than a keyword list.
+#
+# Every entry must be something a USER would plausibly type. This list carried
+# "reference-style guide" until 2026-08-08: The reference app is the golden sample this tool was
+# validated against, not the product, so the phrase named an internal reference
+# nobody outside the project could know to ask for. A trigger phrase that only
+# its author would type is a dead entry in a discovery surface.
 _TRIGGER_PHRASES = (
     "architecture guide",
     "how does this repo work",
     "map the codebase",
     "onboarding doc",
-    "reference-style guide",
+    "codebase overview",
     "document this repository",
 )
 _MIN_TRIGGER_PHRASES = 3
