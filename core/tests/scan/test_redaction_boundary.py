@@ -72,6 +72,31 @@ def test_sensitive_file_never_routes_through_global_redact(tmp_path):
     assert result["config_files"][".env"] == ["API_SECRET"]
 
 
+def test_sensitive_file_discards_carry_their_own_by_type_bucket(tmp_path):
+    """A whole-value discard from a .env-shaped file is not an entropy
+    decision -- no entropy was measured, the value was dropped because of
+    the filename alone. Bucketing it under "entropy" made the entropy
+    count mean something other than what it says, and every guide had to
+    spend a paragraph of prose explaining that away."""
+    _write(tmp_path, ".env", "API_SECRET=hunter2\nDB_PASSWORD=swordfish99\n")
+    result = scan_and_redact_repo_text(tmp_path, [".env"])
+    assert result["secrets_redacted"]["by_type"] == {"sensitive_file": 2}
+
+
+def test_entropy_bucket_counts_only_entropy_gated_redactions(tmp_path):
+    """With both kinds present, each lands in its own bucket: the .env
+    discard is a filename decision, the config-line redaction is the
+    entropy heuristic proper."""
+    _write(tmp_path, ".env", "API_SECRET=hunter2\n")
+    _write(tmp_path, "config.yaml", "password: Zx9pQm3vLk7wRt2nBc8dFgHj\n")
+    result = scan_and_redact_repo_text(tmp_path, [".env", "config.yaml"])
+    assert result["secrets_redacted"]["by_type"] == {
+        "sensitive_file": 1,
+        "entropy": 1,
+    }
+    assert result["secrets_redacted"]["count"] == 2
+
+
 def test_config_like_files_get_both_line_level_and_global_redaction(tmp_path):
     """A YAML config file should have its suspicious KEY: VALUE lines
     entropy-redacted AND still be scanned by the global high-precision

@@ -403,6 +403,15 @@ def redact_config_line(line: str) -> Tuple[str, Dict[str, int]]:
     return f"{prefix} {_REDACTED_TOKEN.format(type_name=ENTROPY)}", {ENTROPY: 1}
 
 
+# Bucket name for a whole-value discard from a sensitive file. Deliberately
+# NOT ``ENTROPY``: no entropy was measured for these -- the value was dropped
+# because of the filename alone, unconditionally. Sharing the bucket made the
+# entropy count mean "entropy redactions plus every value in every .env",
+# which reliably misread as "this repo is full of high-entropy secrets" (a
+# real 142-file scan reported 12 under "entropy" of which 11 were .env
+# discards, and the guide had to spend a paragraph explaining the field name).
+SENSITIVE_FILE = "sensitive_file"
+
 # --- Sensitive-file keys-only extraction ------------------------------------
 #
 # Per design §3 C1: "Never read value-bodies of .env*, *.pem/.key/.p12/.pfx,
@@ -564,12 +573,14 @@ def scan_and_redact_repo_text(root: StrPath, files: List[str]) -> Dict[str, Any]
 
         - ``"secrets_redacted"``: ``{"count": int, "by_type": {type: int}}``
           -- aggregated across every file and every redaction function that
-          ran (the global pattern redactor, the per-line entropy redactor,
-          and the sensitive-file keys-only extractor, which also
-          contributes to the ``count`` under ``"entropy"`` for each value it
-          discarded -- a discarded value is still a redaction event for
-          accounting purposes even though ``config_keys_only`` never
-          constructs a ``‹redacted:...›`` replacement string for it).
+          ran: the global pattern redactor (one bucket per vendor pattern),
+          the per-line entropy redactor (``"entropy"``), and the
+          sensitive-file keys-only extractor (``"sensitive_file"``, one per
+          discarded value -- a discarded value is still a redaction event
+          for accounting purposes even though ``config_keys_only`` never
+          constructs a ``‹redacted:...›`` replacement string for it). The
+          two heuristic buckets are kept separate so ``"entropy"`` counts
+          only values an entropy measurement actually judged.
         - ``"config_files"``: ``{relpath: [key, ...]}`` -- for every
           sensitive file (matched via :func:`config_keys_only`'s own
           filename patterns) that yielded at least one recognized
@@ -595,14 +606,13 @@ def scan_and_redact_repo_text(root: StrPath, files: List[str]) -> Dict[str, Any]
             if keys:
                 config_files[relpath] = keys
                 # A discarded value is a redaction event even though
-                # config_keys_only never builds a replacement token for it
-                # -- tallied under "entropy" (the same type name
-                # redact_config_line uses for its own key-scoped
-                # redactions) so the aggregate count reflects every value
-                # this pipeline kept out of the artifact, not only the ones
-                # that happened to flow through a function that literally
-                # writes a ‹redacted:...› marker.
-                total_counts[ENTROPY] = total_counts.get(ENTROPY, 0) + len(keys)
+                # config_keys_only never builds a replacement token for it,
+                # so it is counted -- under its own SENSITIVE_FILE type,
+                # because the decision that discarded it was "this filename
+                # is key material", not the entropy heuristic. The aggregate
+                # count still reflects every value this pipeline kept out of
+                # the artifact; only the attribution is now accurate.
+                total_counts[SENSITIVE_FILE] = total_counts.get(SENSITIVE_FILE, 0) + len(keys)
             continue
 
         if _is_config_like_filename(relpath):
