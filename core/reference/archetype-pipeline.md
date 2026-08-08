@@ -64,6 +64,15 @@ stage - so qualify by stage name every time.
 **4. Every structural claim carries a confidence tag and, where verified, a
 citation on its own line.** See `core/reference/honesty-rules.md`.
 
+**5. Callout paragraphs and list items are each ONE source line - never
+wrap them.** The renderer has no continuation-line support: a wrapped list
+item terminates its list (numbering restarts, the continuation orphans into
+a bare paragraph), and each wrapped callout line becomes its own blockquote
+fragment. Ordinary paragraphs reflow fine and may wrap freely; `> ` callout
+lines and `- `/`1. ` items must run long instead. (Observed on the first
+validation guide: 31 fragmented list items and 11 fragmented callouts from
+source wrapping alone.)
+
 ---
 
 ## The outline
