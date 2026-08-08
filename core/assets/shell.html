@@ -43,6 +43,29 @@
      standard's .pre.mermaid treatment (our renderer emits class="mermaid"
      alone, so the lifted rule never applied). */
   pre.mermaid{text-align:center}
+  /* Loop run 2, iteration A: wide diagrams scroll at natural size instead
+     of downscaling into illegibility - see the post-render sizing script
+     next to mermaid.initialize (CSS alone cannot express "natural size
+     only when wider than the container": mermaid sets width="100%" as an
+     attribute and scales via viewBox). */
+  /* Iteration A: the End-goal opener (structurally the first paragraph
+     after the first h2, per the archetype) gets the gold standard's banner
+     treatment instead of reading as an ordinary bolded paragraph. */
+  main h2:first-of-type + p{background:linear-gradient(90deg,#132030,#161b22);border:1px solid var(--line);border-radius:11px;padding:14px 18px}
+  /* Loop run 2, iteration B: narrow-viewport treatment (below the lifted
+     900px breakpoint, where the gold CSS stacks nav above content).
+     1. A 41-entry nav otherwise walls off the content for ~1.5 screens:
+        cap it as an internally scrollable block so the page starts within
+        one swipe. 2. Give that block panel containment so it reads as
+        "menu, then page" rather than bleeding into the content. 3. Let
+        multi-column tables scroll horizontally at sane column widths
+        instead of crushing to word-per-line columns. */
+  @media(max-width:900px){
+    nav{max-height:38vh;overflow-y:auto;background:var(--panel);border:1px solid var(--line);border-radius:0 0 11px 11px;margin-bottom:10px}
+    main table{display:block;overflow-x:auto}
+    main table th,main table td{min-width:9em}
+    main table th:first-child,main table td:first-child{min-width:6em}
+  }
   /* 2. Mermaid edge labels: the dark-theme default (#ccc on rgb(88,88,88))
         measures 4.43:1, just under WCAG AA's 4.5:1. Near-black label
         background + brighter text clears it with margin. */
@@ -129,6 +152,23 @@
 <script>
 {{MERMAID_JS}}
 </script>
-<script>mermaid.initialize({startOnLoad:true,theme:"dark",securityLevel:"loose",flowchart:{curve:"basis"}});</script>
+<script>
+mermaid.initialize({startOnLoad:false,theme:"dark",securityLevel:"loose",flowchart:{curve:"basis"}});
+/* Render, then let wide diagrams scroll at natural size instead of
+   downscaling to the column (visual-design-loop run 2, iteration A): a
+   14-node module graph squeezed to fit renders its labels illegibly.
+   Only diagrams naturally wider than their card are touched. */
+mermaid.run({querySelector:"pre.mermaid"}).then(function(){
+  document.querySelectorAll("pre.mermaid svg").forEach(function(s){
+    var vb = s.viewBox && s.viewBox.baseVal;
+    if (!vb || !vb.width) return;
+    var card = s.closest("pre.mermaid");
+    if (vb.width > card.clientWidth) {
+      s.style.maxWidth = "none";
+      s.style.width = vb.width + "px";
+    }
+  });
+});
+</script>
 </body>
 </html>
