@@ -288,7 +288,7 @@ nothing.** Two runs against the same ref produce the same summary.
 | Total files scanned | `repo-map.json` | `len(detail.files)` |
 | Files read (count and percent) | `repo-map.json` + `guide.md` | Numerator: distinct `<!-- src: ... -->` entries that match a `detail.files[].path`. Denominator: `len(detail.files)`. Both mechanical counts. |
 | Per-section provenance (cited / inferred / assumed) | `guide.md` | Per section: count of citation blocks, and counts of `[verified]` / `[inferred]` / `[unverifiable]` tags. A section with no citation and no tag is "assumed". |
-| Unresolved import edges | `repo-map.json` | Untruncated: `detail.import_edges[]` where `resolution` is `unresolved` or `external`. Truncated: `summary.edge_counts` plus the `(external)` aggregates in the collapsed `detail.import_edges[]`. |
+| Unresolved import edges | `repo-map.json` | Untruncated: `detail.import_edges[]` grouped by `resolution`. Report `unresolved`, `third_party` and `external` as **separate** counts - folding declared dependencies into `unresolved` inflates the alarming number and empties it of meaning. Truncated: `summary.edge_counts` (already keyed by resolution) plus the `(external)` aggregates in the collapsed `detail.import_edges[]`. |
 | Low-confidence and fallback flags | `repo-map.json` | `detail.import_edges[].confidence == "low"`; `detail.manifests[].confidence == "low"`; `detail.warnings[]` |
 | Stubs and TODOs surfaced | `repo-map.json` | `detail.stubs[]` (path, line, marker); `summary.stub_count` |
 | Secrets redacted | `repo-map.json` | `detail.secrets_redacted.count` and `.by_type`. **Counts only - values never exist in the map to copy.** |

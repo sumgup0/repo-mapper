@@ -4,8 +4,11 @@ This is the anti-hallucination-critical scanner module (design doc §3 C4):
 the only import edges ever reported as ``"resolved"`` are Python edges whose
 target is a real ``.py`` file present in the scanned file list, derived via
 ``ast`` — never guessed, never regex-pattern-matched across languages.
-Everything else (external/stdlib packages, unresolvable dynamic imports,
-other languages entirely) is reported ``"external"`` or ``"unresolved"``.
+Everything else is reported without a target file, under the label that says
+how much is known about it: ``"external"`` (stdlib), ``"third_party"`` (not
+in the scanned set, but a dependency this repository declares in its own
+manifests) or ``"unresolved"`` (nothing accounts for it -- an unresolvable
+dynamic import, an undeclared package, another language entirely).
 Under-drawing is always preferred to asserting a false dependency.
 """
 
@@ -13,6 +16,7 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 import sys
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
@@ -286,22 +290,93 @@ def _resolve_dotted(
     return (path, True) if path is not None else (None, False)
 
 
+# --- Declared-dependency evidence (third_party classification) --------------
+#
+# An import that resolves to no file in the scanned set is not one thing. A
+# package the repository *declares it depends on* is ordinary and expected; a
+# specifier nobody can account for is worth a reader's attention. Reporting
+# both as ``unresolved`` costs that field its alarm value -- measured on a
+# real 142-file scan, 127 of 161 ``unresolved`` edges were declared
+# dependencies, so the headline number looked alarming and meant nothing.
+#
+# The evidence used is the repository's own manifests, which the scanner
+# already parses. Matching is deliberately ONE-DIRECTIONAL:
+#
+#   declared name (normalized) == import top-level segment (normalized)
+#       -> third_party, proven from a file in the repo
+#   anything else
+#       -> unresolved, unchanged
+#
+# The reverse direction is NOT attempted. `PyYAML` provides the `yaml` import
+# name, `python-dateutil` provides `dateutil`, and nothing in a manifest says
+# so -- that mapping lives in installed package metadata
+# (importlib.metadata.packages_distributions), which this scanner cannot have
+# for a target repository it never installs. So an import whose name differs
+# from its distribution name stays ``unresolved``: under-classifying costs a
+# little precision, while guessing the link would assert an unverified fact,
+# which is the failure mode this whole module is built to avoid.
+
+# Manifest ecosystems whose declarations can vouch for a PYTHON import. Edges
+# are Python-only (see the module docstring), so an npm or cargo package that
+# happens to share a name proves nothing about `import <name>`.
+_PYTHON_MANIFEST_ECOSYSTEMS = frozenset({"pypi", "pip"})
+
+
+def _normalize_dependency_name(name: str) -> str:
+    """Fold a name to the form PEP 503 treats as canonical, with ``_``.
+
+    PEP 503 makes runs of ``-``, ``_`` and ``.`` equivalent in distribution
+    names; the import form of such a package uses ``_`` (``typing-extensions``
+    is imported as ``typing_extensions``), so ``_`` is the target form here
+    rather than the spec's ``-``.
+    """
+    return re.sub(r"[-_.]+", "_", name.strip().lower())
+
+
+def _third_party_names(manifests: Optional[List[Dict[str, Any]]]) -> frozenset:
+    """Normalized declared-dependency names from Python manifests only.
+
+    Tolerates the degraded manifest shape ``parse_manifest`` returns for an
+    unparseable file (no ``declared_dependencies`` key at all): missing
+    evidence simply vouches for nothing, which lands every affected edge back
+    on ``unresolved`` -- the safe direction.
+    """
+    if not manifests:
+        return frozenset()
+    names = set()
+    for manifest in manifests:
+        if manifest.get("ecosystem") not in _PYTHON_MANIFEST_ECOSYSTEMS:
+            continue
+        for dependency in manifest.get("declared_dependencies") or []:
+            names.add(_normalize_dependency_name(dependency))
+    return frozenset(names)
+
+
 def _classify_unresolved_or_external(
-    top_level: str, stdlib_names: frozenset
+    top_level: str, stdlib_names: frozenset, third_party_names: frozenset = frozenset()
 ) -> Tuple[str, str]:
     """Classify a dotted specifier that did not resolve in ``module_map``.
 
     ``top_level`` is the specifier's first dotted segment, which is what
     Python actually looks up on ``sys.path``/stdlib regardless of how many
     further segments follow.
+
+    stdlib is checked first: a repository that declares a dependency
+    shadowing a stdlib name does not turn ``import json`` into a third-party
+    edge, since the stdlib module is what actually gets imported.
     """
     if top_level in stdlib_names:
         return "external", "high"
+    if _normalize_dependency_name(top_level) in third_party_names:
+        return "third_party", "high"
     return "unresolved", "high"
 
 
 def _resolve_import_alias(
-    alias_name: str, module_map: Dict[str, str], stdlib_names: frozenset
+    alias_name: str,
+    module_map: Dict[str, str],
+    stdlib_names: frozenset,
+    third_party_names: frozenset = frozenset(),
 ) -> Tuple[Optional[str], str, str]:
     """Resolve a single ``ast.Import`` alias (e.g. ``"pkg.a"`` from ``import pkg.a``).
 
@@ -319,12 +394,18 @@ def _resolve_import_alias(
     if found:
         return to_path, "resolved", "high"
     top_level = alias_name.split(".", 1)[0]
-    resolution, confidence = _classify_unresolved_or_external(top_level, stdlib_names)
+    resolution, confidence = _classify_unresolved_or_external(
+        top_level, stdlib_names, third_party_names
+    )
     return None, resolution, confidence
 
 
 def _resolve_from_import_name(
-    base: str, name: str, module_map: Dict[str, str], stdlib_names: frozenset
+    base: str,
+    name: str,
+    module_map: Dict[str, str],
+    stdlib_names: frozenset,
+    third_party_names: frozenset = frozenset(),
 ) -> Tuple[Optional[str], str, str]:
     """Resolve one imported name from ``from <base> import <name>``.
 
@@ -347,7 +428,14 @@ def _resolve_from_import_name(
          verified.
       3. Else, if ``base``'s top-level segment is a stdlib module -> external
          (e.g. ``from os import path``).
-      4. Else -> unresolved. Never guessed.
+      4. Else, if it is a declared dependency -> third_party.
+      5. Else -> unresolved. Never guessed.
+
+    Steps 4 and 5 keep this function's pre-existing **low** confidence: the
+    label answers "what kind of thing is this specifier", the confidence
+    answers "how sure are we of the target", and a ``from`` import whose base
+    never resolved is exactly as uncertain about its target as it was before
+    the manifest told us the package is declared.
     """
     if not base:
         # Climbed past the root (see _climb_packages) or otherwise has no
@@ -366,6 +454,8 @@ def _resolve_from_import_name(
     top_level = base.split(".", 1)[0]
     if top_level in stdlib_names:
         return None, "external", "high"
+    if _normalize_dependency_name(top_level) in third_party_names:
+        return None, "third_party", "low"
     return None, "unresolved", "low"
 
 
@@ -377,10 +467,12 @@ class _EdgeCollector(ast.NodeVisitor):
         from_path: str,
         module_map: Dict[str, str],
         stdlib_names: frozenset,
+        third_party_names: frozenset = frozenset(),
     ) -> None:
         self.from_path = from_path
         self.module_map = module_map
         self.stdlib_names = stdlib_names
+        self.third_party_names = third_party_names
         self.own_package = _importing_package(from_path)
         self.edges: List[Dict[str, Any]] = []
 
@@ -408,7 +500,7 @@ class _EdgeCollector(ast.NodeVisitor):
             # unaffected by an "as" clause, so raw_specifier always reflects
             # what was actually imported rather than the local bound name.
             to_path, resolution, confidence = _resolve_import_alias(
-                alias.name, self.module_map, self.stdlib_names
+                alias.name, self.module_map, self.stdlib_names, self.third_party_names
             )
             self._emit(alias.name, to_path, resolution, confidence)
         self.generic_visit(node)
@@ -444,7 +536,11 @@ class _EdgeCollector(ast.NodeVisitor):
 
         for alias in node.names:
             to_path, resolution, confidence = _resolve_from_import_name(
-                base, alias.name, self.module_map, self.stdlib_names
+                base,
+                alias.name,
+                self.module_map,
+                self.stdlib_names,
+                self.third_party_names,
             )
             self._emit(raw_specifier_for(alias.name), to_path, resolution, confidence)
         self.generic_visit(node)
@@ -469,7 +565,10 @@ def _read_source_guarded(root: Path, relpath: str) -> Optional[str]:
 
 
 def extract_edges(
-    root: StrPath, files: List[str], module_map: Dict[str, str]
+    root: StrPath,
+    files: List[str],
+    module_map: Dict[str, str],
+    manifests: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[str]]:
     """Extract Python import edges from ``files``, resolved via ``ast``.
 
@@ -492,6 +591,16 @@ def extract_edges(
     silently omitting them. Config/doc-ish files (YAML, JSON, TOML, Markdown)
     do not count as "source" for this warning.
 
+    ``manifests`` is the parsed ``manifests[]`` list (as built by
+    ``manifests.parse_manifest``), used only as evidence for the
+    ``third_party`` classification -- an import that resolves to no scanned
+    file but IS a declared dependency of this repository is reported
+    ``third_party`` rather than ``unresolved``, so ``unresolved`` keeps its
+    meaning of "nobody can account for this". Omitting it is supported and
+    simply means nothing can be vouched for; see the
+    declared-dependency-evidence section comment for the matching rule and
+    its deliberate one-directional limit.
+
     Returns ``(edges, warnings)``. Edges are sorted by ``(from_path,
     raw_specifier)`` for deterministic output regardless of dict/AST walk
     order. See the module docstring and the ``_resolve_from_import_name`` /
@@ -499,6 +608,7 @@ def extract_edges(
     """
     root_path = Path(root)
     stdlib_names = _stdlib_module_names()
+    third_party_names = _third_party_names(manifests)
     edges: List[Dict[str, Any]] = []
     warnings: List[str] = []
 
@@ -519,7 +629,7 @@ def extract_edges(
         except SyntaxError:
             warnings.append(f"{relpath}: syntax error, imports not extracted")
             continue
-        collector = _EdgeCollector(relpath, module_map, stdlib_names)
+        collector = _EdgeCollector(relpath, module_map, stdlib_names, third_party_names)
         collector.visit(tree)
         edges.extend(collector.edges)
 

@@ -178,7 +178,7 @@
         },
         "import_edges": {
           "type": "array",
-          "description": "Python-only resolved import graph (v1 scope) plus external/unresolved edges. ITEM SHAPE DEPENDS ON truncation_applied (see that property): full per-edge {from_path, to_path, raw_specifier, lang, resolution, confidence} when truncation_applied is false; collapsed per-module aggregate {from_module, to_module, count} when true. This is a deliberate, reviewed design choice -- aggregate counts assert nothing about which specific edges 'mattered', which is more honest under the project's under-draw/anti-hallucination principle than dropping specific edges would be. This schema permissively accepts either shape via oneOf, since draft-07 cannot reference the sibling truncation_applied field to make this conditional precise -- repomapper.scan.validate.validate() enforces the real, branched requirement.",
+          "description": "Python-only resolved import graph (v1 scope) plus external/third-party/unresolved edges. ITEM SHAPE DEPENDS ON truncation_applied (see that property): full per-edge {from_path, to_path, raw_specifier, lang, resolution, confidence} when truncation_applied is false; collapsed per-module aggregate {from_module, to_module, count} when true. This is a deliberate, reviewed design choice -- aggregate counts assert nothing about which specific edges 'mattered', which is more honest under the project's under-draw/anti-hallucination principle than dropping specific edges would be. This schema permissively accepts either shape via oneOf, since draft-07 cannot reference the sibling truncation_applied field to make this conditional precise -- repomapper.scan.validate.validate() enforces the real, branched requirement.",
           "items": {
             "oneOf": [
               {
@@ -189,11 +189,15 @@
                   "from_path": { "type": "string" },
                   "to_path": {
                     "type": ["string", "null"],
-                    "description": "null is a normal, expected value -- it means resolution is \"unresolved\" or \"external\" (the target isn't a file in the scanned set), not a data-quality problem. A consumer walking this array should treat null to_path as 'no target file', never as missing/invalid data."
+                    "description": "null is a normal, expected value -- it means resolution is anything other than \"resolved\" (the target isn't a file in the scanned set), not a data-quality problem. A consumer walking this array should treat null to_path as 'no target file', never as missing/invalid data."
                   },
                   "raw_specifier": { "type": "string" },
                   "lang": { "type": "string" },
-                  "resolution": { "type": "string", "enum": ["resolved", "unresolved", "external"] },
+                  "resolution": {
+                    "type": "string",
+                    "enum": ["resolved", "unresolved", "external", "third_party"],
+                    "description": "How much is known about this specifier's target. \"resolved\": a real file in the scanned set (to_path is non-null). \"external\": a stdlib module. \"third_party\": not in the scanned set, but its top-level name matches a dependency this repository declares in its own Python manifests. \"unresolved\": nothing accounts for it -- the label that deserves a reader's attention. A declared dependency whose import name differs from its distribution name (PyYAML -> yaml) stays \"unresolved\" by design: that mapping needs installed package metadata the scanner does not have for a repository it never installs, and under-classifying is preferred to asserting an unverified link."
+                  },
                   "confidence": { "type": "string", "enum": ["high", "low"] }
                 }
               },

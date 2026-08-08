@@ -272,6 +272,11 @@ that are real mistakes, and report the rest as advisories.
 - v1 resolves import edges for **Python only**, via `ast`. Every other language
   gets file tree, parsed manifests, and entrypoints - its cross-file edges are
   reported `unresolved` or `external`, never guessed.
+- An edge with no file target is not one thing. `external` is stdlib,
+  `third_party` is a package the repository declares in its own manifests, and
+  `unresolved` means **nothing accounts for it**. Report them separately: a
+  count that folds declared dependencies into `unresolved` reads as alarming
+  and says nothing.
 - Only **resolved, high-confidence** edges render as solid arrows. Low-confidence
   edges render dashed.
 - Dynamic imports, dependency-injection wiring, barrel re-exports, and monorepo
@@ -299,7 +304,8 @@ The contract carries:
 
 - Count and percentage of files read versus total scanned.
 - Per-section provenance: cited / inferred / assumed.
-- The list of unresolved import edges.
+- The list of unresolved import edges, reported separately from `third_party`
+  and `external` ones.
 - Low-confidence and fallback flags.
 - Stubs and TODOs surfaced.
 - Untrusted-data handling: injection attempts ignored, with counts.

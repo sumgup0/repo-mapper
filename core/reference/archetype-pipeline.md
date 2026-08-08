@@ -269,8 +269,10 @@ is "how do I know this run was a real one?"
 
 The dependency picture, drawn only from `import_edges[]`. Resolved
 high-confidence edges solid, low-confidence dashed, everything else absent and
-footnoted. State the resolved/unresolved counts inline so the reader knows how
-complete the picture is.
+footnoted. State the counts inline, by resolution, so the reader knows how
+complete the picture is - `resolved`, `external`, `third_party` and
+`unresolved` are four different statements, and only the last one means "this
+repository imports something nobody can account for".
 
 ### Configuration (MIDDLE)
 

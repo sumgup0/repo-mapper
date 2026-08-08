@@ -169,21 +169,38 @@ name.
 
 ### `import_edges[]`
 
-The Python-only resolved import graph plus external and unresolved edges. Shape
-depends on `truncation_applied`.
+The Python-only resolved import graph plus external, third-party, and
+unresolved edges. Shape depends on `truncation_applied`.
 
 In the full shape:
 
-- `resolution` is `resolved`, `unresolved`, or `external`.
+- `resolution` is `resolved`, `unresolved`, `external`, or `third_party`.
 - `confidence` is `high` or `low`. Only resolved plus high-confidence edges may
   be drawn as solid arrows; low-confidence render dashed; anything else is a
   footnote, not an arrow.
 
+**What each `resolution` means.** The three non-resolved values differ by how
+much is known, and the distinction is the point:
+
+| Value | Meaning |
+|---|---|
+| `resolved` | A real file in the scanned set. `to_path` is non-null. |
+| `external` | A stdlib module. |
+| `third_party` | Not in the scanned set, but its top-level name matches a dependency this repository declares in its own Python manifests. Ordinary and expected. |
+| `unresolved` | Nothing accounts for it. **This is the one that deserves a reader's attention** - report it as such. |
+
+A declared dependency whose import name differs from its distribution name
+(`PyYAML` provides `yaml`; `python-dateutil` provides `dateutil`) stays
+`unresolved`. That mapping lives in installed package metadata the scanner
+never has for a repository it does not install, so it under-classifies rather
+than assert an unverified link. Do not "correct" such an edge in prose by
+asserting the link yourself - if you name it, name it as your own inference.
+
 **`to_path` nullability.** `to_path` is `string` **or `null`**, and `null` is a
-normal, expected value - it means `resolution` is `unresolved` or `external`,
-i.e. the target is not a file in the scanned set. It is not missing data and not
-a quality problem. A consumer walking this array must treat `null` as "no target
-file", never as invalid.
+normal, expected value - it means `resolution` is anything other than
+`resolved`, i.e. the target is not a file in the scanned set. It is not missing
+data and not a quality problem. A consumer walking this array must treat `null`
+as "no target file", never as invalid.
 
 **v1 scope.** Only Python edges resolve, via `ast`. Every other language's
 cross-file specifiers are reported `unresolved` or `external`, never guessed.

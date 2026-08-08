@@ -269,7 +269,11 @@ def build_detail(root: StrPath, ref: str, *, plain_dir: bool = False) -> Dict[st
     tests = detect_test_layout(root_path, files, manifests)
 
     module_map = build_module_map(files)
-    import_edges, edge_warnings = extract_edges(root_path, files, module_map)
+    # ``manifests`` is passed as declared-dependency evidence: it lets an
+    # edge that resolves to no scanned file be reported ``third_party``
+    # (declared, ordinary) rather than ``unresolved`` (unaccounted for).
+    # It is already parsed above, so this costs nothing extra.
+    import_edges, edge_warnings = extract_edges(root_path, files, module_map, manifests)
 
     stubs = find_stubs(root_path, files)
 
