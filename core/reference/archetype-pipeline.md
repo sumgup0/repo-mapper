@@ -106,7 +106,15 @@ ledger supports it (a requirements doc, a README mission statement, domain
 docs), cite it with a `why:` citation; mechanism prose ("what enters, what
 leaves, the shape of the middle") starts at the second paragraph, never the
 first. A guide that opens with transport protocols and worker queues has
-buried its own lede. Then state, explicitly:
+buried its own lede.
+
+When the ledger supports it, open the very first paragraph with a bolded
+at-a-glance sentence - `**End goal:** <one sentence a reader can absorb in
+ten seconds>` - before any other prose. This is the dialect-compatible
+version of a summary banner: one scannable sentence, cited, that tells a
+reader whether this guide is about the thing they think it is about.
+
+Then state, explicitly:
 
 - The domain-evidence signal from Gate B (`STRONG` / `WEAK` / `NONE`). If it is
   `NONE`, say plainly that this guide is technical-only and contains no domain
@@ -138,6 +146,15 @@ verdict-laundering rule in `core/reference/honesty-rules.md` for the
 boundary - state the mission as the repo's stated mission, never as the
 guide's own certification that the mission is achieved.
 
+Close the section with a negative-space callout - **What <system> is not** -
+enumerating the things a hopeful reader might assume that the evidence
+actually rules out: scope the repo's own docs disclaim, inputs it does not
+accept, decisions it does not make, roles it does not replace. Each item
+cited (a scope statement, a disclaimer string in a template, a schema that
+lacks the field). Negative space is some of the highest-value prose in a
+guide, because wrong assumptions about what a system does are more expensive
+than ignorance of how it works.
+
 ### What the input data is (MIDDLE)
 
 The shape of the input, where it comes from, and every distinct ingest path. If
@@ -145,6 +162,14 @@ there is more than one ingest path, add a `### Path comparison` sub-section with
 a table (path / trigger / what it produces / when it is used) - a reader
 choosing between two entry points needs the comparison more than either
 description.
+
+When the input has named fields, present them as a table with a per-field
+stakes column - field / required / meaning / why it matters - rather than
+flowing prose. "Why it matters" is the column that earns the table: what
+breaks, degrades, or silently changes when the field is absent or wrong,
+strictly as far as the evidence shows (a validator that rejects, a matcher
+that declines, a report column that renders a dash). Prose can carry the
+same facts; the table is what a reader consults twice.
 
 ### How processing and matching works (MIDDLE)
 
@@ -205,6 +230,18 @@ One `##` section per significant stage. Within each, this repeating skeleton
 `### Why the <stage> stage matters` is the section that separates a real guide
 from a generated table of contents. It is a domain callout, it needs a `why:`
 citation, and if it has none it is omitted entirely - not softened.
+
+**Lead with the real-world stakes, not the trust machinery.** The callout's
+first sentence names what this stage means for the system's actual subject -
+the patient, the transaction, the dataset, whatever the domain evidence names
+- using the domain vocabulary the ledger and the code themselves carry
+(curated lists, domain constants, requirements language). Governance prose
+(which flags fire, what stays visible) is the second beat, never the first:
+a reader who wants to know why a stage matters is asking about consequences
+in the world, and "the flag machinery records degradation" is how the system
+manages those consequences, not what they are. Both beats stay within the
+evidence - if the ledger names no real-world stakes, that is what the
+evidence-gating above is for.
 
 ### Output and deliverable (MIDDLE)
 
@@ -317,12 +354,25 @@ Requirements:
 2. **Trace it through every stage in order**, naming what it looks like after
    each one. The reader should be able to point at the significance table and see
    the same stage names.
-3. **Show the actual output**, or a faithful excerpt of it.
+3. **Show the actual output**, or a faithful excerpt of it. **And when the
+   traced environment takes a degraded fork (no credentials, no network),
+   ALSO describe the success-mode output as a code reading** - what the
+   artifact carries when the pipeline works, verified from the renderer or
+   template, clearly marked as a reading rather than an observed run. A
+   worked example whose only payoff is a degraded run teaches a reader what
+   the product looks like when it fails, never when it works.
 4. **Name the branch points it did not take** - the fallback that did not fire,
    the retry that was not needed. A worked example that only shows the happy path
    teaches a reader that the happy path is the only path.
 5. **Cite every step.** The worked example is where an ungrounded guide's
    fabrication becomes most obvious, which is exactly why it is required.
+6. **Land the derivation punchline and the human closure when the evidence
+   carries them.** If the pipeline's defining property is visible in the
+   trace (an output value that exists only because a stage derived it, never
+   because anyone supplied it), say so in one pointed sentence - that is the
+   sentence a reader quotes later. And end with who receives the artifact
+   and what they do with it, per the ledger's own account of the audience -
+   the trace should finish on a person, not a file write.
 
 Give it its own `##` section, titled with the concrete input:
 `## Worked example: demo_payload.json end-to-end`.

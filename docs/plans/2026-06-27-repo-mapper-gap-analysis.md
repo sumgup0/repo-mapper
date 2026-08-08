@@ -82,6 +82,17 @@ explicitly that cited product narrative is not laundering, and the reference gui
 opening was regenerated under the amended rules (oracle re-passed, 0 hard
 failures).
 
+A second prose pass the same day closed five further register gaps vs the gold
+standard, each encoded as an archetype rule so future guides inherit them:
+stage-why callouts lead with real-world stakes before trust machinery; worked
+examples must show the success-mode output as a code reading when the traced
+environment degrades, land the derivation punchline, and end on the human
+audience; the Overview opens with a bolded End-goal sentence; the Why section
+closes with a "What <system> is not" negative-space callout; and named input
+fields get a per-field why-it-matters table. One boundary deliberately NOT
+crossed: the gold standard freely asserts domain expertise its repo never states - our guides carry only the domain vocabulary the evidence itself names, which is the honesty design holding, not
+a gap to close.
+
 What remains true, and stands as the tool's ceiling: the guide defers domain judgment entirely (the first question a domain expert would ask goes unasked), and it states in the Overview that no domain claim was evaluated for
 correctness. That part is the design working as intended: evidence-grounded
 narration, not expertise.
