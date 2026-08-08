@@ -72,6 +72,28 @@ def _names_from_pep508_array(entries: Any) -> List[str]:
     return names
 
 
+def _names_from_grouped_arrays(groups: Any) -> List[str]:
+    """Return bare names from a ``{group: [requirement, ...]}`` mapping.
+
+    The shape shared by PEP 621 ``[project.optional-dependencies]`` and PEP
+    735 ``[dependency-groups]``: a table whose values are arrays of PEP 508
+    requirement strings. A package listed only in an extra or a dev group is
+    still a **declared** dependency of the repository -- it is the install
+    that is conditional, not the declaration -- and treating it as undeclared
+    made every test-only import look unaccounted for.
+
+    Junk shapes yield nothing rather than raising, matching this parser's
+    never-raise contract: a non-mapping ``groups``, or a group whose value is
+    not an array, is skipped.
+    """
+    if not isinstance(groups, dict):
+        return []
+    names: List[str] = []
+    for entries in groups.values():
+        names.extend(_names_from_pep508_array(entries))
+    return names
+
+
 def _parse_pyproject_with_tomllib(text: str, relpath: str) -> Dict[str, Any]:
     try:
         data = tomllib.loads(text)
@@ -84,12 +106,27 @@ def _parse_pyproject_with_tomllib(text: str, relpath: str) -> Dict[str, Any]:
     project = data.get("project")
     if isinstance(project, dict):
         names.update(_names_from_pep508_array(project.get("dependencies")))
+        names.update(_names_from_grouped_arrays(project.get("optional-dependencies")))
+
+    # PEP 735 dependency groups (`[dependency-groups]`), the newer spelling of
+    # the same idea as extras. Entries may also be `{include-group = "..."}`
+    # tables rather than requirement strings; those carry no package name of
+    # their own and are skipped by _names_from_pep508_array's str check --
+    # the group they reference is itself parsed here anyway.
+    names.update(_names_from_grouped_arrays(data.get("dependency-groups")))
 
     tool = data.get("tool")
     if isinstance(tool, dict):
         poetry = tool.get("poetry")
         if isinstance(poetry, dict):
             names.update(_names_from_table(poetry.get("dependencies")))
+            # Poetry's equivalent of extras:
+            # `[tool.poetry.group.<name>.dependencies]`, one table per group.
+            groups = poetry.get("group")
+            if isinstance(groups, dict):
+                for group in groups.values():
+                    if isinstance(group, dict):
+                        names.update(_names_from_table(group.get("dependencies")))
 
     return {
         "path": relpath,
