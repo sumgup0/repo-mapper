@@ -300,7 +300,11 @@ from one of two machine-produced inputs (`repo-map.json` and the oracle's
 It invents none of them. The field-by-field provenance table lives in
 `core/playbook/phases.md`, Phase 7.
 
-The contract carries:
+The contract carries **every** field below. A field is not optional because
+its value is unremarkable or because the prose already gestures at it: a
+missing row reads as "not measured", which is a different and stronger claim
+than the number would have made. If a field is genuinely inapplicable, say so
+in the row rather than dropping it.
 
 - Count and percentage of files read versus total scanned.
 - Per-section provenance: cited / inferred / assumed.

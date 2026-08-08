@@ -54,6 +54,25 @@ matter of reading the run directory and resuming at the first missing artifact.
 **Deferred because:** v1 ships one adapter and validates the core against it. The
 scaffold is a stub, marked not wired.
 
+### Depth pass over ops and test infrastructure
+
+A second reading pass targeted at what the first one consistently skims: CI
+workflows, Dockerfiles and compose files, deploy scripts, and the test tree.
+These are read for inventory (they appear in `files[]`, and their absence from
+the guide is disclosed in "NOT verified") but rarely cited, so the guide
+describes the application well and its operational shape thinly.
+
+Measured on the reference run: 59 of 142 files cited, with the whole `tests/`
+tree beyond four fixture files, both Dockerfiles, `.github/workflows/ci.yml`
+and every `deploy/` script uncited.
+
+**Deferred because:** this is a product decision about how much a guide should
+cost, not a defect. The current behavior is honest - the trust contract states
+the coverage and the NOT-verified list names the gaps - and raising coverage
+means either a longer run or a narrower guide. Related: **a domain-expert
+Gate C**, where a human with subject knowledge reviews claims a static scan
+cannot reach (in the reference run, whether its curated domain data is correct). v1 states such limits rather than resolving them.
+
 ---
 
 ## Watch items
