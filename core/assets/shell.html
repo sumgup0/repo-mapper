@@ -25,6 +25,13 @@
   nav a.nav-h2:first-child{margin-top:0}
   nav a.nav-h3{padding-left:24px;font-size:12.5px;position:relative}
   nav a.nav-h3::before{content:"";position:absolute;left:12px;top:0;bottom:0;border-left:1px solid var(--line)}
+  /* The nav's <details> wrapper exists only for the narrow-viewport
+     collapsible bar (see the max-width:900px block below). At desktop width
+     it is inert: no disclosure control, none of the generic `details` card
+     styling, just the plain sidebar. ID selectors outrank that generic
+     `details`/`summary` rule wherever it sits in this sheet. */
+  #nav-toc{background:none;border:none;border-radius:0;padding:0;margin:0}
+  #nav-toc>summary{display:none}
   /* Visual-design-loop iteration 1 (repo-mapper additions):
      1. Markdown blockquotes are this dialect's domain-"why" callouts; give
         them the gold standard's .callout treatment so interpretation is
@@ -53,15 +60,12 @@
      treatment instead of reading as an ordinary bolded paragraph. */
   main h2:first-of-type + p{background:linear-gradient(90deg,#132030,#161b22);border:1px solid var(--line);border-radius:11px;padding:14px 18px}
   /* Loop run 2, iteration B: narrow-viewport treatment (below the lifted
-     900px breakpoint, where the gold CSS stacks nav above content).
-     1. A 41-entry nav otherwise walls off the content for ~1.5 screens:
-        cap it as an internally scrollable block so the page starts within
-        one swipe. 2. Give that block panel containment so it reads as
-        "menu, then page" rather than bleeding into the content. 3. Let
-        multi-column tables scroll horizontally at sane column widths
-        instead of crushing to word-per-line columns. */
+     900px breakpoint, where the gold CSS stacks nav above content). Let
+     multi-column tables scroll horizontally at sane column widths instead
+     of crushing to word-per-line columns. (The nav rules that lived here -
+     a 38vh internally scrolled block - are superseded by the pinned
+     collapsible nav further down.) */
   @media(max-width:900px){
-    nav{max-height:38vh;overflow-y:auto;background:var(--panel);border:1px solid var(--line);border-radius:0 0 11px 11px;margin-bottom:10px}
     main table{display:block;overflow-x:auto}
     main table th,main table td{min-width:9em}
     main table th:first-child,main table td:first-child{min-width:6em}
@@ -123,6 +127,33 @@
   .example b{color:#c9d6e2}
   table.stages td:first-child{font-weight:600;white-space:nowrap}
   @media(max-width:900px){.wrap{grid-template-columns:1fr}nav{position:static;height:auto;border-right:none;border-bottom:1px solid var(--line)}.grid2,.diagram-grid{grid-template-columns:1fr}}
+  /* Loop run 3: on narrow viewports the nav becomes a collapsible bar that
+     stays pinned to the top of the viewport while the page scrolls, so a
+     41-entry table of contents is one tap away from anywhere in the guide
+     instead of only from the very top. Collapsed is the narrow-viewport
+     resting state (see the media-query sync next to mermaid.initialize);
+     `open` is the markup default so desktop - where the summary is hidden -
+     and any JS-less viewer still get the full nav.
+
+     This block must come after the lifted stacking rule above, whose
+     `position:static` it overrides. `.wrap` drops to block flow because a
+     grid item's containing block is its grid area: in the stacked
+     one-column layout the nav's area is only its own row, so a sticky nav
+     would unstick the moment that row scrolled past. */
+  @media(max-width:900px){
+    .wrap{display:block}
+    nav{position:sticky;top:0;z-index:20;height:auto;max-height:none;overflow:visible;padding:0;background:var(--bg);border:none;margin-bottom:10px}
+    #nav-toc{background:var(--panel);border:1px solid var(--line);border-top:none;border-radius:0 0 11px 11px;padding:0;margin:0}
+    #nav-toc>summary{display:block;list-style:none;padding:9px 14px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+    #nav-toc>summary::-webkit-details-marker{display:none}
+    /* Caret drawn from two borders (no non-ASCII glyphs in this file). */
+    #nav-toc>summary::after{content:"";float:right;width:6px;height:6px;margin:1px 3px 0 0;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(45deg)}
+    #nav-toc[open]>summary{border-bottom:1px solid var(--line)}
+    #nav-toc[open]>summary::after{margin-top:5px;transform:rotate(-135deg)}
+    #nav-toc .nav-links{max-height:56vh;overflow-y:auto;padding:8px 10px 12px}
+    /* Jump targets must clear the pinned bar rather than hide under it. */
+    main h2,main h3{scroll-margin-top:52px}
+  }
   @media print{
     nav{display:none}
     .wrap{grid-template-columns:1fr;max-width:none}
@@ -140,7 +171,12 @@
 <body>
 <div class="wrap">
 <nav>
+<details id="nav-toc" open>
+<summary>Contents</summary>
+<div class="nav-links">
 {{NAV}}
+</div>
+</details>
 </nav>
 <main>
 
@@ -153,6 +189,35 @@
 {{MERMAID_JS}}
 </script>
 <script>
+/* Narrow-viewport nav (loop run 3): the pinned "Contents" bar rests
+   collapsed and closes itself again after a jump, so the destination lands
+   in view instead of behind an open menu. Closing happens on the click,
+   before the browser acts on the href, so the anchor scroll is computed
+   against the already-collapsed layout. The markup default is `open`:
+   desktop hides the summary entirely, and a viewer without JS degrades to
+   a fully expanded nav rather than an unopenable one. */
+(function(){
+  var toc = document.getElementById("nav-toc");
+  if (!toc) return;
+  var narrow = window.matchMedia("(max-width:900px)");
+  var wasNarrow = narrow.matches;
+  function sync(){ toc.open = !narrow.matches; }
+  /* Edge-triggered: re-sync only when the viewport actually crosses the
+     breakpoint, so rotating a phone does not slam a menu the reader just
+     opened. Both event sources are wired because a "change" event on the
+     MediaQueryList was observed not to fire under emulated viewport
+     resizing (2026-08-07), and a nav stuck closed at desktop width would
+     depend on the UA's closed-<details> behavior to stay readable. */
+  function syncOnBreakpointCross(){
+    if (narrow.matches !== wasNarrow) { wasNarrow = narrow.matches; sync(); }
+  }
+  sync();
+  narrow.addEventListener("change", syncOnBreakpointCross);
+  window.addEventListener("resize", syncOnBreakpointCross);
+  toc.addEventListener("click", function(e){
+    if (narrow.matches && e.target.closest("a")) toc.open = false;
+  });
+})();
 mermaid.initialize({startOnLoad:false,theme:"dark",securityLevel:"loose",flowchart:{curve:"basis"}});
 /* Render, then let wide diagrams scroll at natural size instead of
    downscaling to the column (visual-design-loop run 2, iteration A): a
