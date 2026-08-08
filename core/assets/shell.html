@@ -25,6 +25,39 @@
   nav a.nav-h2:first-child{margin-top:0}
   nav a.nav-h3{padding-left:24px;font-size:12.5px;position:relative}
   nav a.nav-h3::before{content:"";position:absolute;left:12px;top:0;bottom:0;border-left:1px solid var(--line)}
+  /* Visual-design-loop iteration 1 (repo-mapper additions):
+     1. Markdown blockquotes are this dialect's domain-"why" callouts; give
+        them the gold standard's .callout treatment so interpretation is
+        visually distinct from mechanism (an honesty-rules requirement), and
+        collapse inner paragraph margins so multi-line callouts read as one
+        block instead of separated stanzas. */
+  main blockquote{border-left:4px solid var(--accent);background:var(--panel);border-radius:0 9px 9px 0;padding:10px 16px;margin:14px 0}
+  main blockquote p{margin:4px 0}
+  /* Iteration 2: the dialect renders each `>` source line as its own
+     blockquote element, so a multi-line callout is N adjacent blockquotes.
+     Fuse adjacent ones into one visually continuous box (the durable fix -
+     merging them in the renderer - is tracked in the design roadmap). */
+  main blockquote:has(+ blockquote){border-bottom-left-radius:0;border-bottom-right-radius:0;margin-bottom:0;padding-bottom:2px}
+  main blockquote + blockquote{border-top-left-radius:0;border-top-right-radius:0;margin-top:0;padding-top:2px}
+  /* Iteration 2: center diagrams in their cards, matching the gold
+     standard's .pre.mermaid treatment (our renderer emits class="mermaid"
+     alone, so the lifted rule never applied). */
+  pre.mermaid{text-align:center}
+  /* 2. Mermaid edge labels: the dark-theme default (#ccc on rgb(88,88,88))
+        measures 4.43:1, just under WCAG AA's 4.5:1. Near-black label
+        background + brighter text clears it with margin. */
+  /* !important is required: mermaid injects a per-diagram stylesheet whose
+     selectors are #id-prefixed, so ID specificity beats any class rule from
+     this shell. The background is painted at three nested levels. */
+  .mermaid .edgeLabel,.mermaid span.edgeLabel,.mermaid .edgeLabel p{background-color:#0b0f14!important;color:#c9d6e2!important}
+  .mermaid .labelBkg{background:rgba(11,15,20,0.75)!important}
+  .mermaid .edgeLabels text{fill:#c9d6e2!important}
+  /* 3. Mindmap root node: mermaid's dark theme renders the central label at
+        rgb(44,44,44) on a light-gray circle (1.38:1 - near invisible).
+        Darken the root disc to the panel palette and brighten its label.
+        Scoped to section-root only; branch nodes are already readable. */
+  .mermaid .mindmap-node.section-root circle{fill:#1c2230!important;stroke:#58a6ff!important}
+  .mermaid .mindmap-node.section-root .nodeLabel{color:#e6edf3!important}
   main{padding:30px 38px 90px;min-width:0}
   h1{font-size:25px;margin:0 0 4px}
   h2{font-size:20px;margin:34px 0 12px;padding-bottom:6px;border-bottom:1px solid var(--line)}
