@@ -21,9 +21,7 @@ def _mkrepo_via_subprocess(tmp_path):
 
     (tmp_path / "pkg").mkdir()
     (tmp_path / "pkg" / "__init__.py").write_text("from . import a\n", encoding="utf-8")
-    (tmp_path / "pkg" / "a.py").write_text(
-        "def f():\n    raise NotImplementedError\n", encoding="utf-8"
-    )
+    (tmp_path / "pkg" / "a.py").write_text("def f():\n    raise NotImplementedError\n", encoding="utf-8")
     (tmp_path / "pkg" / "b.py").write_text(
         "import os\nimport definitely_not_a_real_package\n\n\ndef g():\n    return os.getcwd()\n",
         encoding="utf-8",

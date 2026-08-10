@@ -29,9 +29,7 @@ def test_python_main_guard_single_quotes(tmp_path):
 def test_package_json_bin_is_cli(tmp_path):
     _write(tmp_path, "package.json", '{"bin": {"mytool": "./bin/mytool.js"}}')
     entries = find_entrypoints(tmp_path, ["package.json"])
-    assert entries == [
-        {"path": "package.json", "kind": "cli", "evidence": "package.json bin field"}
-    ]
+    assert entries == [{"path": "package.json", "kind": "cli", "evidence": "package.json bin field"}]
 
 
 def test_package_json_scripts_start_is_server(tmp_path):
@@ -62,27 +60,21 @@ def test_package_json_bin_and_start_both_reported(tmp_path):
 
 
 def test_dockerfile_cmd_is_server(tmp_path):
-    _write(tmp_path, "Dockerfile", "FROM python:3.11\nCMD [\"python\", \"app.py\"]\n")
+    _write(tmp_path, "Dockerfile", 'FROM python:3.11\nCMD ["python", "app.py"]\n')
     entries = find_entrypoints(tmp_path, ["Dockerfile"])
-    assert entries == [
-        {"path": "Dockerfile", "kind": "server", "evidence": "Dockerfile CMD"}
-    ]
+    assert entries == [{"path": "Dockerfile", "kind": "server", "evidence": "Dockerfile CMD"}]
 
 
 def test_dockerfile_entrypoint_is_server(tmp_path):
     _write(tmp_path, "Dockerfile", 'FROM python:3.11\nENTRYPOINT ["python", "app.py"]\n')
     entries = find_entrypoints(tmp_path, ["Dockerfile"])
-    assert entries == [
-        {"path": "Dockerfile", "kind": "server", "evidence": "Dockerfile ENTRYPOINT"}
-    ]
+    assert entries == [{"path": "Dockerfile", "kind": "server", "evidence": "Dockerfile ENTRYPOINT"}]
 
 
 def test_filename_convention_matches_without_content_evidence(tmp_path):
     _write(tmp_path, "manage.py", "# no main guard here\nprint('nothing special')\n")
     entries = find_entrypoints(tmp_path, ["manage.py"])
-    assert entries == [
-        {"path": "manage.py", "kind": "cli", "evidence": "filename convention"}
-    ]
+    assert entries == [{"path": "manage.py", "kind": "cli", "evidence": "filename convention"}]
 
 
 def test_all_filename_conventions():
@@ -94,7 +86,7 @@ def test_all_filename_conventions():
         "server.py": "server",
         "index.js": "main",
     }
-    for name, kind in expected_kinds.items():
+    for _name, kind in expected_kinds.items():
         assert kind  # sanity: table is non-empty; real check happens via find_entrypoints
     # exercised end-to-end in test_no_duplicate_entry_content_wins_over_filename
     assert set(expected_kinds) == {"main.py", "app.py", "manage.py", "cli.py", "server.py", "index.js"}

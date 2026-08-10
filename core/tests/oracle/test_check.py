@@ -23,7 +23,6 @@ path -- it may be real, just out of scope, not necessarily fabricated).
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 from repomapper.oracle.identifiers import check
@@ -32,9 +31,7 @@ from repomapper.scan.assemble import build_detail
 _CORE_DIR = Path(__file__).resolve().parents[2]
 
 
-def _hand_built_repo_map(
-    files=None, modules=None, ignored_paths=None
-) -> dict:
+def _hand_built_repo_map(files=None, modules=None, ignored_paths=None) -> dict:
     """A minimal repo-map.json-shaped dict with only the keys ``check`` reads."""
     return {
         "detail": {
@@ -178,10 +175,7 @@ def test_mermaid_ref_written_as_the_real_importable_name_resolves():
             {"path": "core/repomapper/scan/inventory.py", "lang": "python"},
         ]
     )
-    md = (
-        "```mermaid\nflowchart TD\n"
-        "  A[repomapper.scan.inventory] --> B[core.repomapper.scan.inventory]\n```\n"
-    )
+    md = "```mermaid\nflowchart TD\n  A[repomapper.scan.inventory] --> B[core.repomapper.scan.inventory]\n```\n"
     report = check(repo_map, md)
     assert report.hard_failures == []
     assert report.ok is True

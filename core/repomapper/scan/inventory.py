@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import os
 import subprocess
+from collections.abc import Set as AbstractSet
 from pathlib import Path
-from typing import AbstractSet, List, Union
 
 # Directories that are skipped in addition to anything git already ignores.
 # Mirrors the ``ignored_paths`` set from the design (§6): vendored, generated,
@@ -47,7 +47,7 @@ def _is_ignored_path(rel_posix: str, ignored: AbstractSet[str]) -> bool:
     return any(seg in ignored for seg in rel_posix.split("/")[:-1])
 
 
-def _list_git(root: Path, ignored: AbstractSet[str]) -> List[str]:
+def _list_git(root: Path, ignored: AbstractSet[str]) -> list[str]:
     """List tracked files via ``git ls-files -z``, dropping ignored dir segments.
 
     Uses ``-z`` (NUL-delimited) framing and byte output so filenames with
@@ -60,7 +60,7 @@ def _list_git(root: Path, ignored: AbstractSet[str]) -> List[str]:
     if proc.returncode != 0:
         message = proc.stderr.decode("utf-8", "replace").strip()
         raise GitInventoryError(message or "git ls-files failed")
-    files: List[str] = []
+    files: list[str] = []
     for raw in proc.stdout.split(b"\x00"):
         if not raw:
             continue  # drop the empty trailing chunk after the final NUL
@@ -72,10 +72,10 @@ def _list_git(root: Path, ignored: AbstractSet[str]) -> List[str]:
     return sorted(set(files))
 
 
-def _list_plain(root: Path, ignored: AbstractSet[str]) -> List[str]:
+def _list_plain(root: Path, ignored: AbstractSet[str]) -> list[str]:
     """List files by walking the filesystem, skipping ignored and ``.git`` dirs."""
     root = root.resolve()
-    files: List[str] = []
+    files: list[str] = []
     for dirpath, dirnames, filenames in os.walk(root):
         # Prune ignored directories in place so os.walk does not descend into them.
         dirnames[:] = sorted(d for d in dirnames if d not in ignored and d != ".git")
@@ -90,11 +90,11 @@ def _list_plain(root: Path, ignored: AbstractSet[str]) -> List[str]:
 
 
 def list_files(
-    root: Union[str, "os.PathLike[str]"],
+    root: str | os.PathLike[str],
     *,
     plain_dir: bool = False,
     ignored: AbstractSet[str] = DEFAULT_IGNORES,
-) -> List[str]:
+) -> list[str]:
     """Return the repository's files as sorted, POSIX, root-relative paths.
 
     Args:

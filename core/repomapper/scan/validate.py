@@ -49,7 +49,7 @@ want the messages already have them.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any
 
 # --- Envelope shape -----------------------------------------------------
 #
@@ -58,7 +58,7 @@ from typing import Any, Dict, List
 # doc's prose, per the task brief) -- see that module's `main()` for the
 # literal dict construction this mirrors key-for-key.
 
-_REQUIRED_TOP_LEVEL_TYPES: Dict[str, type] = {
+_REQUIRED_TOP_LEVEL_TYPES: dict[str, type] = {
     "schema_version": str,
     "repo_root": str,
     "git_ref": str,
@@ -97,13 +97,9 @@ _VALID_ENTRYPOINT_KINDS = frozenset({"cli", "server", "main"})
 # of assemble.py's real shapes do here, but the check is deliberately
 # "required fields present," not "exactly these fields and no others", for
 # the same reasoning applied explicitly below to config_files[]).
-_IMPORT_EDGE_FULL_KEYS = frozenset(
-    {"from_path", "to_path", "raw_specifier", "lang", "resolution", "confidence"}
-)
+_IMPORT_EDGE_FULL_KEYS = frozenset({"from_path", "to_path", "raw_specifier", "lang", "resolution", "confidence"})
 _IMPORT_EDGE_COLLAPSED_KEYS = frozenset({"from_module", "to_module", "count"})
-_MANIFEST_FULL_KEYS = frozenset(
-    {"path", "ecosystem", "declared_dependencies", "scripts"}
-)
+_MANIFEST_FULL_KEYS = frozenset({"path", "ecosystem", "declared_dependencies", "scripts"})
 _MANIFEST_COLLAPSED_KEYS = frozenset({"path", "ecosystem"})
 
 
@@ -111,7 +107,7 @@ def _type_name(value: Any) -> str:
     return type(value).__name__
 
 
-def _validate_required_top_level_keys(repo_map: Dict[str, Any]) -> List[str]:
+def _validate_required_top_level_keys(repo_map: dict[str, Any]) -> list[str]:
     """Check every required top-level key is present with the right type.
 
     Every required key is checked independently (not short-circuited at the
@@ -124,21 +120,18 @@ def _validate_required_top_level_keys(repo_map: Dict[str, Any]) -> List[str]:
     ``int`` for ``truncation_applied`` -- ``isinstance(1, bool)`` is
     ``False`` -- there is no accidental over-acceptance here.
     """
-    errors: List[str] = []
+    errors: list[str] = []
     for key, expected_type in _REQUIRED_TOP_LEVEL_TYPES.items():
         if key not in repo_map:
             errors.append(f"missing required top-level key: {key!r}")
             continue
         value = repo_map[key]
         if not isinstance(value, expected_type):
-            errors.append(
-                f"top-level key {key!r} must be {expected_type.__name__}, "
-                f"got {_type_name(value)}"
-            )
+            errors.append(f"top-level key {key!r} must be {expected_type.__name__}, got {_type_name(value)}")
     return errors
 
 
-def _validate_detail_container_types(detail: Any) -> List[str]:
+def _validate_detail_container_types(detail: Any) -> list[str]:
     """Check ``detail{}``'s sub-keys are present with the right container type.
 
     Only runs its per-key checks when ``detail`` itself is a dict --
@@ -150,32 +143,28 @@ def _validate_detail_container_types(detail: Any) -> List[str]:
     if not isinstance(detail, dict):
         return []
 
-    errors: List[str] = []
+    errors: list[str] = []
     for key in _DETAIL_LIST_KEYS:
         if key not in detail:
             errors.append(f"detail is missing required key: {key!r}")
         elif not isinstance(detail[key], list):
-            errors.append(
-                f"detail.{key} must be a list, got {_type_name(detail[key])}"
-            )
+            errors.append(f"detail.{key} must be a list, got {_type_name(detail[key])}")
     for key in _DETAIL_DICT_KEYS:
         if key not in detail:
             errors.append(f"detail is missing required key: {key!r}")
         elif not isinstance(detail[key], dict):
-            errors.append(
-                f"detail.{key} must be a dict, got {_type_name(detail[key])}"
-            )
+            errors.append(f"detail.{key} must be a dict, got {_type_name(detail[key])}")
     return errors
 
 
-def _validate_files(files: Any) -> List[str]:
+def _validate_files(files: Any) -> list[str]:
     """Spot-check ``detail.files[]`` item shape: each item needs at minimum
     ``path``, ``lang`` (per the task brief -- not every field files[] can
     carry, just the two structurally load-bearing ones)."""
     if not isinstance(files, list):
         return []  # already reported by _validate_detail_container_types
 
-    errors: List[str] = []
+    errors: list[str] = []
     for index, item in enumerate(files):
         if not isinstance(item, dict):
             errors.append(f"detail.files[{index}] must be an object, got {_type_name(item)}")
@@ -186,41 +175,36 @@ def _validate_files(files: Any) -> List[str]:
     return errors
 
 
-def _validate_entrypoints(entrypoints: Any) -> List[str]:
+def _validate_entrypoints(entrypoints: Any) -> list[str]:
     """Spot-check ``detail.entrypoints[]``: each item needs ``path``, ``kind``,
     and ``kind`` must be one of cli/server/main (catching a stray
     descoped ``"build"`` value as an error)."""
     if not isinstance(entrypoints, list):
         return []
 
-    errors: List[str] = []
+    errors: list[str] = []
     for index, item in enumerate(entrypoints):
         if not isinstance(item, dict):
-            errors.append(
-                f"detail.entrypoints[{index}] must be an object, got {_type_name(item)}"
-            )
+            errors.append(f"detail.entrypoints[{index}] must be an object, got {_type_name(item)}")
             continue
         for required in ("path", "kind"):
             if required not in item:
-                errors.append(
-                    f"detail.entrypoints[{index}] missing required field: {required!r}"
-                )
+                errors.append(f"detail.entrypoints[{index}] missing required field: {required!r}")
         kind = item.get("kind")
         if kind is not None and kind not in _VALID_ENTRYPOINT_KINDS:
             errors.append(
-                f"detail.entrypoints[{index}].kind must be one of "
-                f"{sorted(_VALID_ENTRYPOINT_KINDS)}, got {kind!r}"
+                f"detail.entrypoints[{index}].kind must be one of {sorted(_VALID_ENTRYPOINT_KINDS)}, got {kind!r}"
             )
     return errors
 
 
-def _validate_stubs(stubs: Any) -> List[str]:
+def _validate_stubs(stubs: Any) -> list[str]:
     """Spot-check ``detail.stubs[]``: each item needs ``path``, ``line``,
     ``marker``."""
     if not isinstance(stubs, list):
         return []
 
-    errors: List[str] = []
+    errors: list[str] = []
     for index, item in enumerate(stubs):
         if not isinstance(item, dict):
             errors.append(f"detail.stubs[{index}] must be an object, got {_type_name(item)}")
@@ -231,7 +215,7 @@ def _validate_stubs(stubs: Any) -> List[str]:
     return errors
 
 
-def _validate_config_files(config_files: Any) -> List[str]:
+def _validate_config_files(config_files: Any) -> list[str]:
     """Spot-check ``detail.config_files[]``: each item needs at minimum
     ``path``, ``kind`` -- extra fields (notably the real, intentional
     ``keys`` field ``assemble._reshape_config_files`` adds -- see that
@@ -242,18 +226,14 @@ def _validate_config_files(config_files: Any) -> List[str]:
     if not isinstance(config_files, list):
         return []
 
-    errors: List[str] = []
+    errors: list[str] = []
     for index, item in enumerate(config_files):
         if not isinstance(item, dict):
-            errors.append(
-                f"detail.config_files[{index}] must be an object, got {_type_name(item)}"
-            )
+            errors.append(f"detail.config_files[{index}] must be an object, got {_type_name(item)}")
             continue
         for required in ("path", "kind"):
             if required not in item:
-                errors.append(
-                    f"detail.config_files[{index}] missing required field: {required!r}"
-                )
+                errors.append(f"detail.config_files[{index}] missing required field: {required!r}")
     return errors
 
 
@@ -261,10 +241,10 @@ def _validate_truncation_conditional_array(
     items: Any,
     *,
     truncation_applied: Any,
-    collapsed_keys: "frozenset[str]",
-    full_keys: "frozenset[str]",
+    collapsed_keys: frozenset[str],
+    full_keys: frozenset[str],
     array_label: str,
-) -> List[str]:
+) -> list[str]:
     """Shared shape check for the two truncation-conditional arrays
     (``import_edges[]`` and ``manifests[]`` -- see the module docstring's
     integration note). The check is deliberately ASYMMETRIC between the two
@@ -313,7 +293,7 @@ def _validate_truncation_conditional_array(
     if not isinstance(items, list):
         return []
 
-    errors: List[str] = []
+    errors: list[str] = []
     for index, item in enumerate(items):
         if not isinstance(item, dict):
             errors.append(f"{array_label}[{index}] must be an object, got {_type_name(item)}")
@@ -337,7 +317,7 @@ def _validate_truncation_conditional_array(
     return errors
 
 
-def _validate_import_edges(import_edges: Any, *, truncation_applied: Any) -> List[str]:
+def _validate_import_edges(import_edges: Any, *, truncation_applied: Any) -> list[str]:
     """Spot-check ``detail.import_edges[]``, branching on
     ``truncation_applied`` per the module docstring's integration note."""
     return _validate_truncation_conditional_array(
@@ -349,7 +329,7 @@ def _validate_import_edges(import_edges: Any, *, truncation_applied: Any) -> Lis
     )
 
 
-def _validate_manifests(manifests: Any, *, truncation_applied: Any) -> List[str]:
+def _validate_manifests(manifests: Any, *, truncation_applied: Any) -> list[str]:
     """Spot-check ``detail.manifests[]``, branching on ``truncation_applied``
     per the module docstring's integration note."""
     return _validate_truncation_conditional_array(
@@ -361,7 +341,7 @@ def _validate_manifests(manifests: Any, *, truncation_applied: Any) -> List[str]
     )
 
 
-def validate(repo_map: Any) -> List[str]:
+def validate(repo_map: Any) -> list[str]:
     """Structurally validate an assembled ``repo-map.json`` map.
 
     Args:
@@ -397,7 +377,7 @@ def validate(repo_map: Any) -> List[str]:
     if not isinstance(repo_map, dict):
         return [f"repo map must be an object, got {_type_name(repo_map)}"]
 
-    errors: List[str] = []
+    errors: list[str] = []
     errors.extend(_validate_required_top_level_keys(repo_map))
 
     detail = repo_map.get("detail")
@@ -410,15 +390,7 @@ def validate(repo_map: Any) -> List[str]:
         errors.extend(_validate_config_files(detail.get("config_files")))
 
         truncation_applied = repo_map.get("truncation_applied")
-        errors.extend(
-            _validate_import_edges(
-                detail.get("import_edges"), truncation_applied=truncation_applied
-            )
-        )
-        errors.extend(
-            _validate_manifests(
-                detail.get("manifests"), truncation_applied=truncation_applied
-            )
-        )
+        errors.extend(_validate_import_edges(detail.get("import_edges"), truncation_applied=truncation_applied))
+        errors.extend(_validate_manifests(detail.get("manifests"), truncation_applied=truncation_applied))
 
     return errors

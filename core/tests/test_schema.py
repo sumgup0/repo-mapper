@@ -18,9 +18,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-_SCHEMA_PATH = (
-    Path(__file__).resolve().parents[1] / "schema" / "repo-map.schema.json"
-)
+_SCHEMA_PATH = Path(__file__).resolve().parents[1] / "schema" / "repo-map.schema.json"
 
 
 def test_schema_file_is_valid_json():

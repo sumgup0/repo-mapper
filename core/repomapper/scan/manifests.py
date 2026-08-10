@@ -21,14 +21,14 @@ import os
 import re
 import xml.parsers.expat as expat
 from pathlib import Path
-from typing import Any, Dict, List, Union
+from typing import Any, Union
 
 StrPath = Union[str, "os.PathLike[str]"]
 
 # Basenames recognized as manifests, mapped to the ecosystem they declare.
 # ``requirements*.txt`` and TOML manifests are matched by pattern/suffix
 # below rather than by exact basename.
-_EXACT_MANIFEST_ECOSYSTEM: Dict[str, str] = {
+_EXACT_MANIFEST_ECOSYSTEM: dict[str, str] = {
     "package.json": "npm",
     "go.mod": "go",
     "pom.xml": "maven",
@@ -46,7 +46,7 @@ _REQUIREMENTS_RE = re.compile(r"^requirements[\w.-]*\.txt$")
 _PEP508_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 
 
-def _empty_result(relpath: str, ecosystem: str = "unknown") -> Dict[str, Any]:
+def _empty_result(relpath: str, ecosystem: str = "unknown") -> dict[str, Any]:
     return {
         "path": relpath,
         "ecosystem": ecosystem,
@@ -64,7 +64,7 @@ def _basename_ecosystem(relpath: str) -> str:
     return "unknown"
 
 
-def _parse_package_json(text: str, relpath: str) -> Dict[str, Any]:
+def _parse_package_json(text: str, relpath: str) -> dict[str, Any]:
     try:
         data = json.loads(text)
     except (json.JSONDecodeError, ValueError):
@@ -77,7 +77,7 @@ def _parse_package_json(text: str, relpath: str) -> Dict[str, Any]:
         return result
     deps = data.get("dependencies") or {}
     dev_deps = data.get("devDependencies") or {}
-    names = set()
+    names: set[str] = set()
     if isinstance(deps, dict):
         names.update(deps.keys())
     if isinstance(dev_deps, dict):
@@ -106,7 +106,7 @@ def strip_dependency_name(entry: str) -> str:
     return match.group(1) if match else ""
 
 
-def _parse_requirements_txt(text: str, relpath: str) -> Dict[str, Any]:
+def _parse_requirements_txt(text: str, relpath: str) -> dict[str, Any]:
     names = []
     for raw_line in text.splitlines():
         line = raw_line.split("#", 1)[0].strip()
@@ -135,8 +135,8 @@ _GO_REQUIRE_LINE_RE = re.compile(r"^require\s+(\S+)\s+\S+", re.MULTILINE)
 _GO_MODULE_LINE_RE = re.compile(r"^\s*(\S+)\s+\S+", re.MULTILINE)
 
 
-def _parse_go_mod(text: str, relpath: str) -> Dict[str, Any]:
-    modules: List[str] = []
+def _parse_go_mod(text: str, relpath: str) -> dict[str, Any]:
+    modules: list[str] = []
     block_match = _GO_REQUIRE_BLOCK_RE.search(text)
     if block_match:
         block_body = block_match.group(1)
@@ -242,15 +242,15 @@ def _extract_pom_dependencies(text: str) -> set:
     ``_local_tag`` strip handles namespaced and non-namespaced POMs alike.
     """
     deps: set = set()
-    stack: List[str] = []
+    stack: list[str] = []
     # Accumulates character-data chunks for the groupId/artifactId currently
     # open inside a <dependency>, keyed by tag name ("groupId"/"artifactId").
     # Values are lists of chunks, not strings: see protection (2) above.
-    current_parts: Dict[str, List[str]] = {}
-    current: Dict[str, str] = {}
+    current_parts: dict[str, list[str]] = {}
+    current: dict[str, str] = {}
     expanded_bytes = 0
 
-    def start_element(name: str, _attrs: Dict[str, str]) -> None:
+    def start_element(name: str, _attrs: dict[str, str]) -> None:
         tag = _local_tag(name)
         stack.append(tag)
         if tag == "dependency":
@@ -279,9 +279,7 @@ def _extract_pom_dependencies(text: str) -> set:
         # already spent time storing it.
         expanded_bytes += len(data.encode("utf-8", "surrogateescape"))
         if expanded_bytes > _MAX_XML_EXPANDED_BYTES:
-            raise _XmlExpansionLimitExceeded(
-                "character data exceeded expansion limit while parsing XML"
-            )
+            raise _XmlExpansionLimitExceeded("character data exceeded expansion limit while parsing XML")
         # Protection (2): append-only accumulation (see docstring); joined
         # once in end_element, never concatenated here.
         if len(stack) >= 2 and stack[-2] == "dependency" and stack[-1] in ("groupId", "artifactId"):
@@ -297,7 +295,7 @@ def _extract_pom_dependencies(text: str) -> set:
     return deps
 
 
-def _parse_pom_xml(text: str, relpath: str) -> Dict[str, Any]:
+def _parse_pom_xml(text: str, relpath: str) -> dict[str, Any]:
     try:
         deps = _extract_pom_dependencies(text)
     except (expat.ExpatError, _XmlExpansionLimitExceeded):
@@ -312,7 +310,7 @@ def _parse_pom_xml(text: str, relpath: str) -> Dict[str, Any]:
     }
 
 
-def parse_manifest(root: StrPath, relpath: str) -> Dict[str, Any]:
+def parse_manifest(root: StrPath, relpath: str) -> dict[str, Any]:
     """Parse the manifest at ``root/relpath`` into a uniform dependency record.
 
     Returns ``{"path", "ecosystem", "declared_dependencies", "scripts"}``.
@@ -366,12 +364,10 @@ def parse_manifest(root: StrPath, relpath: str) -> Dict[str, Any]:
 # Cargo.toml are recognized here even though their full TOML parsing lands in
 # Task 11 (toml_manifests) — parse_manifest currently returns a "no parser
 # implemented" warning for them until that module exists.
-_RECOGNIZED_BASENAMES = frozenset(
-    {"package.json", "go.mod", "pom.xml", "pyproject.toml", "Cargo.toml"}
-)
+_RECOGNIZED_BASENAMES = frozenset({"package.json", "go.mod", "pom.xml", "pyproject.toml", "Cargo.toml"})
 
 
-def find_manifests(files: List[str]) -> List[str]:
+def find_manifests(files: list[str]) -> list[str]:
     """Return the subset of ``files`` that are recognized manifest files.
 
     Matches exact basenames (``package.json``, ``go.mod``, ``pom.xml``,

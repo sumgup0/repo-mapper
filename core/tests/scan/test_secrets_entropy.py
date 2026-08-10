@@ -5,7 +5,6 @@ from repomapper.scan.secrets import (
     shannon_entropy,
 )
 
-
 # --- shannon_entropy --------------------------------------------------------
 
 
@@ -210,9 +209,7 @@ def test_env_variant_filenames_recognized():
 
 
 def test_pem_file_keys_only():
-    keys = config_keys_only(
-        "certs/server.pem", "issuer=example.com\nserial=0102030405\n"
-    )
+    keys = config_keys_only("certs/server.pem", "issuer=example.com\nserial=0102030405\n")
     assert keys == ["issuer", "serial"]
 
 

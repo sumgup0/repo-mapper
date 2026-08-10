@@ -34,7 +34,6 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import List, Optional
 
 # ``repomapper`` lives under ``core/repomapper``; this script lives under
 # ``core/scripts``. Insert core/ (this file's parent's parent) at the front
@@ -113,10 +112,7 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         dest="report_path",
         default=None,
         type=Path,
-        help=(
-            "Output path for the JSON coverage report. Default: "
-            "coverage-oracle.json next to guide_md_path."
-        ),
+        help=("Output path for the JSON coverage report. Default: coverage-oracle.json next to guide_md_path."),
     )
     return parser
 
@@ -129,15 +125,13 @@ def _report_to_dict(report: Report) -> dict:
     }
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = _build_argument_parser()
     args = parser.parse_args(argv)
 
     guide_md_path: Path = args.guide_md_path
     repo_map_json_path: Path = args.repo_map_json_path
-    report_path = (
-        args.report_path if args.report_path is not None else _default_report_path(guide_md_path)
-    )
+    report_path = args.report_path if args.report_path is not None else _default_report_path(guide_md_path)
 
     # "utf-8-sig" strips a leading BOM if present and behaves exactly like
     # "utf-8" otherwise. Without it, a BOM lands at the start of the first
@@ -212,7 +206,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     text = json.dumps(_report_to_dict(report), indent=2, sort_keys=False)
     if not text.endswith("\n"):
         text += "\n"
-    report_path.write_text(text, encoding="utf-8", newline="\n")
+    # open(), not Path.write_text(): write_text() only accepts newline= from
+    # Python 3.10, and the runtime floor is 3.9 (design decision D8).
+    with open(report_path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
 
     return _EXIT_OK if report.ok else _EXIT_HARD_FAILURES
 

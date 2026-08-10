@@ -32,9 +32,7 @@ def _mkrepo(tmp_path):
     - tests/test_a.py: a test file so tests{} reflects a non-trivial layout.
     """
     (tmp_path / "pkg").mkdir()
-    (tmp_path / "pkg" / "__init__.py").write_text(
-        "from . import a\n", encoding="utf-8"
-    )
+    (tmp_path / "pkg" / "__init__.py").write_text("from . import a\n", encoding="utf-8")
     (tmp_path / "pkg" / "a.py").write_text(
         "def unfinished():\n    raise NotImplementedError\n",
         encoding="utf-8",
@@ -48,9 +46,7 @@ def _mkrepo(tmp_path):
         encoding="utf-8",
     )
     (tmp_path / "tests").mkdir()
-    (tmp_path / "tests" / "test_a.py").write_text(
-        "def test_ok():\n    assert True\n", encoding="utf-8"
-    )
+    (tmp_path / "tests" / "test_a.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
 
     _run_git(["init", "-q"], tmp_path)
     _run_git(["config", "user.email", "test@example.com"], tmp_path)
@@ -195,7 +191,6 @@ def test_build_detail_git_inventory_error_propagates(tmp_path):
     """A non-git directory raises GitInventoryError -- build_detail does not
     swallow it; that's the CLI's (Task 24) job, not this function's."""
     import pytest
-
     from repomapper.scan.inventory import GitInventoryError
 
     with pytest.raises(GitInventoryError):
@@ -216,7 +211,6 @@ def test_build_detail_plain_dir_false_is_the_default(tmp_path):
     non-git directory -- plain_dir=True must be requested explicitly, never
     silently inferred."""
     import pytest
-
     from repomapper.scan.inventory import GitInventoryError
 
     (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")

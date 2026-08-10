@@ -1,4 +1,3 @@
-import re
 import time
 
 from repomapper.scan.secrets import redact
@@ -145,7 +144,7 @@ def test_redact_is_fast_on_many_unterminated_pem_begins():
     fragment = "-----BEGIN X PRIVATE KEY-----\n"
     text = fragment * 20000  # ~620 KB, no END anywhere
     start = time.perf_counter()
-    redacted, counts = redact(text)
+    _redacted, counts = redact(text)
     elapsed = time.perf_counter() - start
     assert elapsed < 2.0, f"redact() took {elapsed:.2f}s on unterminated-PEM input (possible ReDoS)"
     assert counts.get("private_key", 0) == 0

@@ -95,9 +95,7 @@ def test_non_python_ecosystem_declarations_do_not_grant_third_party(tmp_path):
     """Edges are Python-only, so only Python manifests can vouch for a
     Python import: an npm package sharing a name proves nothing."""
     _write(tmp_path, "app.py", "import lodash\n")
-    manifests = [
-        {"path": "package.json", "ecosystem": "npm", "declared_dependencies": ["lodash"]}
-    ]
+    manifests = [{"path": "package.json", "ecosystem": "npm", "declared_dependencies": ["lodash"]}]
     edges, _ = _edges_for(tmp_path, ["app.py"], manifests=manifests)
     assert _resolution_for(edges, "lodash") == "unresolved"
 
@@ -141,8 +139,7 @@ def test_build_detail_passes_its_own_manifests_as_evidence(tmp_path):
     _write(
         tmp_path,
         "pyproject.toml",
-        '[project]\nname = "demo"\nversion = "0.1.0"\n'
-        'dependencies = ["sqlalchemy>=2.0", "fastapi"]\n',
+        '[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = ["sqlalchemy>=2.0", "fastapi"]\n',
     )
     _write(tmp_path, "app.py", "import sqlalchemy\nimport mysterylib\nimport os\n")
     detail = build_detail(tmp_path, "HEAD", plain_dir=True)

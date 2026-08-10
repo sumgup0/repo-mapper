@@ -101,9 +101,7 @@ def render_inline(text: str) -> str:
         index = int(match.group("index"))
         return f"<code>{code_spans[index]}</code>"
 
-    placeholder_re = re.compile(
-        re.escape("\x00CODE_SPAN_" + token + "_") + r"(?P<index>\d+)" + re.escape("\x00")
-    )
+    placeholder_re = re.compile(re.escape("\x00CODE_SPAN_" + token + "_") + r"(?P<index>\d+)" + re.escape("\x00"))
     return placeholder_re.sub(_restore_code_span, linked)
 
 

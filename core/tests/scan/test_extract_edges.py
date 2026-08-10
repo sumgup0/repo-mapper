@@ -92,7 +92,7 @@ def test_relative_import_missing_target_is_unresolved(tmp_path):
     # any kind to point at) -- must not guess a target.
     _write(tmp_path, "pkg/a.py", "from . import b\n")
     files = ["pkg/a.py"]
-    edges, warnings = _edges_for(tmp_path, files)
+    edges, _warnings = _edges_for(tmp_path, files)
     a_edges = [e for e in edges if e["from_path"] == "pkg/a.py"]
     assert a_edges == [
         {
@@ -116,7 +116,7 @@ def test_relative_import_falls_back_to_package_init_when_submodule_absent(tmp_pa
     _write(tmp_path, "pkg/__init__.py", "b = 1\n")
     _write(tmp_path, "pkg/a.py", "from . import b\n")
     files = ["pkg/__init__.py", "pkg/a.py"]
-    edges, warnings = _edges_for(tmp_path, files)
+    edges, _warnings = _edges_for(tmp_path, files)
     a_edges = [e for e in edges if e["from_path"] == "pkg/a.py"]
     assert a_edges == [
         {
@@ -159,7 +159,7 @@ def test_relative_import_climbing_past_root_is_unresolved(tmp_path):
     # to climb to -- must not wrap around or guess; unresolved.
     _write(tmp_path, "top.py", "from ... import z\n")
     files = ["top.py"]
-    edges, warnings = _edges_for(tmp_path, files)
+    edges, _warnings = _edges_for(tmp_path, files)
     assert edges == [
         {
             "from_path": "top.py",
@@ -247,7 +247,7 @@ def test_aliased_import_resolves_with_raw_written_specifier(tmp_path):
     _write(tmp_path, "pkg/a.py", "")
     _write(tmp_path, "user.py", "import pkg.a as pa\n")
     files = ["pkg/__init__.py", "pkg/a.py", "user.py"]
-    edges, warnings = _edges_for(tmp_path, files)
+    edges, _warnings = _edges_for(tmp_path, files)
     user_edges = [e for e in edges if e["from_path"] == "user.py"]
     assert user_edges == [
         {
@@ -266,7 +266,7 @@ def test_aliased_from_import_resolves_with_raw_written_specifier(tmp_path):
     _write(tmp_path, "pkg/a.py", "")
     _write(tmp_path, "user.py", "from pkg import a as pa\n")
     files = ["pkg/__init__.py", "pkg/a.py", "user.py"]
-    edges, warnings = _edges_for(tmp_path, files)
+    edges, _warnings = _edges_for(tmp_path, files)
     user_edges = [e for e in edges if e["from_path"] == "user.py"]
     assert user_edges == [
         {
@@ -285,7 +285,7 @@ def test_multiple_imports_in_one_statement_become_separate_edges(tmp_path):
     _write(tmp_path, "pkg/a.py", "")
     _write(tmp_path, "user.py", "import os, pkg.a\n")
     files = ["pkg/__init__.py", "pkg/a.py", "user.py"]
-    edges, warnings = _edges_for(tmp_path, files)
+    edges, _warnings = _edges_for(tmp_path, files)
     user_edges = [e for e in edges if e["from_path"] == "user.py"]
     # Sorted by (from_path, raw_specifier): "os" < "pkg.a" alphabetically.
     assert user_edges == [
@@ -317,7 +317,7 @@ def test_import_submodule_that_is_not_actually_a_module_is_unresolved(tmp_path):
     _write(tmp_path, "pkg/__init__.py", "a = 1\n")
     _write(tmp_path, "user.py", "import pkg.a\n")
     files = ["pkg/__init__.py", "user.py"]
-    edges, warnings = _edges_for(tmp_path, files)
+    edges, _warnings = _edges_for(tmp_path, files)
     assert edges == [
         {
             "from_path": "user.py",
@@ -334,7 +334,7 @@ def test_import_bare_package_resolves_to_init(tmp_path):
     _write(tmp_path, "pkg/__init__.py", "")
     _write(tmp_path, "user.py", "import pkg\n")
     files = ["pkg/__init__.py", "user.py"]
-    edges, warnings = _edges_for(tmp_path, files)
+    edges, _warnings = _edges_for(tmp_path, files)
     assert edges == [
         {
             "from_path": "user.py",
@@ -351,7 +351,7 @@ def test_edges_sorted_by_from_path_then_raw_specifier(tmp_path):
     _write(tmp_path, "b_user.py", "import os\n")
     _write(tmp_path, "a_user.py", "import sys\nimport os\n")
     files = ["a_user.py", "b_user.py"]
-    edges, warnings = _edges_for(tmp_path, files)
+    edges, _warnings = _edges_for(tmp_path, files)
     keys = [(e["from_path"], e["raw_specifier"]) for e in edges]
     assert keys == sorted(keys)
 
@@ -360,5 +360,5 @@ def test_binary_file_skipped_without_crash(tmp_path):
     binary_path = tmp_path / "weird.py"
     binary_path.write_bytes(b"\x00\x01\x02import os\n")
     files = ["weird.py"]
-    edges, warnings = _edges_for(tmp_path, files)
+    edges, _warnings = _edges_for(tmp_path, files)
     assert edges == []

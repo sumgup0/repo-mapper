@@ -9,8 +9,7 @@ from repomapper.scan.manifests import find_manifests, parse_manifest
 
 def test_package_json(tmp_path):
     (tmp_path / "package.json").write_text(
-        '{"dependencies":{"react":"^18"},"devDependencies":{"jest":"^29"},'
-        '"scripts":{"build":"vite"}}',
+        '{"dependencies":{"react":"^18"},"devDependencies":{"jest":"^29"},"scripts":{"build":"vite"}}',
         encoding="utf-8",
     )
     m = parse_manifest(tmp_path, "package.json")
@@ -180,12 +179,17 @@ def test_pom_xml_billion_laughs_in_groupid_does_not_hang(tmp_path):
     # catches a reintroduced O(n^2) regression; the 10s subprocess timeout
     # only guards against something even worse (e.g. an uncapped hang).
     pom = tmp_path / "pom.xml"
+    # The a0 leaf is spelled as a repeat expression rather than inline so the
+    # source line stays inside the 120-char lint limit. The emitted XML is
+    # byte-for-byte what it always was; the payload's size is what makes the
+    # expansion expensive, so do not shrink it.
+    leaf = "a" * 126
     pom.write_text(
         textwrap.dedent(
-            """\
+            f"""\
             <?xml version="1.0"?>
             <!DOCTYPE project [
-              <!ENTITY a0 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">
+              <!ENTITY a0 "{leaf}">
               <!ENTITY a1 "&a0;&a0;&a0;&a0;&a0;&a0;&a0;&a0;&a0;&a0;">
               <!ENTITY a2 "&a1;&a1;&a1;&a1;&a1;&a1;&a1;&a1;&a1;&a1;">
               <!ENTITY a3 "&a2;&a2;&a2;&a2;&a2;&a2;&a2;&a2;&a2;&a2;">
@@ -213,12 +217,12 @@ def test_pom_xml_billion_laughs_in_groupid_does_not_hang(tmp_path):
     # one directory deeper since this file lives in tests/scan/ not tests/.
     core_dir = Path(__file__).resolve().parents[2]
     script = (
-        "import sys; sys.path.insert(0, {core_dir!r}); "
+        f"import sys; sys.path.insert(0, {str(core_dir)!r}); "
         "from repomapper.scan.manifests import parse_manifest; "
         "from pathlib import Path; "
-        "r = parse_manifest(Path({tmp_dir!r}), 'pom.xml'); "
+        f"r = parse_manifest(Path({str(tmp_path)!r}), 'pom.xml'); "
         "print('OK', r.get('declared_dependencies'), r.get('warnings'))"
-    ).format(core_dir=str(core_dir), tmp_dir=str(tmp_path))
+    )
 
     start = time.time()
     result = subprocess.run(
