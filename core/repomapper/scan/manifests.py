@@ -77,7 +77,7 @@ def _parse_package_json(text: str, relpath: str) -> dict[str, Any]:
         return result
     deps = data.get("dependencies") or {}
     dev_deps = data.get("devDependencies") or {}
-    names = set()
+    names: set[str] = set()
     if isinstance(deps, dict):
         names.update(deps.keys())
     if isinstance(dev_deps, dict):
