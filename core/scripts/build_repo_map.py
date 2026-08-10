@@ -252,7 +252,10 @@ def main(argv: list[str] | None = None) -> int:
     text = json.dumps(repo_map, indent=2, sort_keys=False)
     if not text.endswith("\n"):
         text += "\n"
-    out_path.write_text(text, encoding="utf-8", newline="\n")
+    # open(), not Path.write_text(): write_text() only accepts newline= from
+    # Python 3.10, and the runtime floor is 3.9 (design decision D8).
+    with open(out_path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
 
     return 0
 

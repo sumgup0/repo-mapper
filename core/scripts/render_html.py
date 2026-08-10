@@ -130,7 +130,10 @@ def main(argv: list[str] | None = None) -> int:
         html += "\n"
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(html, encoding="utf-8", newline="\n")
+    # open(), not Path.write_text(): write_text() only accepts newline= from
+    # Python 3.10, and the runtime floor is 3.9 (design decision D8).
+    with open(out_path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(html)
 
     return 0
 
