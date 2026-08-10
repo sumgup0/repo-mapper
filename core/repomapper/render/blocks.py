@@ -67,7 +67,6 @@ Blank lines separate blocks but never appear in the output themselves.
 from __future__ import annotations
 
 import re
-from typing import List, Optional
 
 from repomapper.render.markdown import render_inline, slugify
 
@@ -93,7 +92,7 @@ _HTML_COMMENT_END_RE = re.compile(r"-->\s*$")
 _TRAILING_HTML_COMMENT_RE = re.compile(r"^(?P<text>.*\S)\s*(?P<comment><!--(?:(?!-->).)*-->)\s*$")
 
 
-def _split_table_row(line: str) -> List[str]:
+def _split_table_row(line: str) -> list[str]:
     """Split a ``| a | b |``-style row into raw (untrimmed-of-markup) cells."""
     inner = line.strip()[1:-1]  # drop the leading/trailing "|"
     return [cell.strip() for cell in inner.split("|")]
@@ -115,11 +114,11 @@ def render_markdown(md: str) -> str:
     both of which are handled differently from every other rule).
     """
     lines = md.split("\n")
-    output: List[str] = []
+    output: list[str] = []
 
-    paragraph_buffer: List[str] = []
-    list_buffer: List[str] = []
-    list_kind: Optional[str] = None  # "ul" or "ol"
+    paragraph_buffer: list[str] = []
+    list_buffer: list[str] = []
+    list_kind: str | None = None  # "ul" or "ol"
 
     def _flush_paragraph() -> None:
         if paragraph_buffer:
@@ -176,7 +175,7 @@ def render_markdown(md: str) -> str:
         if fence_open_match:
             _flush_open_blocks()
             language = fence_open_match.group(1)
-            fence_lines: List[str] = []
+            fence_lines: list[str] = []
             index += 1
             while index < total and not _FENCE_CLOSE_RE.match(lines[index]):
                 fence_lines.append(lines[index])
@@ -212,11 +211,7 @@ def render_markdown(md: str) -> str:
             index += 1
             continue
 
-        if (
-            _TABLE_ROW_RE.match(line)
-            and index + 1 < total
-            and _is_table_separator_row(lines[index + 1])
-        ):
+        if _TABLE_ROW_RE.match(line) and index + 1 < total and _is_table_separator_row(lines[index + 1]):
             _flush_open_blocks()
             header_cells = _split_table_row(line)
             row_html = ["<table>"]

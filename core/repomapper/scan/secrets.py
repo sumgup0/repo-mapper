@@ -62,7 +62,7 @@ import os
 import re
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List, Tuple, Union
+from typing import Any, Union
 
 from .fsutil import MAX_READ_BYTES, is_binary
 
@@ -98,7 +98,7 @@ _JWT_RE = re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]+")
 # digits-only-16, "ghp_", "xox?-", or "eyJ...." shapes), so in practice the
 # order is not load-bearing for correctness, only kept stable for
 # deterministic `by_type` ordering in tests/diffs.
-_SIMPLE_PATTERNS: List[Tuple[str, "re.Pattern[str]"]] = [
+_SIMPLE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (AWS_ACCESS_KEY, _AWS_ACCESS_KEY_RE),
     (GITHUB_PAT, _GITHUB_PAT_RE),
     (SLACK_TOKEN, _SLACK_TOKEN_RE),
@@ -114,13 +114,13 @@ _SIMPLE_PATTERNS: List[Tuple[str, "re.Pattern[str]"]] = [
 # guards against a label somehow spanning a newline into unrelated content --
 # real PEM labels are always a single line.
 _PEM_LABEL_MAX = 200  # generous; no real PEM algorithm label is remotely this long
-_PEM_BEGIN_RE = re.compile(r"-----BEGIN [^-\n]{0,%d}PRIVATE KEY-----" % _PEM_LABEL_MAX)
-_PEM_END_RE = re.compile(r"-----END [^-\n]{0,%d}PRIVATE KEY-----" % _PEM_LABEL_MAX)
+_PEM_BEGIN_RE = re.compile(rf"-----BEGIN [^-\n]{{0,{_PEM_LABEL_MAX}}}PRIVATE KEY-----")
+_PEM_END_RE = re.compile(rf"-----END [^-\n]{{0,{_PEM_LABEL_MAX}}}PRIVATE KEY-----")
 
 _REDACTED_TOKEN = "‹redacted:{type_name}›"  # ‹redacted:TYPE›
 
 
-def _find_pem_spans(text: str) -> List[Tuple[int, int]]:
+def _find_pem_spans(text: str) -> list[tuple[int, int]]:
     """Find ``(start, end)`` spans of PEM private-key blocks in ``text``.
 
     Deliberately *not* a single ``-----BEGIN...-----.*?-----END...-----``
@@ -150,7 +150,7 @@ def _find_pem_spans(text: str) -> List[Tuple[int, int]]:
     if not begins:
         return []
     ends = list(_PEM_END_RE.finditer(text))
-    spans: List[Tuple[int, int]] = []
+    spans: list[tuple[int, int]] = []
     end_idx = 0
     for begin_match in begins:
         while end_idx < len(ends) and ends[end_idx].start() < begin_match.end():
@@ -162,13 +162,13 @@ def _find_pem_spans(text: str) -> List[Tuple[int, int]]:
     return spans
 
 
-def _redact_pem_blocks(text: str, counts: Dict[str, int]) -> str:
+def _redact_pem_blocks(text: str, counts: dict[str, int]) -> str:
     spans = _find_pem_spans(text)
     if not spans:
         return text
     counts[PRIVATE_KEY] = counts.get(PRIVATE_KEY, 0) + len(spans)
     token = _REDACTED_TOKEN.format(type_name=PRIVATE_KEY)
-    pieces: List[str] = []
+    pieces: list[str] = []
     cursor = 0
     for start, end in spans:
         pieces.append(text[cursor:start])
@@ -178,7 +178,7 @@ def _redact_pem_blocks(text: str, counts: Dict[str, int]) -> str:
     return "".join(pieces)
 
 
-def redact(text: str) -> Tuple[str, Dict[str, int]]:
+def redact(text: str) -> tuple[str, dict[str, int]]:
     """Redact high-precision secret patterns from ``text``.
 
     Applies, in order: AWS access keys (``AKIA`` + 16 alphanumeric),
@@ -210,7 +210,7 @@ def redact(text: str) -> Tuple[str, Dict[str, int]]:
         contains keys for patterns that matched at least once (an ordinary
         string with no secrets yields ``{}``, not a dict of zeros).
     """
-    counts: Dict[str, int] = {}
+    counts: dict[str, int] = {}
     for type_name, pattern in _SIMPLE_PATTERNS:
         text, n = pattern.subn(_REDACTED_TOKEN.format(type_name=type_name), text)
         if n:
@@ -292,9 +292,7 @@ _ENTROPY_THRESHOLD = 4.0
 # what excludes ordinary prose ("just some text: more text") and code
 # ("def foo():") from being misparsed as a config line.
 _COMMENT_LINE_RE = re.compile(r"^\s*#")
-_KEY_VALUE_LINE_RE = re.compile(
-    r"^\s*(?:export\s+)?([A-Za-z0-9_.-]+)\s*[:=]\s*(.*)$"
-)
+_KEY_VALUE_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z0-9_.-]+)\s*[:=]\s*(.*)$")
 
 
 def shannon_entropy(s: str) -> float:
@@ -310,9 +308,7 @@ def shannon_entropy(s: str) -> float:
         return 0.0
     length = len(s)
     counts = Counter(s)
-    return -sum(
-        (count / length) * math.log2(count / length) for count in counts.values()
-    )
+    return -sum((count / length) * math.log2(count / length) for count in counts.values())
 
 
 def _strip_matching_quotes(value: str) -> str:
@@ -334,7 +330,7 @@ def _strip_matching_quotes(value: str) -> str:
     return value
 
 
-def _parse_key_value_line(line: str) -> Union[Tuple[str, str], None]:
+def _parse_key_value_line(line: str) -> tuple[str, str] | None:
     """Parse a ``KEY=VALUE``/``KEY: VALUE``-shaped line into ``(key, value)``.
 
     Returns ``None`` for anything that is not recognizably a single
@@ -357,7 +353,7 @@ def _looks_secret_shaped(value: str) -> bool:
     return len(value) >= _MIN_SUSPICIOUS_VALUE_LEN or shannon_entropy(value) >= _ENTROPY_THRESHOLD
 
 
-def redact_config_line(line: str) -> Tuple[str, Dict[str, int]]:
+def redact_config_line(line: str) -> tuple[str, dict[str, int]]:
     """Redact ``line`` if it is a suspicious-key assignment with a
     secret-shaped value.
 
@@ -423,7 +419,7 @@ SENSITIVE_FILE = "sensitive_file"
 # are safe to keep" is a defensible default; the safe default is "no values
 # from this file ever appear in an artifact, full stop."
 
-_SENSITIVE_FILENAME_PATTERNS: List["re.Pattern[str]"] = [
+_SENSITIVE_FILENAME_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"^\.env(\..*)?$", re.IGNORECASE),  # .env, .env.local, .env.production, ...
     re.compile(r".*\.pem$", re.IGNORECASE),
     re.compile(r".*\.key$", re.IGNORECASE),
@@ -439,7 +435,7 @@ def _is_sensitive_filename(relpath: str) -> bool:
     return any(pattern.match(name) for pattern in _SENSITIVE_FILENAME_PATTERNS)
 
 
-def config_keys_only(relpath: str, text: str) -> List[str]:
+def config_keys_only(relpath: str, text: str) -> list[str]:
     """Return only the key names from ``text``, for sensitive-file types.
 
     Applies to files matching the patterns design §3 C1 calls out by name:
@@ -464,7 +460,7 @@ def config_keys_only(relpath: str, text: str) -> List[str]:
     """
     if not _is_sensitive_filename(relpath):
         return []
-    keys: List[str] = []
+    keys: list[str] = []
     for line in text.splitlines():
         parsed = _parse_key_value_line(line)
         if parsed is not None:
@@ -528,7 +524,7 @@ def _is_config_like_filename(relpath: str) -> bool:
     return bool(suffix) and suffix[1:].lower() in _CONFIG_LIKE_EXTENSIONS
 
 
-def _read_text_guarded(root: Path, relpath: str) -> Union[str, None]:
+def _read_text_guarded(root: Path, relpath: str) -> str | None:
     """Read ``relpath``'s text via the shared binary/size guards.
 
     Mirrors ``imports_py._read_source_guarded`` / ``stubs._read_text_guarded``:
@@ -546,12 +542,12 @@ def _read_text_guarded(root: Path, relpath: str) -> Union[str, None]:
     return raw.decode("utf-8", "replace")
 
 
-def _merge_counts(total: Dict[str, int], addition: Dict[str, int]) -> None:
+def _merge_counts(total: dict[str, int], addition: dict[str, int]) -> None:
     for type_name, n in addition.items():
         total[type_name] = total.get(type_name, 0) + n
 
 
-def scan_and_redact_repo_text(root: StrPath, files: List[str]) -> Dict[str, Any]:
+def scan_and_redact_repo_text(root: StrPath, files: list[str]) -> dict[str, Any]:
     """Apply the full redaction pipeline across ``files`` and aggregate results.
 
     This is the Task 20 "every artifact boundary" wiring: for each file in
@@ -593,8 +589,8 @@ def scan_and_redact_repo_text(root: StrPath, files: List[str]) -> Dict[str, Any]
         content reader in this scanner.
     """
     root_path = Path(root)
-    total_counts: Dict[str, int] = {}
-    config_files: Dict[str, List[str]] = {}
+    total_counts: dict[str, int] = {}
+    config_files: dict[str, list[str]] = {}
 
     for relpath in files:
         text = _read_text_guarded(root_path, relpath)

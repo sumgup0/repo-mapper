@@ -19,7 +19,7 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Union
+from typing import Any, Union
 
 from .fsutil import MAX_READ_BYTES, is_binary
 from .tests_layout import is_test_dir_path, is_test_file
@@ -77,8 +77,8 @@ def _is_test_path(relpath: str) -> bool:
     return is_test_dir_path(relpath) or is_test_file(relpath)
 
 
-def _line_findings(relpath: str, lines: List[str]) -> List[Dict[str, Any]]:
-    findings: List[Dict[str, Any]] = []
+def _line_findings(relpath: str, lines: list[str]) -> list[dict[str, Any]]:
+    findings: list[dict[str, Any]] = []
     for idx, line in enumerate(lines):
         line_no = idx + 1
         if _NOT_IMPLEMENTED_RE.search(line):
@@ -92,14 +92,14 @@ def _line_findings(relpath: str, lines: List[str]) -> List[Dict[str, Any]]:
     return findings
 
 
-def _mock_fake_finding(relpath: str) -> List[Dict[str, Any]]:
+def _mock_fake_finding(relpath: str) -> list[dict[str, Any]]:
     name = Path(relpath).name
     if _MOCK_FAKE_RE.search(name) and not _is_test_path(relpath):
         return [{"path": relpath, "line": 1, "marker": MARKER_MOCK_FAKE}]
     return []
 
 
-def _read_text_guarded(root: Path, relpath: str) -> Union[str, None]:
+def _read_text_guarded(root: Path, relpath: str) -> str | None:
     """Read ``relpath``'s text via the shared binary/size guards.
 
     Mirrors ``imports_py._read_source_guarded``: returns ``None`` (never
@@ -118,7 +118,7 @@ def _read_text_guarded(root: Path, relpath: str) -> Union[str, None]:
     return raw.decode("utf-8", "replace")
 
 
-def find_stubs(root: StrPath, files: List[str]) -> List[Dict[str, Any]]:
+def find_stubs(root: StrPath, files: list[str]) -> list[dict[str, Any]]:
     """Scan ``files`` for stub/placeholder markers.
 
     Args:
@@ -151,7 +151,7 @@ def find_stubs(root: StrPath, files: List[str]) -> List[Dict[str, Any]]:
         reader in the scanner.
     """
     root_path = Path(root)
-    findings: List[Dict[str, Any]] = []
+    findings: list[dict[str, Any]] = []
     for relpath in files:
         findings.extend(_mock_fake_finding(relpath))
         text = _read_text_guarded(root_path, relpath)

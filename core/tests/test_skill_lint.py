@@ -90,8 +90,7 @@ def test_authored_adapter_file_is_ascii_only(path: Path):
     raw = path.read_bytes()
     offenders = sorted({byte for byte in raw if byte > 0x7F})
     assert not offenders, (
-        f"{path.name} contains non-ASCII bytes {offenders}; "
-        "authored content is ASCII-only (M9 authoring convention 1)"
+        f"{path.name} contains non-ASCII bytes {offenders}; authored content is ASCII-only (M9 authoring convention 1)"
     )
 
 
@@ -125,9 +124,7 @@ def test_skill_md_frontmatter_never_uses_the_plugin_root_placeholder():
 
 
 def test_skill_md_points_into_the_shared_core():
-    assert _PLUGIN_ROOT_PATH_RE.search(_read(_SKILL_MD)), (
-        "SKILL.md must reference core/ through ${CLAUDE_PLUGIN_ROOT}"
-    )
+    assert _PLUGIN_ROOT_PATH_RE.search(_read(_SKILL_MD)), "SKILL.md must reference core/ through ${CLAUDE_PLUGIN_ROOT}"
 
 
 @pytest.mark.parametrize("gate", ["STOP - GATE A", "STOP - GATE B"])

@@ -1,5 +1,5 @@
 from repomapper.scan import fsutil
-from repomapper.scan.fsutil import MAX_READ_BYTES, count_lines, is_binary
+from repomapper.scan.fsutil import count_lines, is_binary
 from repomapper.scan.languages import language_stats
 
 

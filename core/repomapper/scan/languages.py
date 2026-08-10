@@ -9,15 +9,16 @@ counted toward LOC.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Dict, Iterable, Union
+from typing import Union
 
 from .fsutil import count_lines, is_binary
 
 StrPath = Union[str, "os.PathLike[str]"]
 
 # Extension (without the leading dot, lowercased) -> language name.
-EXT_LANG: Dict[str, str] = {
+EXT_LANG: dict[str, str] = {
     "py": "python",
     "js": "javascript",
     "jsx": "javascript",
@@ -45,7 +46,7 @@ EXT_LANG: Dict[str, str] = {
 }
 
 # Exact basename (extensionless, well-known files) -> language name.
-BASENAME_LANG: Dict[str, str] = {
+BASENAME_LANG: dict[str, str] = {
     "Dockerfile": "dockerfile",
     "Makefile": "make",
 }
@@ -72,7 +73,7 @@ def detect_language(path: str) -> str:
     return BASENAME_LANG.get(name, OTHER)
 
 
-def language_stats(root: StrPath, files: Iterable[str]) -> Dict[str, Dict[str, int]]:
+def language_stats(root: StrPath, files: Iterable[str]) -> dict[str, dict[str, int]]:
     """Aggregate per-language ``{files, loc}`` counts over ``files``.
 
     ``files`` are POSIX-style paths relative to ``root``. Each file is
@@ -81,7 +82,7 @@ def language_stats(root: StrPath, files: Iterable[str]) -> Dict[str, Dict[str, i
     language name for deterministic output.
     """
     root_path = Path(root)
-    stats: Dict[str, Dict[str, int]] = {}
+    stats: dict[str, dict[str, int]] = {}
     for rel in files:
         lang = detect_language(rel)
         abs_path = root_path.joinpath(rel)

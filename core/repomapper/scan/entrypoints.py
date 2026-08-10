@@ -23,22 +23,21 @@ strictly more informative.
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Union
+from typing import Any, Union
 
 from .fsutil import MAX_READ_BYTES, is_binary
 from .manifests import parse_manifest
 
-StrPath = Union[str, "os.PathLike[str]"]  # noqa: F821
+StrPath = Union[str, "os.PathLike[str]"]
 
 # Matches Python's `if __name__ == "__main__":` idiom, tolerating single or
 # double quotes and incidental whitespace around `==`. Deliberately a plain
 # regex, not an AST check (see module docstring) — this idiom is written in
 # only a handful of equivalent textual forms in practice.
-_MAIN_GUARD_RE = re.compile(
-    r"""if\s+__name__\s*==\s*["']__main__["']\s*:"""
-)
+_MAIN_GUARD_RE = re.compile(r"""if\s+__name__\s*==\s*["']__main__["']\s*:""")
 
 # Dockerfile instructions are case-insensitive per the Dockerfile spec, but
 # by convention are almost always uppercase; match case-insensitively at the
@@ -68,7 +67,7 @@ _DOCKER_ENTRYPOINT_RE = re.compile(r"^\s*ENTRYPOINT\b", re.IGNORECASE | re.MULTI
 # never "forgotten," so don't reintroduce the literal string "build" without
 # also updating validate.py and core/schema/repo-map.schema.json in the same
 # change.
-_FILENAME_KIND: Dict[str, str] = {
+_FILENAME_KIND: dict[str, str] = {
     "main.py": "main",
     "app.py": "server",
     "manage.py": "cli",
@@ -91,7 +90,7 @@ def _read_text_guarded(root: Path, relpath: str) -> str:
     return raw.decode("utf-8", "replace")
 
 
-def _detect_python_main_guard(root: Path, relpath: str) -> Dict[str, Any]:
+def _detect_python_main_guard(root: Path, relpath: str) -> dict[str, Any]:
     if not relpath.endswith(".py"):
         return {}
     text = _read_text_guarded(root, relpath)
@@ -104,7 +103,7 @@ def _detect_python_main_guard(root: Path, relpath: str) -> Dict[str, Any]:
     return {}
 
 
-def _detect_package_json(root: Path, relpath: str) -> Dict[str, Any]:
+def _detect_package_json(root: Path, relpath: str) -> dict[str, Any]:
     if Path(relpath).name != "package.json":
         return {}
     manifest = parse_manifest(root, relpath)
@@ -137,7 +136,7 @@ def _detect_package_json(root: Path, relpath: str) -> Dict[str, Any]:
     return {}
 
 
-def _detect_dockerfile(root: Path, relpath: str) -> Dict[str, Any]:
+def _detect_dockerfile(root: Path, relpath: str) -> dict[str, Any]:
     if Path(relpath).name != "Dockerfile":
         return {}
     text = _read_text_guarded(root, relpath)
@@ -153,7 +152,7 @@ def _detect_dockerfile(root: Path, relpath: str) -> Dict[str, Any]:
     return {}
 
 
-def _detect_filename_convention(relpath: str) -> Dict[str, Any]:
+def _detect_filename_convention(relpath: str) -> dict[str, Any]:
     name = Path(relpath).name
     kind = _FILENAME_KIND.get(name)
     if kind is None:
@@ -161,7 +160,7 @@ def _detect_filename_convention(relpath: str) -> Dict[str, Any]:
     return {"path": relpath, "kind": kind, "evidence": "filename convention"}
 
 
-def find_entrypoints(root: StrPath, files: List[str]) -> List[Dict[str, Any]]:
+def find_entrypoints(root: StrPath, files: list[str]) -> list[dict[str, Any]]:
     """Detect probable entrypoints among ``files`` and report the evidence.
 
     Each result is ``{"path", "kind", "evidence"}`` with ``kind`` one of
@@ -174,7 +173,7 @@ def find_entrypoints(root: StrPath, files: List[str]) -> List[Dict[str, Any]]:
     deduplicated by path and sorted by path.
     """
     root_path = Path(root)
-    by_path: Dict[str, Dict[str, Any]] = {}
+    by_path: dict[str, dict[str, Any]] = {}
 
     for relpath in files:
         entry = (

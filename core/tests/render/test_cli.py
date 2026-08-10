@@ -55,9 +55,7 @@ def test_renders_fixture_guide_to_self_contained_html(tmp_path):
     guide_md.write_text(_FIXTURE_MD, encoding="utf-8")
     guide_html = tmp_path / "guide.html"
 
-    result = _run_cli(
-        [str(guide_md), "--out", str(guide_html), "--title", "Test Guide"]
-    )
+    result = _run_cli([str(guide_md), "--out", str(guide_html), "--title", "Test Guide"])
 
     assert result.returncode == 0, f"stderr: {result.stderr}"
     assert guide_html.exists()

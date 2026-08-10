@@ -89,7 +89,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List
+from typing import Any
 
 from repomapper.scan.imports_py import build_module_map
 
@@ -191,6 +191,7 @@ _DOTTED_SYMBOL_RE = re.compile(r"^[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)*$")
 # explicit denylist since _MERMAID_LABEL_RE already restricts matching to
 # label content, not bare words, so this is a second, defense-in-depth
 # filter rather than the primary mechanism.
+# fmt: off
 _MERMAID_KEYWORDS = frozenset(
     {
         "flowchart", "graph", "sequencediagram", "classdiagram", "statediagram",
@@ -201,6 +202,7 @@ _MERMAID_KEYWORDS = frozenset(
         "class", "state", "click", "style", "classdef", "linkstyle",
     }
 )
+# fmt: on
 
 # Recognized code-file extensions, for deciding whether a mermaid label or
 # citation token "looks like a file" (contains a "/" is the other, stronger
@@ -211,6 +213,7 @@ _MERMAID_KEYWORDS = frozenset(
 # language name) and this only needs the key set; duplicating a short,
 # stable list here avoids coupling this module's "does this look like a
 # file" heuristic to languages.py's exact dict shape.
+# fmt: off
 _CODE_EXTENSIONS = frozenset(
     {
         "py", "js", "jsx", "ts", "tsx", "go", "rs", "java", "rb", "php",
@@ -218,6 +221,7 @@ _CODE_EXTENSIONS = frozenset(
         "yaml", "yml", "toml", "json", "md",
     }
 )
+# fmt: on
 
 
 # Tokens that are real, meaningful things to write in a guide but are not,
@@ -275,7 +279,7 @@ def _looks_like_symbol_ref(token: str) -> bool:
     return token.lower() not in _MERMAID_KEYWORDS
 
 
-def _scan_fences(md: str) -> "tuple[List[str], str]":
+def _scan_fences(md: str) -> tuple[list[str], str]:
     """Walk ``md``'s fenced blocks exactly as the renderer's state machine does.
 
     Returns ``(mermaid_bodies, outside_text)``:
@@ -302,8 +306,8 @@ def _scan_fences(md: str) -> "tuple[List[str], str]":
     """
     lines = md.split("\n")
     total = len(lines)
-    mermaid_bodies: List[str] = []
-    outside_lines: List[str] = []
+    mermaid_bodies: list[str] = []
+    outside_lines: list[str] = []
 
     index = 0
     while index < total:
@@ -328,7 +332,7 @@ def _scan_fences(md: str) -> "tuple[List[str], str]":
             continue
 
         info_string = open_match.group(1)
-        body: List[str] = []
+        body: list[str] = []
         index += 1
         while index < total and not _FENCE_CLOSE_RE.match(lines[index]):
             body.append(lines[index])
@@ -343,7 +347,7 @@ def _scan_fences(md: str) -> "tuple[List[str], str]":
     return mermaid_bodies, "\n".join(outside_lines)
 
 
-def _extract_citations(outside_text: str) -> List[str]:
+def _extract_citations(outside_text: str) -> list[str]:
     """Extract every ``<!-- src: ... -->`` / ``<!-- why: ... -->`` path list.
 
     Each matched comment's content is split on commas and each piece
@@ -358,7 +362,7 @@ def _extract_citations(outside_text: str) -> List[str]:
     "x". Real citations are never back-ticked: blocks.py's comment detection
     is line-anchored, so a citation the renderer honours sits on its own line.
     """
-    citations: List[str] = []
+    citations: list[str] = []
     scannable = _INLINE_CODE_SPAN_RE.sub("", outside_text)
     for _prefix, content in _CITATION_RE.findall(scannable):
         for piece in content.split(","):
@@ -368,7 +372,7 @@ def _extract_citations(outside_text: str) -> List[str]:
     return citations
 
 
-def _extract_mermaid_refs(mermaid_bodies: List[str]) -> List[str]:
+def _extract_mermaid_refs(mermaid_bodies: list[str]) -> list[str]:
     """Extract file-/symbol-shaped label tokens from every ```mermaid fence body.
 
     Takes the fence bodies ``_scan_fences`` collected (not raw Markdown), so
@@ -378,7 +382,7 @@ def _extract_mermaid_refs(mermaid_bodies: List[str]) -> List[str]:
     looks like a file path or a dotted/bare symbol and is not a Mermaid
     syntax keyword.
     """
-    refs: List[str] = []
+    refs: list[str] = []
     for fence_body in mermaid_bodies:
         for match in _MERMAID_LABEL_RE.finditer(fence_body):
             label = (match.group(1) or match.group(2) or "").strip()
@@ -389,7 +393,7 @@ def _extract_mermaid_refs(mermaid_bodies: List[str]) -> List[str]:
     return refs
 
 
-def _extract_prose_backticks(outside_text: str) -> List[str]:
+def _extract_prose_backticks(outside_text: str) -> list[str]:
     """Extract back-ticked tokens from the guide's non-fenced text.
 
     ``outside_text`` already has EVERY fenced block removed (see
@@ -403,7 +407,7 @@ def _extract_prose_backticks(outside_text: str) -> List[str]:
     return re.findall(r"`([^`]+)`", without_citations)
 
 
-def _dedupe_sorted(items: List[str]) -> List[str]:
+def _dedupe_sorted(items: list[str]) -> list[str]:
     return sorted(set(items))
 
 
@@ -419,10 +423,10 @@ class Claims:
     soft-only channel and never contributes to ``hard``.
     """
 
-    citations: List[str] = field(default_factory=list)
-    mermaid_refs: List[str] = field(default_factory=list)
-    prose_backticks: List[str] = field(default_factory=list)
-    hard: List[str] = field(default_factory=list)
+    citations: list[str] = field(default_factory=list)
+    mermaid_refs: list[str] = field(default_factory=list)
+    prose_backticks: list[str] = field(default_factory=list)
+    hard: list[str] = field(default_factory=list)
 
 
 def extract_claims(md: str) -> Claims:
@@ -474,20 +478,16 @@ def extract_claims(md: str) -> Claims:
 # and incorrectly rejected.
 
 
-def _resolve_ref(
-    ref: str, file_paths: "set[str]", module_map: Dict[str, str], module_names: "set[str]"
-) -> bool:
+def _resolve_ref(ref: str, file_paths: set[str], module_map: dict[str, str], module_names: set[str]) -> bool:
     """True if ``ref`` resolves against any of the three valid-reference sets."""
     if ref in file_paths:
         return True
     if ref in module_map:
         return True
-    if ref in module_names:
-        return True
-    return False
+    return ref in module_names
 
 
-def _matched_ignored_segment(ref: str, ignored_paths: List[str]) -> str | None:
+def _matched_ignored_segment(ref: str, ignored_paths: list[str]) -> str | None:
     """The ``ignored_paths`` entry one of ``ref``'s directory segments matches.
 
     Returns the matched segment (so the advisory can name just that one
@@ -537,12 +537,12 @@ class Report:
     reader may want to double check, not a build-breaking problem).
     """
 
-    hard_failures: List[str] = field(default_factory=list)
-    soft_flags: List[str] = field(default_factory=list)
+    hard_failures: list[str] = field(default_factory=list)
+    soft_flags: list[str] = field(default_factory=list)
     ok: bool = True
 
 
-def check(repo_map: Dict[str, Any], md: str) -> Report:
+def check(repo_map: dict[str, Any], md: str) -> Report:
     """Validate every claim ``extract_claims(md)`` finds against ``repo_map``.
 
     Builds the three valid-reference sets once from ``repo_map["detail"]``
@@ -596,17 +596,14 @@ def check(repo_map: Dict[str, Any], md: str) -> Report:
     # not retract it.
     cited = set(claims.citations)
 
-    hard_failures: List[str] = []
-    soft_flags: List[str] = []
+    hard_failures: list[str] = []
+    soft_flags: list[str] = []
 
     for ref in claims.hard:
         if _resolve_ref(ref, file_paths, module_map, module_names):
             continue
         if ref in _KNOWN_TOOL_TOKENS:
-            soft_flags.append(
-                f"advisory: '{ref}' is a tool artifact or sentinel, not part of "
-                f"the scanned set."
-            )
+            soft_flags.append(f"advisory: '{ref}' is a tool artifact or sentinel, not part of the scanned set.")
             continue
         ignored_segment = _matched_ignored_segment(ref, ignored_paths)
         if ignored_segment is not None:
@@ -632,8 +629,7 @@ def check(repo_map: Dict[str, Any], md: str) -> Report:
         if _resolve_ref(token, file_paths, module_map, module_names):
             continue
         soft_flags.append(
-            f"advisory: prose token '{token}' does not match any scanned file, "
-            f"module, or import-graph symbol."
+            f"advisory: prose token '{token}' does not match any scanned file, module, or import-graph symbol."
         )
 
     return Report(hard_failures=hard_failures, soft_flags=soft_flags, ok=not hard_failures)

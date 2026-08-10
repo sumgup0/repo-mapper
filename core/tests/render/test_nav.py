@@ -16,8 +16,8 @@ guide.md -> guide.html entry point below the CLI (Task 31).
 from __future__ import annotations
 
 from repomapper.render.blocks import render_markdown
-from repomapper.render.nav import assemble_html, build_nav
 from repomapper.render.markdown import slugify
+from repomapper.render.nav import assemble_html, build_nav
 
 
 def test_build_nav_includes_h2_and_h3():
@@ -79,7 +79,7 @@ def test_assemble_html_fills_all_placeholders():
 
 
 def test_assemble_html_is_self_contained_no_cdn_script_src():
-    shell = "<html><script>{{MERMAID_JS}}</script><script src=\"{{SHOULD_NOT_EXIST}}\"></script></html>"
+    shell = '<html><script>{{MERMAID_JS}}</script><script src="{{SHOULD_NOT_EXIST}}"></script></html>'
     md = "# Title"
     mermaid_js = "var mermaid = {};"
     result = assemble_html(md, "Title", shell, mermaid_js)

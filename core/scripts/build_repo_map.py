@@ -26,7 +26,6 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List, Optional
 
 # ``repomapper`` lives under ``core/repomapper``; this script lives under
 # ``core/scripts``. Insert core/ (this file's parent's parent) at the front
@@ -63,7 +62,7 @@ examples:
 """
 
 
-def _resolve_ref(root: Path, requested_ref: Optional[str], *, plain_dir: bool) -> str:
+def _resolve_ref(root: Path, requested_ref: str | None, *, plain_dir: bool) -> str:
     """Resolve the git ref this scan represents.
 
     If the caller passed ``--ref`` explicitly, that value is used verbatim
@@ -159,7 +158,7 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         help=(
             "Git ref this scan represents, recorded as-is in the output. "
             "Default: the repo's current HEAD (via `git rev-parse HEAD`), "
-            "or the placeholder \"HEAD\" if that cannot be resolved (e.g. "
+            'or the placeholder "HEAD" if that cannot be resolved (e.g. '
             "--plain-dir mode)."
         ),
     )
@@ -167,10 +166,7 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         "--out",
         default=None,
         type=Path,
-        help=(
-            "Output path for repo-map.json. Default: "
-            "artifacts/repo-guide/<repo-name>-<ref>/repo-map.json"
-        ),
+        help=("Output path for repo-map.json. Default: artifacts/repo-guide/<repo-name>-<ref>/repo-map.json"),
     )
     parser.add_argument(
         "--plain-dir",
@@ -199,7 +195,7 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = _build_argument_parser()
     args = parser.parse_args(argv)
 

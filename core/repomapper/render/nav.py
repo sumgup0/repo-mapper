@@ -27,7 +27,6 @@ heading text, so there is exactly one place the slugging scheme is defined
 from __future__ import annotations
 
 import re
-from typing import List
 
 from repomapper.render.blocks import render_markdown
 from repomapper.render.markdown import render_inline, slugify
@@ -49,14 +48,12 @@ def build_nav(md: str) -> str:
     exactly how ``render_markdown`` computes the corresponding heading's
     ``id``.
     """
-    entries: List[str] = []
+    entries: list[str] = []
     for match in _NAV_HEADING_RE.finditer(md):
         heading_text = match.group(2)
         slug = slugify(heading_text)
         level_class = "nav-h2" if match.group(1) == "##" else "nav-h3"
-        entries.append(
-            f'<a class="{level_class}" href="#{slug}">{render_inline(heading_text)}</a>'
-        )
+        entries.append(f'<a class="{level_class}" href="#{slug}">{render_inline(heading_text)}</a>')
     return "\n".join(entries)
 
 

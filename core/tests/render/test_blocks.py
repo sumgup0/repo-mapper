@@ -31,9 +31,7 @@ def test_h2_through_h4_headings():
 
 
 def test_heading_applies_inline_rendering():
-    assert render_markdown("## Use `foo()` here") == (
-        '<h2 id="use-foo-here">Use <code>foo()</code> here</h2>'
-    )
+    assert render_markdown("## Use `foo()` here") == ('<h2 id="use-foo-here">Use <code>foo()</code> here</h2>')
 
 
 def test_single_paragraph():
@@ -87,11 +85,11 @@ def test_fenced_code_block_not_run_through_inline_rendering():
 
 def test_mermaid_fence_passes_through_verbatim_unescaped():
     md = "```mermaid\nflowchart TD\n  A --> B\n```"
-    assert render_markdown(md) == "<pre class=\"mermaid\">flowchart TD\n  A --> B</pre>"
+    assert render_markdown(md) == '<pre class="mermaid">flowchart TD\n  A --> B</pre>'
 
 
 def test_mermaid_fence_does_not_escape_special_characters():
-    md = "```mermaid\nflowchart LR\n  A -->|\"a < b\"| B\n```"
+    md = '```mermaid\nflowchart LR\n  A -->|"a < b"| B\n```'
     result = render_markdown(md)
     assert "&lt;" not in result
     assert "&gt;" not in result
@@ -100,23 +98,14 @@ def test_mermaid_fence_does_not_escape_special_characters():
 
 def test_pipe_table():
     md = "| a | b |\n|---|---|\n| 1 | 2 |"
-    expected = (
-        "<table>\n"
-        "<tr><th>a</th><th>b</th></tr>\n"
-        "<tr><td>1</td><td>2</td></tr>\n"
-        "</table>"
-    )
+    expected = "<table>\n<tr><th>a</th><th>b</th></tr>\n<tr><td>1</td><td>2</td></tr>\n</table>"
     assert render_markdown(md) == expected
 
 
 def test_pipe_table_multiple_data_rows():
     md = "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |"
     expected = (
-        "<table>\n"
-        "<tr><th>a</th><th>b</th></tr>\n"
-        "<tr><td>1</td><td>2</td></tr>\n"
-        "<tr><td>3</td><td>4</td></tr>\n"
-        "</table>"
+        "<table>\n<tr><th>a</th><th>b</th></tr>\n<tr><td>1</td><td>2</td></tr>\n<tr><td>3</td><td>4</td></tr>\n</table>"
     )
     assert render_markdown(md) == expected
 
@@ -124,10 +113,7 @@ def test_pipe_table_multiple_data_rows():
 def test_table_cells_apply_inline_rendering():
     md = "| a | b |\n|---|---|\n| `x` | **y** |"
     expected = (
-        "<table>\n"
-        "<tr><th>a</th><th>b</th></tr>\n"
-        "<tr><td><code>x</code></td><td><strong>y</strong></td></tr>\n"
-        "</table>"
+        "<table>\n<tr><th>a</th><th>b</th></tr>\n<tr><td><code>x</code></td><td><strong>y</strong></td></tr>\n</table>"
     )
     assert render_markdown(md) == expected
 

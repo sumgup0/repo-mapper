@@ -19,7 +19,7 @@ import os
 import re
 import sys
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional, Set, Tuple, Union
+from typing import Any, Union
 
 from .fsutil import MAX_READ_BYTES, is_binary
 from .languages import detect_language
@@ -31,6 +31,7 @@ StrPath = Union[str, "os.PathLike[str]"]
 # top-level stdlib module names (per task brief), so "import os" still
 # classifies as "external" rather than "unresolved" on the floor Python
 # version this tool supports (design D8: stdlib-only, >=3.9).
+# fmt: off
 _STDLIB_FALLBACK: frozenset = frozenset(
     {
         "os", "sys", "re", "json", "io", "typing", "pathlib", "subprocess",
@@ -61,6 +62,7 @@ _STDLIB_FALLBACK: frozenset = frozenset(
         "curses", "mmap", "resource", "syslog", "posix",
     }
 )
+# fmt: on
 
 
 # Languages that count as "source" for the v1-scope warning below: real
@@ -92,9 +94,7 @@ _NON_PYTHON_SOURCE_LANGUAGES = frozenset(
 # contains non-Python source (see _NON_PYTHON_SOURCE_LANGUAGES): those files
 # are never processed for import edges at all in v1 (C4 -- Python-only
 # resolved graph), so this makes the omission explicit rather than silent.
-_CROSS_LANGUAGE_SCOPE_WARNING = (
-    "cross-language import resolution not implemented (python only, v1 scope)"
-)
+_CROSS_LANGUAGE_SCOPE_WARNING = "cross-language import resolution not implemented (python only, v1 scope)"
 
 
 def _stdlib_module_names() -> frozenset:
@@ -119,13 +119,13 @@ def _dotted_module_name(relpath: str) -> str:
     up by their real import name.
     """
     parts = PurePosixPath(relpath).parts  # already POSIX per repo convention
-    stem_parts = list(parts[:-1]) + [PurePosixPath(parts[-1]).stem]
+    stem_parts = [*parts[:-1], PurePosixPath(parts[-1]).stem]
     if stem_parts and stem_parts[-1] == "__init__":
         stem_parts = stem_parts[:-1]
     return ".".join(stem_parts)
 
 
-def _package_dirs(files: List[str]) -> Set[str]:
+def _package_dirs(files: list[str]) -> set[str]:
     """The directories in ``files`` that contain an ``__init__.py``.
 
     Derived purely from the input path list -- no filesystem access, so this
@@ -136,7 +136,7 @@ def _package_dirs(files: List[str]) -> Set[str]:
     return {relpath[: -len(suffix)] for relpath in files if relpath.endswith(suffix)}
 
 
-def _stripped_module_name(relpath: str, package_dirs: Set[str]) -> Optional[str]:
+def _stripped_module_name(relpath: str, package_dirs: set[str]) -> str | None:
     """The importable dotted name for ``relpath``, ignoring non-package prefix dirs.
 
     Walks ``relpath``'s directory prefixes outward-in and stops at the FIRST
@@ -162,7 +162,7 @@ def _stripped_module_name(relpath: str, package_dirs: Set[str]) -> Optional[str]
     return None  # namespace-package layout: no package dir anywhere on the path
 
 
-def build_module_map(files: List[str]) -> Dict[str, str]:
+def build_module_map(files: list[str]) -> dict[str, str]:
     """Map dotted Python module names to their source file, over ``files``.
 
     Only ``.py`` paths in ``files`` are considered; every other extension is
@@ -214,7 +214,7 @@ def build_module_map(files: List[str]) -> Dict[str, str]:
     repeated calls on the same file set are interchangeable for resolution
     purposes.
     """
-    module_map: Dict[str, str] = {}
+    module_map: dict[str, str] = {}
     py_files = [relpath for relpath in files if relpath.endswith(".py")]
     for relpath in py_files:
         module_map[_dotted_module_name(relpath)] = relpath
@@ -222,7 +222,7 @@ def build_module_map(files: List[str]) -> Dict[str, str]:
     # Collect every stripped candidate before adding any, so the collision
     # rule below sees all claimants on a name regardless of input order.
     package_dirs = _package_dirs(py_files)
-    candidates: Dict[str, Set[str]] = {}
+    candidates: dict[str, set[str]] = {}
     for relpath in py_files:
         stripped = _stripped_module_name(relpath, package_dirs)
         if not stripped:
@@ -258,7 +258,7 @@ def _importing_package(relpath: str) -> str:
     return module_name.rsplit(".", 1)[0]
 
 
-def _climb_packages(package: str, level: int) -> Optional[str]:
+def _climb_packages(package: str, level: int) -> str | None:
     """Strip ``level - 1`` additional dotted segments from ``package``.
 
     ``level=1`` is "this module's own containing package" (no further
@@ -276,9 +276,7 @@ def _climb_packages(package: str, level: int) -> Optional[str]:
     return ".".join(remaining)
 
 
-def _resolve_dotted(
-    base: str, module_map: Dict[str, str]
-) -> Tuple[Optional[str], bool]:
+def _resolve_dotted(base: str, module_map: dict[str, str]) -> tuple[str | None, bool]:
     """Resolve a fully-dotted module path against ``module_map``.
 
     Returns ``(to_path, found)``. Used for ``ast.Import`` (exact match only
@@ -333,7 +331,7 @@ def _normalize_dependency_name(name: str) -> str:
     return re.sub(r"[-_.]+", "_", name.strip().lower())
 
 
-def _third_party_names(manifests: Optional[List[Dict[str, Any]]]) -> frozenset:
+def _third_party_names(manifests: list[dict[str, Any]] | None) -> frozenset:
     """Normalized declared-dependency names from Python manifests only.
 
     Tolerates the degraded manifest shape ``parse_manifest`` returns for an
@@ -354,7 +352,7 @@ def _third_party_names(manifests: Optional[List[Dict[str, Any]]]) -> frozenset:
 
 def _classify_unresolved_or_external(
     top_level: str, stdlib_names: frozenset, third_party_names: frozenset = frozenset()
-) -> Tuple[str, str]:
+) -> tuple[str, str]:
     """Classify a dotted specifier that did not resolve in ``module_map``.
 
     ``top_level`` is the specifier's first dotted segment, which is what
@@ -374,10 +372,10 @@ def _classify_unresolved_or_external(
 
 def _resolve_import_alias(
     alias_name: str,
-    module_map: Dict[str, str],
+    module_map: dict[str, str],
     stdlib_names: frozenset,
     third_party_names: frozenset = frozenset(),
-) -> Tuple[Optional[str], str, str]:
+) -> tuple[str | None, str, str]:
     """Resolve a single ``ast.Import`` alias (e.g. ``"pkg.a"`` from ``import pkg.a``).
 
     Exact match against ``module_map`` only — deliberately **no** fallback to
@@ -394,19 +392,17 @@ def _resolve_import_alias(
     if found:
         return to_path, "resolved", "high"
     top_level = alias_name.split(".", 1)[0]
-    resolution, confidence = _classify_unresolved_or_external(
-        top_level, stdlib_names, third_party_names
-    )
+    resolution, confidence = _classify_unresolved_or_external(top_level, stdlib_names, third_party_names)
     return None, resolution, confidence
 
 
 def _resolve_from_import_name(
     base: str,
     name: str,
-    module_map: Dict[str, str],
+    module_map: dict[str, str],
     stdlib_names: frozenset,
     third_party_names: frozenset = frozenset(),
-) -> Tuple[Optional[str], str, str]:
+) -> tuple[str | None, str, str]:
     """Resolve one imported name from ``from <base> import <name>``.
 
     Handles the submodule-vs-attribute ambiguity inherent to ``from``
@@ -465,7 +461,7 @@ class _EdgeCollector(ast.NodeVisitor):
     def __init__(
         self,
         from_path: str,
-        module_map: Dict[str, str],
+        module_map: dict[str, str],
         stdlib_names: frozenset,
         third_party_names: frozenset = frozenset(),
     ) -> None:
@@ -474,12 +470,12 @@ class _EdgeCollector(ast.NodeVisitor):
         self.stdlib_names = stdlib_names
         self.third_party_names = third_party_names
         self.own_package = _importing_package(from_path)
-        self.edges: List[Dict[str, Any]] = []
+        self.edges: list[dict[str, Any]] = []
 
     def _emit(
         self,
         raw_specifier: str,
-        to_path: Optional[str],
+        to_path: str | None,
         resolution: str,
         confidence: str,
     ) -> None:
@@ -494,7 +490,7 @@ class _EdgeCollector(ast.NodeVisitor):
             }
         )
 
-    def visit_Import(self, node: ast.Import) -> None:  # noqa: N802 (ast API)
+    def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
             # alias.name is the specifier exactly as written (e.g. "pkg.a"),
             # unaffected by an "as" clause, so raw_specifier always reflects
@@ -505,7 +501,7 @@ class _EdgeCollector(ast.NodeVisitor):
             self._emit(alias.name, to_path, resolution, confidence)
         self.generic_visit(node)
 
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:  # noqa: N802
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         # ast never includes the leading dots in node.module (e.g. for
         # "from ..other import y", node.module == "other", not "..other"),
         # so the written-form dot prefix is reconstructed from node.level
@@ -546,7 +542,7 @@ class _EdgeCollector(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def _read_source_guarded(root: Path, relpath: str) -> Optional[str]:
+def _read_source_guarded(root: Path, relpath: str) -> str | None:
     """Read a ``.py`` file's text via the shared binary/size guards.
 
     Returns ``None`` (never raises) for binary or unreadable files, so the
@@ -566,10 +562,10 @@ def _read_source_guarded(root: Path, relpath: str) -> Optional[str]:
 
 def extract_edges(
     root: StrPath,
-    files: List[str],
-    module_map: Dict[str, str],
-    manifests: Optional[List[Dict[str, Any]]] = None,
-) -> Tuple[List[Dict[str, Any]], List[str]]:
+    files: list[str],
+    module_map: dict[str, str],
+    manifests: list[dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
     """Extract Python import edges from ``files``, resolved via ``ast``.
 
     Only files where :func:`~repomapper.scan.languages.detect_language`
@@ -609,8 +605,8 @@ def extract_edges(
     root_path = Path(root)
     stdlib_names = _stdlib_module_names()
     third_party_names = _third_party_names(manifests)
-    edges: List[Dict[str, Any]] = []
-    warnings: List[str] = []
+    edges: list[dict[str, Any]] = []
+    warnings: list[str] = []
 
     if any(detect_language(f) in _NON_PYTHON_SOURCE_LANGUAGES for f in files):
         # Once per call, not once per file: this is a scope statement about

@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import subprocess
 
-from repomapper.scan.assemble import build_detail, build_map, prune, summarize
+from repomapper.scan.assemble import build_map
 from repomapper.scan.validate import validate
 
 
@@ -49,9 +49,7 @@ def _mkrepo(tmp_path, n_files=10):
     and edges to strip.
     """
     (tmp_path / "pkg").mkdir()
-    (tmp_path / "pkg" / "__init__.py").write_text(
-        "from . import a\n", encoding="utf-8"
-    )
+    (tmp_path / "pkg" / "__init__.py").write_text("from . import a\n", encoding="utf-8")
     (tmp_path / "pkg" / "a.py").write_text(
         "def unfinished():\n    raise NotImplementedError\n",
         encoding="utf-8",
@@ -74,9 +72,7 @@ def _mkrepo(tmp_path, n_files=10):
         encoding="utf-8",
     )
     (tmp_path / "tests").mkdir()
-    (tmp_path / "tests" / "test_a.py").write_text(
-        "def test_ok():\n    assert True\n", encoding="utf-8"
-    )
+    (tmp_path / "tests" / "test_a.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
     added += ["package.json", ".env", "tests/test_a.py"]
 
     _run_git(["init", "-q"], tmp_path)
@@ -130,8 +126,7 @@ def test_truncated_real_map_has_no_errors(tmp_path):
     # Sanity: this really did collapse the two truncation-conditional
     # fields, otherwise the test below wouldn't be exercising anything.
     assert repo_map["detail"]["import_edges"] == [] or all(
-        set(edge) == {"from_module", "to_module", "count"}
-        for edge in repo_map["detail"]["import_edges"]
+        set(edge) == {"from_module", "to_module", "count"} for edge in repo_map["detail"]["import_edges"]
     )
 
     errors = validate(repo_map)
@@ -305,9 +300,7 @@ def test_entrypoints_stray_build_kind_is_an_error(tmp_path):
     descoped (design doc §6) and must be caught as invalid, not silently
     accepted."""
     repo_map = _full_map(tmp_path, max_tokens=10_000_000)
-    repo_map["detail"]["entrypoints"].append(
-        {"path": "Makefile", "kind": "build", "evidence": "made up"}
-    )
+    repo_map["detail"]["entrypoints"].append({"path": "Makefile", "kind": "build", "evidence": "made up"})
 
     errors = validate(repo_map)
     assert errors

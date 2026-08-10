@@ -26,8 +26,7 @@ def test_end_to_end_no_secret_substring_survives(tmp_path):
     _write(
         tmp_path,
         "README.md",
-        "# My Project\n\nExample config:\n\n```\nAWS_ACCESS_KEY_ID="
-        f"{aws_key_value}\n```\n",
+        f"# My Project\n\nExample config:\n\n```\nAWS_ACCESS_KEY_ID={aws_key_value}\n```\n",
     )
 
     files = [".env", "README.md"]
@@ -106,9 +105,7 @@ def test_config_like_files_get_both_line_level_and_global_redaction(tmp_path):
     _write(
         tmp_path,
         "config.yaml",
-        "database:\n"
-        "  password: Zx9pQm3vLk7wRt2nBc8dFgHj\n"
-        'nested_secret: "AKIAIOSFODNN7EXAMPLE"\n',
+        'database:\n  password: Zx9pQm3vLk7wRt2nBc8dFgHj\nnested_secret: "AKIAIOSFODNN7EXAMPLE"\n',
     )
     result = scan_and_redact_repo_text(tmp_path, ["config.yaml"])
     combined = json.dumps(result)

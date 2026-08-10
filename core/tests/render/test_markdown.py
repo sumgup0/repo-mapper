@@ -64,9 +64,7 @@ def test_italic_does_not_consume_bold_delimiters():
 
 
 def test_link_text_is_not_reprocessed_as_bold():
-    assert render_inline("[**bold link**](https://x.com)") == (
-        '<a href="https://x.com"><strong>bold link</strong></a>'
-    )
+    assert render_inline("[**bold link**](https://x.com)") == ('<a href="https://x.com"><strong>bold link</strong></a>')
 
 
 def test_plain_text_unchanged():
@@ -74,6 +72,4 @@ def test_plain_text_unchanged():
 
 
 def test_ampersand_in_link_url_is_escaped():
-    assert render_inline("[a](https://x.com?a=1&b=2)") == (
-        '<a href="https://x.com?a=1&amp;b=2">a</a>'
-    )
+    assert render_inline("[a](https://x.com?a=1&b=2)") == ('<a href="https://x.com?a=1&amp;b=2">a</a>')

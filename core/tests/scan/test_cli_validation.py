@@ -96,15 +96,11 @@ def test_normal_repo_with_truncation_also_passes_validate(tmp_path):
 # --- Unit-level: confirm the wiring itself (validate -> errors -> abort) --
 
 
-def test_main_exits_nonzero_and_does_not_write_when_validate_finds_errors(
-    tmp_path, monkeypatch
-):
+def test_main_exits_nonzero_and_does_not_write_when_validate_finds_errors(tmp_path, monkeypatch):
     root = _mkrepo(tmp_path)
     out_path = tmp_path / "out" / "repo-map.json"
 
-    monkeypatch.setattr(
-        build_repo_map_cli, "validate", lambda repo_map: ["fake structural error: x is missing"]
-    )
+    monkeypatch.setattr(build_repo_map_cli, "validate", lambda repo_map: ["fake structural error: x is missing"])
 
     exit_code = build_repo_map_cli.main([str(root), "--out", str(out_path)])
 
@@ -157,9 +153,7 @@ def test_dry_run_never_calls_validate(tmp_path, monkeypatch):
     out_path = tmp_path / "out" / "repo-map.json"
 
     calls = []
-    monkeypatch.setattr(
-        build_repo_map_cli, "validate", lambda repo_map: calls.append(repo_map) or []
-    )
+    monkeypatch.setattr(build_repo_map_cli, "validate", lambda repo_map: calls.append(repo_map) or [])
 
     exit_code = build_repo_map_cli.main([str(root), "--out", str(out_path), "--dry-run"])
 

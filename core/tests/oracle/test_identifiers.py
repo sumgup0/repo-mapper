@@ -64,9 +64,11 @@ def test_citations_why_prefix_also_extracted():
 def test_citations_split_on_commas_and_stripped():
     md = "<!-- src:  core/a.py ,core/b.py,  core/c.py  -->"
     c = extract_claims(md)
-    assert c.citations == sorted({"core/a.py", "core/b.py", "core/c.py"}) or set(
-        c.citations
-    ) == {"core/a.py", "core/b.py", "core/c.py"}
+    assert c.citations == sorted({"core/a.py", "core/b.py", "core/c.py"}) or set(c.citations) == {
+        "core/a.py",
+        "core/b.py",
+        "core/c.py",
+    }
 
 
 def test_uppercase_src_prefix_is_still_a_citation():
@@ -105,13 +107,7 @@ def test_citation_inside_a_fenced_block_is_not_a_real_citation():
 
 
 def test_hard_dedupes_across_citation_and_mermaid():
-    md = (
-        "<!-- src: core/a.py -->\n"
-        "```mermaid\n"
-        "flowchart TD\n"
-        "  A[core/a.py] --> B[core/b.py]\n"
-        "```\n"
-    )
+    md = "<!-- src: core/a.py -->\n```mermaid\nflowchart TD\n  A[core/a.py] --> B[core/b.py]\n```\n"
     c = extract_claims(md)
     # core/a.py appears in both citations and mermaid_refs, but hard is a
     # deduplicated union -- exactly one entry, not two.
@@ -208,8 +204,7 @@ def _renderer_and_oracle_agree(md: str) -> bool:
     rendered_as_mermaid = '<pre class="mermaid">' in render_markdown(md)
     scanned_by_oracle = "core/a.py" in extract_claims(md).mermaid_refs
     assert rendered_as_mermaid == scanned_by_oracle, (
-        f"renderer/oracle disagree: rendered={rendered_as_mermaid}, "
-        f"scanned={scanned_by_oracle} for:\n{md}"
+        f"renderer/oracle disagree: rendered={rendered_as_mermaid}, scanned={scanned_by_oracle} for:\n{md}"
     )
     return rendered_as_mermaid
 
@@ -253,14 +248,7 @@ def test_prose_backticks_ignore_every_fenced_block_not_just_mermaid():
     # body and used to manufacture nonsense advisory tokens (the fence
     # marker plus whatever code text followed it). Only genuine prose
     # back-ticks belong in this channel.
-    md = (
-        "Prose with `RealProseToken`.\n"
-        "\n"
-        "```python\n"
-        "def f():\n"
-        "    return `a` + `b`\n"
-        "```\n"
-    )
+    md = "Prose with `RealProseToken`.\n\n```python\ndef f():\n    return `a` + `b`\n```\n"
     c = extract_claims(md)
     assert c.prose_backticks == ["RealProseToken"]
 

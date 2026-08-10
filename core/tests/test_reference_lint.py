@@ -134,7 +134,7 @@ _REQUIRED_SECTIONS: dict[str, tuple[str, ...]] = {
         "## `detail` field by field",
         "### `import_edges[]`",
         "### `manifests[]`",
-        "### The `\"(external)\"` sentinel",
+        '### The `"(external)"` sentinel',
         "to_path",
         "git_ref",
     ),
@@ -184,11 +184,7 @@ def test_authored_file_exists_and_is_not_empty(relative_path: str):
 @pytest.mark.parametrize("relative_path", _ALL_FILES)
 def test_authored_file_contains_every_required_section_marker(relative_path: str):
     text = _read(relative_path)
-    missing = [
-        marker
-        for marker in _REQUIRED_SECTIONS[relative_path]
-        if marker not in text
-    ]
+    missing = [marker for marker in _REQUIRED_SECTIONS[relative_path] if marker not in text]
     assert not missing, f"core/{relative_path} is missing required markers: {missing}"
 
 
@@ -209,10 +205,5 @@ def test_authored_file_has_exactly_one_top_level_heading_and_starts_with_it(
 ):
     lines = _read(relative_path).split("\n")
     h1_lines = [line for line in lines if line.startswith("# ")]
-    assert len(h1_lines) == 1, (
-        f"core/{relative_path} must have exactly one '# ' heading, found "
-        f"{len(h1_lines)}"
-    )
-    assert lines[0].startswith("# "), (
-        f"core/{relative_path} must open with its '# ' title line"
-    )
+    assert len(h1_lines) == 1, f"core/{relative_path} must have exactly one '# ' heading, found {len(h1_lines)}"
+    assert lines[0].startswith("# "), f"core/{relative_path} must open with its '# ' title line"

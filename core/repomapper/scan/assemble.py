@@ -50,7 +50,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Tuple, Union
+from typing import Any, Union
 
 from .entrypoints import find_entrypoints
 from .fsutil import count_lines, is_binary
@@ -81,7 +81,7 @@ StrPath = Union[str, "os.PathLike[str]"]
 # (order matters: first match wins, most specific first) purely for
 # classification, not for deciding sensitivity -- that decision was already
 # made upstream.
-_CONFIG_FILE_KIND_PATTERNS: List[tuple] = [
+_CONFIG_FILE_KIND_PATTERNS: list[tuple] = [
     ("env", lambda name: name == ".env" or name.startswith(".env.")),
     ("pem", lambda name: name.lower().endswith(".pem")),
     ("ssh_key", lambda name: name == "id_rsa" or name.startswith("id_rsa.")),
@@ -111,7 +111,7 @@ def _config_file_kind(relpath: str) -> str:
     return "unknown"
 
 
-def _reshape_config_files(config_files_by_path: Dict[str, List[str]]) -> List[Dict[str, Any]]:
+def _reshape_config_files(config_files_by_path: dict[str, list[str]]) -> list[dict[str, Any]]:
     """Reshape secrets.py's ``{path: [keys]}`` into the schema's ``[{path, kind, keys}]``.
 
     See the module docstring's integration-note-3 section for the full
@@ -124,13 +124,11 @@ def _reshape_config_files(config_files_by_path: Dict[str, List[str]]) -> List[Di
     ]
 
 
-def _dedupe_sorted(items: List[str]) -> List[str]:
+def _dedupe_sorted(items: list[str]) -> list[str]:
     return sorted(set(items))
 
 
-def _collect_warnings(
-    manifests: List[Dict[str, Any]], edge_warnings: List[str]
-) -> List[str]:
+def _collect_warnings(manifests: list[dict[str, Any]], edge_warnings: list[str]) -> list[str]:
     """Fold every M1-M4 warnings shape into one flat, deduped, sorted list.
 
     Sources (see the module docstring's integration-note-1 section):
@@ -147,7 +145,7 @@ def _collect_warnings(
     Identical strings across sources (or repeated within one) are
     deduplicated; the result is sorted for deterministic output.
     """
-    collected: List[str] = list(edge_warnings)
+    collected: list[str] = list(edge_warnings)
     for manifest in manifests:
         collected.extend(manifest.get("warnings", []))
     return _dedupe_sorted(collected)
@@ -179,18 +177,16 @@ def _module_name_for(relpath: str) -> str:
     return parts[0]
 
 
-def _build_modules(files: List[str]) -> List[Dict[str, Any]]:
+def _build_modules(files: list[str]) -> list[dict[str, Any]]:
     """Group ``files`` into top-level module buckets (see ``_module_name_for``).
 
     Returns ``[{"name": module_name, "files": [sorted paths]}, ...]`` sorted
     by module name, each file list itself sorted.
     """
-    buckets: Dict[str, List[str]] = {}
+    buckets: dict[str, list[str]] = {}
     for relpath in files:
         buckets.setdefault(_module_name_for(relpath), []).append(relpath)
-    return [
-        {"name": name, "files": sorted(buckets[name])} for name in sorted(buckets)
-    ]
+    return [{"name": name, "files": sorted(buckets[name])} for name in sorted(buckets)]
 
 
 def _is_config_path(relpath: str, config_file_paths: Any) -> bool:
@@ -206,7 +202,7 @@ def _is_config_path(relpath: str, config_file_paths: Any) -> bool:
     return relpath in config_file_paths
 
 
-def build_detail(root: StrPath, ref: str, *, plain_dir: bool = False) -> Dict[str, Any]:
+def build_detail(root: StrPath, ref: str, *, plain_dir: bool = False) -> dict[str, Any]:
     """Assemble the full "detail" tier of ``repo-map.json`` for ``root`` at ``ref``.
 
     Orchestrates every M1-M4 scanner module in one deterministic pass:
@@ -283,7 +279,7 @@ def build_detail(root: StrPath, ref: str, *, plain_dir: bool = False) -> Dict[st
 
     modules = _build_modules(files)
 
-    file_records: List[Dict[str, Any]] = []
+    file_records: list[dict[str, Any]] = []
     for relpath in files:
         abs_path = root_path / relpath
         try:
@@ -359,21 +355,21 @@ def estimate_tokens(obj: Any) -> int:
     return len(json.dumps(obj)) // 4
 
 
-def _edge_counts_by_resolution(import_edges: List[Dict[str, Any]]) -> Dict[str, int]:
+def _edge_counts_by_resolution(import_edges: list[dict[str, Any]]) -> dict[str, int]:
     """Tally ``import_edges[]`` by ``resolution`` (resolved/unresolved/external).
 
     Lets an agent see the shape of the import graph (how much of it is
     solid vs. under-drawn, per design §3 C4) without loading the full
     ``import_edges[]`` detail list -- the entire point of a summary tier.
     """
-    counts: Dict[str, int] = {}
+    counts: dict[str, int] = {}
     for edge in import_edges:
         resolution = edge["resolution"]
         counts[resolution] = counts.get(resolution, 0) + 1
     return {resolution: counts[resolution] for resolution in sorted(counts)}
 
 
-def _language_loc_summary(languages: Dict[str, Dict[str, int]]) -> Dict[str, Dict[str, int]]:
+def _language_loc_summary(languages: dict[str, dict[str, int]]) -> dict[str, dict[str, int]]:
     """Pass through ``languages{}`` as-is for the summary tier.
 
     ``languages{}`` (from ``language_stats``) is already a compact
@@ -386,7 +382,7 @@ def _language_loc_summary(languages: Dict[str, Dict[str, int]]) -> Dict[str, Dic
     return languages
 
 
-def summarize(detail: Dict[str, Any]) -> Dict[str, Any]:
+def summarize(detail: dict[str, Any]) -> dict[str, Any]:
     """Produce the compact "summary" tier of ``repo-map.json`` from ``detail``.
 
     Required fields (Task 22's brief: "module list, entrypoints,
@@ -471,17 +467,16 @@ def summarize(detail: Dict[str, Any]) -> Dict[str, Any]:
 # estimate for the combined payload each step is being measured against.
 
 
-def _prune_file_minutiae(detail: Dict[str, Any]) -> Dict[str, Any]:
+def _prune_file_minutiae(detail: dict[str, Any]) -> dict[str, Any]:
     """Return a copy of ``detail`` with ``loc``/``size_bytes`` dropped from ``files[]``."""
     pruned = dict(detail)
     pruned["files"] = [
-        {k: v for k, v in record.items() if k not in ("loc", "size_bytes")}
-        for record in detail["files"]
+        {k: v for k, v in record.items() if k not in ("loc", "size_bytes")} for record in detail["files"]
     ]
     return pruned
 
 
-def _collapse_edges_to_module_counts(detail: Dict[str, Any]) -> Dict[str, Any]:
+def _collapse_edges_to_module_counts(detail: dict[str, Any]) -> dict[str, Any]:
     """Return a copy of ``detail`` with ``import_edges[]`` collapsed to per-module counts.
 
     Each edge's ``from_path``/``to_path`` is mapped to its top-level module
@@ -492,12 +487,10 @@ def _collapse_edges_to_module_counts(detail: Dict[str, Any]) -> Dict[str, Any]:
     under the synthetic target module ``"(external)"`` -- still counted,
     never silently dropped.
     """
-    counts: Dict[tuple, int] = {}
+    counts: dict[tuple, int] = {}
     for edge in detail["import_edges"]:
         from_module = _module_name_for(edge["from_path"])
-        to_module = (
-            _module_name_for(edge["to_path"]) if edge["to_path"] is not None else "(external)"
-        )
+        to_module = _module_name_for(edge["to_path"]) if edge["to_path"] is not None else "(external)"
         key = (from_module, to_module)
         counts[key] = counts.get(key, 0) + 1
     collapsed = [
@@ -509,19 +502,18 @@ def _collapse_edges_to_module_counts(detail: Dict[str, Any]) -> Dict[str, Any]:
     return pruned
 
 
-def _drop_stubs(detail: Dict[str, Any]) -> Dict[str, Any]:
+def _drop_stubs(detail: dict[str, Any]) -> dict[str, Any]:
     """Return a copy of ``detail`` with ``stubs[]`` cleared (count survives in ``summary``)."""
     pruned = dict(detail)
     pruned["stubs"] = []
     return pruned
 
 
-def _collapse_manifest_dependencies(detail: Dict[str, Any]) -> Dict[str, Any]:
+def _collapse_manifest_dependencies(detail: dict[str, Any]) -> dict[str, Any]:
     """Return a copy of ``detail`` with each manifest reduced to ``{path, ecosystem}``."""
     pruned = dict(detail)
     pruned["manifests"] = [
-        {"path": manifest["path"], "ecosystem": manifest["ecosystem"]}
-        for manifest in detail["manifests"]
+        {"path": manifest["path"], "ecosystem": manifest["ecosystem"]} for manifest in detail["manifests"]
     ]
     return pruned
 
@@ -537,9 +529,7 @@ _PRUNE_STEPS = [
 ]
 
 
-def prune(
-    detail: Dict[str, Any], summary: Dict[str, Any], max_tokens: int
-) -> Tuple[Dict[str, Any], bool, List[str]]:
+def prune(detail: dict[str, Any], summary: dict[str, Any], max_tokens: int) -> tuple[dict[str, Any], bool, list[str]]:
     """Progressively strip ``detail``-tier fields until under ``max_tokens``.
 
     Tries each step in ``_PRUNE_STEPS`` (see the section comment above for
@@ -585,7 +575,7 @@ def prune(
         step dropped (``[]`` when nothing was pruned).
     """
     current = detail
-    notes: List[str] = []
+    notes: list[str] = []
 
     if estimate_tokens({"summary": summary, "detail": current}) <= max_tokens:
         return current, False, []
@@ -599,9 +589,7 @@ def prune(
     return current, True, notes
 
 
-def build_map(
-    root: StrPath, ref: str, *, max_tokens: int, plain_dir: bool = False
-) -> Dict[str, Any]:
+def build_map(root: StrPath, ref: str, *, max_tokens: int, plain_dir: bool = False) -> dict[str, Any]:
     """Build the full two-tier map (detail + summary), pruned under ``max_tokens``.
 
     This is the map-building entry point Task 23's brief refers to: it

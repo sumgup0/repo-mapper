@@ -99,11 +99,26 @@ def test_prune_never_touches_summary_directly():
     unchanged regardless of how aggressively detail is pruned."""
     detail = {
         "files": [
-            {"path": f"f{i}.py", "lang": "python", "size_bytes": 100, "loc": 10, "is_test": False, "is_config": False, "is_entrypoint": False}
+            {
+                "path": f"f{i}.py",
+                "lang": "python",
+                "size_bytes": 100,
+                "loc": 10,
+                "is_test": False,
+                "is_config": False,
+                "is_entrypoint": False,
+            }
             for i in range(20)
         ],
         "import_edges": [
-            {"from_path": "a.py", "to_path": "b.py", "raw_specifier": "b", "lang": "python", "resolution": "resolved", "confidence": "high"}
+            {
+                "from_path": "a.py",
+                "to_path": "b.py",
+                "raw_specifier": "b",
+                "lang": "python",
+                "resolution": "resolved",
+                "confidence": "high",
+            }
             for _ in range(20)
         ],
         "languages": {"python": {"files": 20, "loc": 200}},
@@ -131,7 +146,7 @@ def test_prune_never_touches_summary_directly():
         "edge_counts": {"resolved": 20},
         "stub_count": 0,
     }
-    pruned_detail, truncation_applied, pruning_notes = prune(detail, summary, max_tokens=1)
+    _pruned_detail, truncation_applied, pruning_notes = prune(detail, summary, max_tokens=1)
     assert truncation_applied is True
     assert len(pruning_notes) > 0
     # summary itself is never returned/mutated by prune -- confirm the
@@ -145,7 +160,15 @@ def test_prune_collapses_edges_when_still_over_budget_after_dropping_minutiae():
     step documented in prune's docstring)."""
     detail = {
         "files": [
-            {"path": f"pkg/f{i}.py", "lang": "python", "size_bytes": 100, "loc": 10, "is_test": False, "is_config": False, "is_entrypoint": False}
+            {
+                "path": f"pkg/f{i}.py",
+                "lang": "python",
+                "size_bytes": 100,
+                "loc": 10,
+                "is_test": False,
+                "is_config": False,
+                "is_entrypoint": False,
+            }
             for i in range(30)
         ],
         "import_edges": [
@@ -179,7 +202,9 @@ def test_prune_collapses_edges_when_still_over_budget_after_dropping_minutiae():
     }
     # A tiny budget that survives loc/size_bytes removal but still needs the
     # edges collapsed.
-    pruned_detail, truncation_applied, pruning_notes = prune(detail, summary, max_tokens=5)
+    pruned_detail, truncation_applied, _pruning_notes = prune(detail, summary, max_tokens=5)
     assert truncation_applied is True
     # import_edges[] should no longer be the full per-edge list.
-    assert "import_edges" not in pruned_detail or len(pruned_detail.get("import_edges", [])) < len(detail["import_edges"])
+    assert "import_edges" not in pruned_detail or len(pruned_detail.get("import_edges", [])) < len(
+        detail["import_edges"]
+    )

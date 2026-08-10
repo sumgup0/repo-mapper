@@ -14,9 +14,7 @@ def test_not_implemented_error(tmp_path):
         "def handle():\n    raise NotImplementedError\n",
     )
     findings = find_stubs(tmp_path, ["src/handler.py"])
-    assert findings == [
-        {"path": "src/handler.py", "line": 2, "marker": "NotImplementedError"}
-    ]
+    assert findings == [{"path": "src/handler.py", "line": 2, "marker": "NotImplementedError"}]
 
 
 def test_not_implemented_error_with_message(tmp_path):
@@ -27,9 +25,7 @@ def test_not_implemented_error_with_message(tmp_path):
         "def handle():\n    raise NotImplementedError('later')\n",
     )
     findings = find_stubs(tmp_path, ["src/handler.py"])
-    assert findings == [
-        {"path": "src/handler.py", "line": 2, "marker": "NotImplementedError"}
-    ]
+    assert findings == [{"path": "src/handler.py", "line": 2, "marker": "NotImplementedError"}]
 
 
 def test_todo_and_fixme_are_separate_findings(tmp_path):

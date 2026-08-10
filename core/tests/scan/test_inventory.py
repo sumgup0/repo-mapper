@@ -1,7 +1,6 @@
 import subprocess
 
 import pytest
-
 from repomapper.scan.inventory import GitInventoryError, list_files
 
 
@@ -12,9 +11,7 @@ def _mkrepo(tmp_path):
     (tmp_path / "sub" / "b.py").write_text("y=2\n")
     (tmp_path / "node_modules").mkdir()
     (tmp_path / "node_modules" / "junk.js").write_text("//\n")
-    subprocess.run(
-        ["git", "add", "a.py", "sub/b.py"], cwd=tmp_path, check=True
-    )  # node_modules untracked
+    subprocess.run(["git", "add", "a.py", "sub/b.py"], cwd=tmp_path, check=True)  # node_modules untracked
     return tmp_path
 
 
@@ -29,9 +26,7 @@ def test_unicode_and_space_filename_round_trips(tmp_path):
     name = "naïve file.py"
     (tmp_path / name).write_text("x=1\n", encoding="utf-8")
     # Ensure git does not octal-escape the path (would break byte round-trip).
-    subprocess.run(
-        ["git", "config", "core.quotepath", "false"], cwd=tmp_path, check=True
-    )
+    subprocess.run(["git", "config", "core.quotepath", "false"], cwd=tmp_path, check=True)
     subprocess.run(["git", "add", name], cwd=tmp_path, check=True)
     assert list_files(tmp_path) == [name]
 

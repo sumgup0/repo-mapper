@@ -13,7 +13,7 @@ def test_non_python_source_files_produce_zero_edges_and_one_scope_warning(tmp_pa
     _write(tmp_path, "pkg/__init__.py", "")
     _write(tmp_path, "pkg/a.py", "import os\n")
     _write(tmp_path, "app.ts", "import { x } from './other';\n")
-    _write(tmp_path, "main.go", "package main\nimport \"fmt\"\n")
+    _write(tmp_path, "main.go", 'package main\nimport "fmt"\n')
     files = ["pkg/__init__.py", "pkg/a.py", "app.ts", "main.go"]
     module_map = build_module_map(files)
     edges, warnings = extract_edges(tmp_path, files, module_map)
@@ -23,13 +23,9 @@ def test_non_python_source_files_produce_zero_edges_and_one_scope_warning(tmp_pa
     assert all(not e["from_path"].endswith((".ts", ".go")) for e in edges)
     assert any(e["from_path"] == "pkg/a.py" for e in edges)
 
-    scope_notes = [
-        w for w in warnings if "cross-language import resolution" in w
-    ]
+    scope_notes = [w for w in warnings if "cross-language import resolution" in w]
     assert len(scope_notes) == 1
-    assert scope_notes == [
-        "cross-language import resolution not implemented (python only, v1 scope)"
-    ]
+    assert scope_notes == ["cross-language import resolution not implemented (python only, v1 scope)"]
 
 
 def test_all_python_repo_has_no_scope_warning(tmp_path):
@@ -37,7 +33,7 @@ def test_all_python_repo_has_no_scope_warning(tmp_path):
     _write(tmp_path, "pkg/a.py", "import os\n")
     files = ["pkg/__init__.py", "pkg/a.py"]
     module_map = build_module_map(files)
-    edges, warnings = extract_edges(tmp_path, files, module_map)
+    _edges, warnings = extract_edges(tmp_path, files, module_map)
     assert warnings == []
 
 
@@ -60,7 +56,7 @@ def test_non_source_non_python_files_do_not_trigger_scope_warning(tmp_path):
         "pyproject.toml",
     ]
     module_map = build_module_map(files)
-    edges, warnings = extract_edges(tmp_path, files, module_map)
+    _edges, warnings = extract_edges(tmp_path, files, module_map)
     assert warnings == []
 
 
@@ -74,6 +70,4 @@ def test_scope_warning_present_even_when_non_python_files_have_no_imports(tmp_pa
     module_map = build_module_map(files)
     edges, warnings = extract_edges(tmp_path, files, module_map)
     assert edges == []
-    assert warnings == [
-        "cross-language import resolution not implemented (python only, v1 scope)"
-    ]
+    assert warnings == ["cross-language import resolution not implemented (python only, v1 scope)"]

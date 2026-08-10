@@ -83,9 +83,7 @@ def test_valid_citation_exits_zero_and_writes_ok_report(tmp_path):
     guide_md.write_text("<!-- src: core/a.py -->\n", encoding="utf-8")
 
     report_path = tmp_path / "coverage-oracle.json"
-    result = _run_cli(
-        [str(guide_md), str(repo_map_path), "--report", str(report_path)]
-    )
+    result = _run_cli([str(guide_md), str(repo_map_path), "--report", str(report_path)])
 
     assert result.returncode == 0, f"stderr: {result.stderr}"
     assert report_path.exists()
@@ -104,16 +102,12 @@ def test_fabricated_citation_exits_nonzero_and_reports_failure(tmp_path):
     guide_md.write_text("<!-- src: core/does_not_exist.py -->\n", encoding="utf-8")
 
     report_path = tmp_path / "coverage-oracle.json"
-    result = _run_cli(
-        [str(guide_md), str(repo_map_path), "--report", str(report_path)]
-    )
+    result = _run_cli([str(guide_md), str(repo_map_path), "--report", str(report_path)])
 
     assert result.returncode != 0
     assert "core/does_not_exist.py" in result.stderr
     # Framing must be unambiguous: these are fabricated/unresolved refs.
-    assert (
-        "fabricat" in result.stderr.lower() or "unresolved" in result.stderr.lower()
-    )
+    assert "fabricat" in result.stderr.lower() or "unresolved" in result.stderr.lower()
 
     report = json.loads(report_path.read_bytes().decode("utf-8"))
     assert report["ok"] is False
@@ -128,9 +122,7 @@ def test_soft_flags_printed_as_warnings_to_stderr_but_exit_zero(tmp_path):
     guide_md.write_text("The `SomeConcept` is prose.\n", encoding="utf-8")
 
     report_path = tmp_path / "coverage-oracle.json"
-    result = _run_cli(
-        [str(guide_md), str(repo_map_path), "--report", str(report_path)]
-    )
+    result = _run_cli([str(guide_md), str(repo_map_path), "--report", str(report_path)])
 
     assert result.returncode == 0, f"stderr: {result.stderr}"
     assert "SomeConcept" in result.stderr
@@ -148,9 +140,7 @@ def test_report_json_is_utf8_with_trailing_newline(tmp_path):
     guide_md.write_text("<!-- src: core/a.py -->\n", encoding="utf-8")
 
     report_path = tmp_path / "coverage-oracle.json"
-    result = _run_cli(
-        [str(guide_md), str(repo_map_path), "--report", str(report_path)]
-    )
+    result = _run_cli([str(guide_md), str(repo_map_path), "--report", str(report_path)])
     assert result.returncode == 0, f"stderr: {result.stderr}"
 
     raw = report_path.read_bytes()
@@ -256,9 +246,7 @@ def test_oracles_own_report_passed_as_repo_map_exits_two(tmp_path):
     # coverage-oracle.json is deposited right next to repo-map.json, so this
     # is a one-character command-line slip away. Previously: KeyError
     # traceback.
-    _assert_rejected_as_invalid_map(
-        tmp_path, json.dumps({"hard_failures": [], "soft_flags": [], "ok": True})
-    )
+    _assert_rejected_as_invalid_map(tmp_path, json.dumps({"hard_failures": [], "soft_flags": [], "ok": True}))
 
 
 # --- Encoding robustness -----------------------------------------------------

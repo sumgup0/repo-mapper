@@ -33,9 +33,7 @@ def test_pyproject_toml_optional_dependency_extras_are_declared(tmp_path):
 def test_pyproject_toml_pep735_dependency_groups_are_declared(tmp_path):
     """PEP 735 `[dependency-groups]` is the newer spelling of the same idea."""
     (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname = "demo"\ndependencies = ["click"]\n\n'
-        "[dependency-groups]\n"
-        'test = ["pytest", "coverage"]\n',
+        '[project]\nname = "demo"\ndependencies = ["click"]\n\n[dependency-groups]\ntest = ["pytest", "coverage"]\n',
         encoding="utf-8",
     )
     m = parse_manifest(tmp_path, "pyproject.toml")
@@ -57,9 +55,7 @@ def test_optional_dependency_groups_tolerate_junk_shapes(tmp_path):
     """A group whose value is not a list of strings must not raise -- the
     same never-raise contract the rest of this parser holds to."""
     (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname = "demo"\ndependencies = ["click"]\n\n'
-        "[project.optional-dependencies]\n"
-        'weird = "not-a-list"\n',
+        '[project]\nname = "demo"\ndependencies = ["click"]\n\n[project.optional-dependencies]\nweird = "not-a-list"\n',
         encoding="utf-8",
     )
     m = parse_manifest(tmp_path, "pyproject.toml")

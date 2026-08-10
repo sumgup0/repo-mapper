@@ -21,7 +21,7 @@ split unusually, dotted keys, etc.) the way a real parser can.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List
+from typing import Any
 
 from .manifests import strip_dependency_name
 
@@ -37,7 +37,7 @@ _FALLBACK_WARNING = "TOML parsed without tomllib (best-effort)"
 _NON_DEPENDENCY_KEYS = frozenset({"python"})
 
 
-def _empty_toml_result(relpath: str, ecosystem: str) -> Dict[str, Any]:
+def _empty_toml_result(relpath: str, ecosystem: str) -> dict[str, Any]:
     return {
         "path": relpath,
         "ecosystem": ecosystem,
@@ -46,7 +46,7 @@ def _empty_toml_result(relpath: str, ecosystem: str) -> Dict[str, Any]:
     }
 
 
-def _names_from_table(table: Any) -> List[str]:
+def _names_from_table(table: Any) -> list[str]:
     """Return dependency names from a TOML table mapping name -> version/spec.
 
     Works whether values are plain version strings (``click = "^8.0"``) or
@@ -56,10 +56,10 @@ def _names_from_table(table: Any) -> List[str]:
     """
     if not isinstance(table, dict):
         return []
-    return [name for name in table.keys() if name not in _NON_DEPENDENCY_KEYS]
+    return [name for name in table if name not in _NON_DEPENDENCY_KEYS]
 
 
-def _names_from_pep508_array(entries: Any) -> List[str]:
+def _names_from_pep508_array(entries: Any) -> list[str]:
     """Return bare dependency names from a PEP 621 ``dependencies = [...]`` array."""
     if not isinstance(entries, list):
         return []
@@ -72,7 +72,7 @@ def _names_from_pep508_array(entries: Any) -> List[str]:
     return names
 
 
-def _names_from_grouped_arrays(groups: Any) -> List[str]:
+def _names_from_grouped_arrays(groups: Any) -> list[str]:
     """Return bare names from a ``{group: [requirement, ...]}`` mapping.
 
     The shape shared by PEP 621 ``[project.optional-dependencies]`` and PEP
@@ -88,13 +88,13 @@ def _names_from_grouped_arrays(groups: Any) -> List[str]:
     """
     if not isinstance(groups, dict):
         return []
-    names: List[str] = []
+    names: list[str] = []
     for entries in groups.values():
         names.extend(_names_from_pep508_array(entries))
     return names
 
 
-def _parse_pyproject_with_tomllib(text: str, relpath: str) -> Dict[str, Any]:
+def _parse_pyproject_with_tomllib(text: str, relpath: str) -> dict[str, Any]:
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
@@ -136,7 +136,7 @@ def _parse_pyproject_with_tomllib(text: str, relpath: str) -> Dict[str, Any]:
     }
 
 
-def _parse_cargo_with_tomllib(text: str, relpath: str) -> Dict[str, Any]:
+def _parse_cargo_with_tomllib(text: str, relpath: str) -> dict[str, Any]:
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
@@ -176,9 +176,7 @@ _TABLE_KEY_RE = re.compile(r"^\s*([A-Za-z0-9_-]+)\s*=", re.MULTILINE)
 
 def _table_body(text: str, section_name: str) -> str:
     """Return the text between a ``[section_name]`` header and the next header."""
-    pattern = re.compile(
-        r"^\s*\[\s*" + re.escape(section_name) + r"\s*\]\s*$", re.MULTILINE
-    )
+    pattern = re.compile(r"^\s*\[\s*" + re.escape(section_name) + r"\s*\]\s*$", re.MULTILINE)
     match = pattern.search(text)
     if not match:
         return ""
@@ -188,7 +186,7 @@ def _table_body(text: str, section_name: str) -> str:
     return text[start:end]
 
 
-def _names_from_dep_array_fallback(text: str) -> List[str]:
+def _names_from_dep_array_fallback(text: str) -> list[str]:
     names = []
     for array_match in _DEP_ARRAY_RE.finditer(text):
         for quoted in _QUOTED_STRING_RE.finditer(array_match.group(1)):
@@ -198,7 +196,7 @@ def _names_from_dep_array_fallback(text: str) -> List[str]:
     return names
 
 
-def _names_from_table_fallback(body: str) -> List[str]:
+def _names_from_table_fallback(body: str) -> list[str]:
     names = []
     for key_match in _TABLE_KEY_RE.finditer(body):
         key = key_match.group(1)
@@ -207,7 +205,7 @@ def _names_from_table_fallback(body: str) -> List[str]:
     return names
 
 
-def _parse_pyproject_fallback(text: str, relpath: str) -> Dict[str, Any]:
+def _parse_pyproject_fallback(text: str, relpath: str) -> dict[str, Any]:
     names = set(_names_from_dep_array_fallback(text))
     names.update(_names_from_table_fallback(_table_body(text, "tool.poetry.dependencies")))
     return {
@@ -220,7 +218,7 @@ def _parse_pyproject_fallback(text: str, relpath: str) -> Dict[str, Any]:
     }
 
 
-def _parse_cargo_fallback(text: str, relpath: str) -> Dict[str, Any]:
+def _parse_cargo_fallback(text: str, relpath: str) -> dict[str, Any]:
     names = set(_names_from_table_fallback(_table_body(text, "dependencies")))
     return {
         "path": relpath,
@@ -232,7 +230,7 @@ def _parse_cargo_fallback(text: str, relpath: str) -> Dict[str, Any]:
     }
 
 
-def parse_pyproject_toml(text: str, relpath: str) -> Dict[str, Any]:
+def parse_pyproject_toml(text: str, relpath: str) -> dict[str, Any]:
     """Parse a ``pyproject.toml`` into the standard manifest record shape.
 
     Reads PEP 621 ``[project].dependencies`` (an array of PEP 508 strings,
@@ -250,7 +248,7 @@ def parse_pyproject_toml(text: str, relpath: str) -> Dict[str, Any]:
     return _parse_pyproject_fallback(text, relpath)
 
 
-def parse_cargo_toml(text: str, relpath: str) -> Dict[str, Any]:
+def parse_cargo_toml(text: str, relpath: str) -> dict[str, Any]:
     """Parse a ``Cargo.toml`` into the standard manifest record shape.
 
     Reads the ``[dependencies]`` table (keys are bare crate names, whether

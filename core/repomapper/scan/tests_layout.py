@@ -15,11 +15,12 @@ test file.
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Union
+from typing import Any, Union
 
-StrPath = Union[str, "os.PathLike[str]"]  # noqa: F821
+StrPath = Union[str, "os.PathLike[str]"]
 
 # Directory *segment* names that mark a path as living under a test
 # directory, matched at any depth (e.g. "tests/test_foo.py",
@@ -54,11 +55,7 @@ def is_test_file(relpath: str) -> bool:
     re-implementing the pattern set.
     """
     name = Path(relpath).name
-    return bool(
-        _PY_TEST_FILE_RE.match(name)
-        or _GO_TEST_FILE_RE.match(name)
-        or _JS_TEST_FILE_RE.match(name)
-    )
+    return bool(_PY_TEST_FILE_RE.match(name) or _GO_TEST_FILE_RE.match(name) or _JS_TEST_FILE_RE.match(name))
 
 
 def is_test_dir_path(relpath: str) -> bool:
@@ -78,7 +75,7 @@ def is_test_dir_path(relpath: str) -> bool:
     return any(segment in _TEST_DIR_SEGMENTS for segment in segments)
 
 
-def _test_dirs_in(files: List[str]) -> List[str]:
+def _test_dirs_in(files: list[str]) -> list[str]:
     """Return the set of recognized test-directory segment names present in ``files``."""
     found = set()
     for relpath in files:
@@ -89,28 +86,26 @@ def _test_dirs_in(files: List[str]) -> List[str]:
     return sorted(found)
 
 
-def _has_python_test_files(test_files: List[str]) -> bool:
+def _has_python_test_files(test_files: list[str]) -> bool:
     return any(Path(p).name.endswith(".py") for p in test_files)
 
 
-def _has_go_test_files(test_files: List[str]) -> bool:
+def _has_go_test_files(test_files: list[str]) -> bool:
     return any(_GO_TEST_FILE_RE.match(Path(p).name) for p in test_files)
 
 
-def _pypi_manifests(manifests: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _pypi_manifests(manifests: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [m for m in manifests if m.get("ecosystem") == "pypi" or m.get("ecosystem") == "pip"]
 
 
-def _declared_deps(manifests: List[Dict[str, Any]]) -> set:
+def _declared_deps(manifests: list[dict[str, Any]]) -> set:
     deps: set = set()
     for manifest in manifests:
         deps.update(manifest.get("declared_dependencies", []))
     return deps
 
 
-def _infer_frameworks(
-    files: List[str], test_files: List[str], manifests: List[Dict[str, Any]]
-) -> List[str]:
+def _infer_frameworks(files: list[str], test_files: list[str], manifests: list[dict[str, Any]]) -> list[str]:
     frameworks: set = set()
     all_deps = _declared_deps(manifests)
 
@@ -142,9 +137,7 @@ def _infer_frameworks(
     return sorted(frameworks)
 
 
-def detect_test_layout(
-    root: StrPath, files: List[str], manifests: List[Dict[str, Any]]
-) -> Dict[str, Any]:
+def detect_test_layout(root: StrPath, files: list[str], manifests: list[dict[str, Any]]) -> dict[str, Any]:
     """Detect test directories, test files, and frameworks across ``files``.
 
     Args:
