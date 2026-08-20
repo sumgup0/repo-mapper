@@ -5,6 +5,12 @@
 [tool.ruff]
 line-length = 120
 target-version = "py39"
+# docs/ holds historical plan and design documents whose embedded python
+# snippets are records of what was written, not code. ruff format (0.16.x,
+# observed 2026-08-19) reformats python code blocks inside markdown files,
+# which would churn those records; exclude the tree so the unscoped
+# `ruff format --check` gate stays runnable as written.
+extend-exclude = ["docs"]
 
 [tool.ruff.lint]
 select = ["B", "C4", "E", "F", "I", "RUF", "SIM", "UP"]

@@ -1,0 +1,72 @@
+# The gate set the playbook already requires by hand, automated. Two real
+# bugs reached v1 acceptance because every gate was manual; this workflow runs
+# the same commands on every PR and on main.
+#
+# Version pins are deliberate:
+# - ruff 0.16.3: the version the repo is verified clean under (2026-08-19).
+#   ruff format's output changes across minors, so an unpinned ruff turns
+#   upstream releases into CI breakage.
+# - mypy 1.15.0: current mypy dropped --python-version 3.9 targeting; 1.15.0
+#   is the pin the playbook's manual gate already uses.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ruff==0.16.3
+      - run: ruff check .
+      - run: ruff format --check .
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 3.9 is the runtime floor (design D8) and the config most likely
+          # to break unnoticed: development happens on newer interpreters,
+          # and tomllib/stdlib_module_names only exist from 3.10/3.11.
+          - { os: ubuntu-latest, python: "3.9" }
+          - { os: ubuntu-latest, python: "3.12" }
+          # Windows is the primary development OS; path handling differences
+          # are the risk this leg exists for.
+          - { os: windows-latest, python: "3.12" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+
+  mypy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install mypy==1.15.0
+      # Checking against 3.9 rather than the runner's interpreter is the
+      # point - see the [tool.mypy] comment in pyproject.toml.
+      - run: mypy core/repomapper core/scripts --python-version 3.9
+
+  plugin-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm install -g @anthropic-ai/claude-code
+      - run: claude plugin validate .
