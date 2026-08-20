@@ -203,9 +203,10 @@ data and not a quality problem. A consumer walking this array must treat `null`
 as "no target file", never as invalid.
 
 **v1 scope.** Only Python edges resolve, via `ast`. Every other language's
-cross-file specifiers are reported `unresolved` or `external`, never guessed.
-Say so in the guide's Known limitations rather than letting a reader assume the
-graph is complete.
+source files are not processed for edges at all - their specifiers are absent
+from this array, not present as `unresolved` - and `warnings[]` carries one
+run-level entry noting the omission. Never guessed. Say so in the guide's Known
+limitations rather than letting a reader assume the graph is complete.
 
 ### The `"(external)"` sentinel
 

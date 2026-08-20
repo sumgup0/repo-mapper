@@ -271,7 +271,8 @@ that are real mistakes, and report the rest as advisories.
 
 - v1 resolves import edges for **Python only**, via `ast`. Every other language
   gets file tree, parsed manifests, and entrypoints - its cross-file edges are
-  reported `unresolved` or `external`, never guessed.
+  **not extracted at all** (they are absent from `import_edges[]`, not reported
+  as `unresolved`), and a run-level warning says so. Never guessed.
 - An edge with no file target is not one thing. `external` is stdlib,
   `third_party` is a package the repository declares in its own manifests, and
   `unresolved` means **nothing accounts for it**. Report them separately: a

@@ -11,8 +11,9 @@ states only what differs.
 
 The defining constraint of this archetype: **inter-package edges are the thing a
 reader most wants and the thing v1 can least verify.** Only Python edges resolve;
-every other language's cross-package specifier is reported `unresolved` or
-`external`. Everything below is shaped by that fact.
+every other language's cross-package specifiers are not extracted at all (absent
+from `import_edges[]`, with a run-level warning). Everything below is shaped by
+that fact.
 
 ---
 

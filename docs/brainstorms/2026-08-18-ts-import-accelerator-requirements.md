@@ -1,0 +1,358 @@
+---
+date: 2026-08-18
+topic: ts-import-accelerator
+status: decided 2026-08-19 - phase A approved for planning; phase B deferred
+---
+
+# TypeScript import edges via an optional tree-sitter accelerator
+
+## Summary
+
+Add an optional, runtime-detected accelerator that lets the scanner extract and
+resolve TypeScript/TSX import edges with the same under-draw guarantee the
+Python `ast` path has today. The stdlib-only floor stays exactly as it is: when
+the accelerator is absent, TypeScript files are still never processed for edges
+and the map says so. Extraction (needs tree-sitter) is deliberately separated
+from resolution (pure stdlib, against the scanned file list), so the resolver is
+the reusable seam and tree-sitter is only the specifier source.
+
+---
+
+## Problem Frame
+
+The scanner resolves import edges for Python only. Every non-Python source file
+is skipped for edge extraction entirely - not "reported as `unresolved`", as
+several reference docs claimed until today, but simply absent from
+`import_edges[]`, with one run-level warning. For a TypeScript repository the
+guide therefore has a file tree, parsed `package.json` manifests, entrypoints,
+and no cross-file structure at all - and the monorepo archetype names
+inter-package edges as "the thing a reader most wants".
+
+TypeScript is a common target.
+The design ruled out regex-guessed edges to protect the under-draw
+guarantee (`core/playbook/roadmap.md`, "Not on this roadmap at all"), and left
+exactly one door open: an optional, runtime-detected accelerator with the
+`ast`/regex path as the floor (design D8). This document is the scoping of that
+door - what it takes, what it costs, where it plugs in - not a reversal of the
+ruling.
+
+Verified in this scan (2026-08-18):
+
+- `extract_edges()` in `core/repomapper/scan/imports_py.py` skips every file
+  whose `detect_language()` is not `"python"`; the only TS-related output is the
+  single `_CROSS_LANGUAGE_SCOPE_WARNING`.
+- The schema and the stdlib validator accept any string for `lang`; the
+  `resolution` enum (`resolved`/`unresolved`/`external`/`third_party`) and
+  `confidence` enum (`high`/`low`) need no change for TS edges.
+- The oracle validates references by file path and by the Python dotted-module
+  map; it does not read `import_edges[]`, so TS edges do not affect it.
+- `tool_versions` is documented as "what the OUTPUT actually depended on"
+  (`core/scripts/build_repo_map.py`), which is the correct hook for recording
+  accelerator provenance.
+- `_parse_package_json` collects `dependencies` + `devDependencies` names only
+  (no `name`, `main`, `exports`, `peerDependencies`), and `_third_party_names`
+  filters to `pypi`/`pip` ecosystems.
+- No tsconfig handling exists anywhere in `core/repomapper`.
+
+Spike (throwaway, scratchpad, Python 3.12, `tree-sitter` 0.26.0 +
+`tree-sitter-typescript` 0.23.2, grammar ABI 14): a ~25-line tree-sitter query
+extracts every specifier form - static `import`, `export ... from`,
+`export * from`, `require("x")`, dynamic `import("x")`, `import type`,
+`node:fs` - and correctly ignores an import inside a comment and one inside a
+string literal. That is precisely the false-positive class that got regex
+declined, and a real parser removes it.
+
+---
+
+## Actors
+
+- A1. Guide author (LLM run driving the phases): consumes `import_edges[]`,
+  `warnings[]`, `tool_versions` to draw arrows and write Known limitations.
+- A2. Repository owner running the plugin: decides whether to install the
+  optional packages into the interpreter the plugin invokes as `python`.
+- A3. Scanner (`build_repo_map.py`): detects the accelerator, extracts,
+  resolves, records provenance; never fails a run because the accelerator is
+  missing, mismatched, or broken.
+
+---
+
+## Requirements
+
+**Floor and detection**
+
+- R1. tree-sitter stays optional. Runtime code imports it only inside a guarded
+  detection step; a missing or unimportable package yields "accelerator
+  unavailable" plus a reason, never an exception. `core/repomapper` remains
+  importable and every existing test passes on an interpreter with no
+  tree-sitter installed.
+- R2. Detection is version-gated, not merely presence-gated: the accelerator is
+  used only when the installed `tree-sitter` and `tree-sitter-typescript`
+  versions fall inside a tested range recorded in code. Outside that range (or on
+  a grammar/core ABI load failure) the accelerator is reported unavailable with
+  the version and reason in `warnings[]`. Rationale: py-tree-sitter has shipped
+  breaking API changes in 0.25 (query API rewritten) and 0.26 (methods removed);
+  a presence check alone would crash the run on the next major.
+- R3. When TS/TSX files are in the scanned set and the accelerator is
+  unavailable, `warnings[]` carries one run-level entry naming the missing
+  accelerator and stating that TypeScript edges were not extracted (replacing
+  the current generic cross-language warning for that language). Other
+  non-Python languages keep the generic warning.
+- R4. A `--no-accelerators` flag on `build_repo_map.py` forces the floor path,
+  so a floor-only map is reproducible on a machine that has the packages (tests,
+  gold-standard comparisons, bisecting a difference).
+
+**Provenance and determinism**
+
+- R5. When the accelerator ran, `tool_versions` records the versions of both
+  packages (e.g. `tree_sitter`, `tree_sitter_typescript`); when it did not, the
+  keys are absent. Two maps of the same ref that differ only by accelerator
+  presence must be distinguishable from their envelope alone.
+- R6. Output is deterministic for a fixed input and fixed accelerator versions:
+  edges sorted by `(from_path, raw_specifier)` exactly as Python edges are, and
+  the resolver never consults the filesystem beyond the scanned file list.
+
+**Extraction (accelerator side)**
+
+- R7. Files whose `detect_language()` is `"typescript"` (`.ts`, `.tsx`; `.d.ts`
+  included since it is a `.ts` file) are parsed with the TypeScript grammar for
+  `.ts` and the TSX grammar for `.tsx`. Specifiers are taken only from real
+  syntax nodes: static `import ... from "s"`, side-effect `import "s"`,
+  `export ... from "s"`, `export * from "s"`, `require("s")` with a single
+  string-literal argument, and dynamic `import("s")` with a string literal.
+  Non-literal specifiers (template literals, variables) produce no edge.
+- R8. `raw_specifier` is the string exactly as written (`"./lib/b.js"`,
+  `"@scope/pkg/sub"`), `lang` is `"typescript"`, one edge per statement (not
+  per imported name - TS has no `from x import a, b` submodule ambiguity to
+  encode; a per-name split would invent granularity the Python side has for a
+  Python-specific reason).
+- R9. A file whose tree contains parse errors still contributes the specifiers
+  found in well-formed import nodes, and gets a per-file warning ("parse errors,
+  imports may be incomplete") - the same shape as the Python `SyntaxError`
+  warning, but not a full skip, because tree-sitter's error recovery keeps
+  intact import statements intact.
+- R10. Type-only imports (`import type`, `export type ... from`) are edges like
+  any other. They are erased at runtime, but the guide describes architecture,
+  and a type dependency is a dependency. No new schema field in this phase.
+
+**Resolution (stdlib side) - phase A**
+
+- R11. Relative specifiers (`./`, `../`) resolve against the importing file's
+  directory using TypeScript's documented probe order, restricted to the scanned
+  file list: the exact path when it names a scanned file; then `<spec>.ts`,
+  `.tsx`, `.d.ts`; then `<spec>/index.ts`, `index.tsx`, `index.d.ts`. A written
+  `.js`/`.jsx`/`.mjs`/`.cjs` extension is also tried as its `.ts`/`.tsx`/`.mts`/
+  `.cts` sibling (TS ESM convention) before the literal `.js` file. First hit
+  in that order is `resolved`/`high`. No hit is `unresolved`/`high` - a relative
+  path that names nothing in the repo is a genuine finding, never `external`.
+- R12. Bare specifiers are classified, never resolved to a file, in phase A:
+  `node:*` or a top-level name in a hand-maintained Node builtin set is
+  `external`/`high`; a top-level package name (with `@scope/name` kept intact
+  and any subpath stripped) that appears in the `declared_dependencies` of any
+  scanned npm manifest is `third_party`/`high`; anything else is
+  `unresolved`/`high`. This is the existing one-directional manifest-evidence
+  rule with the ecosystem filter widened to `npm` for TS edges (npm names match
+  import names exactly, so it is stronger evidence than the PyPI case).
+- R13. Case matters: the file list is exact-case and a specifier that differs
+  only in case is `unresolved` (it would fail on a case-sensitive host anyway).
+
+**Resolution - phase B (monorepo payoff; separately approvable)**
+
+- R14. Workspace package resolution: a bare specifier equal to the `name` of a
+  scanned `package.json` resolves to that package's entry file when the entry
+  (`exports["."]` string or its `types`/`import`/`default` string, else `types`,
+  `module`, `main`) names a scanned file, applying R11's extension mapping.
+  `resolved`/`high`. Subpath and wildcard `exports` stay `third_party` (the
+  package is declared) or `unresolved`.
+- R15. `tsconfig.json` `paths`/`baseUrl` resolution: for each importing file the
+  nearest ancestor `tsconfig.json` (following `extends`, JSONC tolerated -
+  comments and trailing commas stripped) supplies alias patterns; a specifier
+  matching exactly one pattern that maps to exactly one scanned file (via R11's
+  probe order) is `resolved` at `low` confidence (dashed); promotion to `high`
+  requires measured evidence on real repos (decided 2026-08-19, was Q2).
+  Any tsconfig that fails to parse or whose `extends` target is not in the
+  scanned set disables alias resolution for files it governs, with a warning.
+
+**Docs and contract**
+
+- R16. `core/reference/repo-map-schema.md`, `core/reference/honesty-rules.md`,
+  `core/reference/archetype-monorepo.md`, `core/playbook/roadmap.md` and the
+  guide-facing Known-limitations guidance describe the two-tier reality: Python
+  always; TypeScript only when the map's `tool_versions` shows the accelerator;
+  everything else not extracted. (The wrong "reported as unresolved/external"
+  wording was corrected on 2026-08-18 independent of this feature.)
+- R17. `skills/repo-mapper/SKILL.md` and README tell A2 how to enable it: install
+  the two packages into the interpreter that runs `python` for the plugin, and
+  how to tell from a map whether it was active. When a scan of a repo containing
+  TS/TSX files ran without the accelerator, the guide author (A1) surfaces the
+  install option to the user, stating the caveats honestly: requires Python
+  >=3.10 on that interpreter, only the pinned tested versions activate (anything
+  newer degrades to the floor with a warning), and edges cover TypeScript only
+  (decided 2026-08-19, was Q4). The plugin never runs the install itself: no new
+  pre-approved permission and no `uv run --with` path in the plugin flow (the
+  permission comment in SKILL.md explains why interpreter-level allowlists are
+  avoided).
+
+---
+
+## Acceptance Examples
+
+- AE1. **Covers R1, R3.** Given a repo with `src/a.ts` importing `./b` and no
+  tree-sitter installed, when the scan runs, `import_edges[]` contains no
+  typescript edges, `warnings[]` contains the accelerator-missing entry, and
+  `tool_versions` has no tree-sitter keys.
+- AE2. **Covers R2.** Given tree-sitter installed at a version outside the tested
+  range, when the scan runs, the result is identical to AE1 except the warning
+  names the installed version and the range.
+- AE3. **Covers R7, R11.** Given `src/a.ts` with `import { x } from "./lib/b.js"`
+  and scanned files `src/lib/b.ts`, when the accelerator runs, one edge
+  `{from_path: "src/a.ts", to_path: "src/lib/b.ts", raw_specifier: "./lib/b.js",
+  lang: "typescript", resolution: "resolved", confidence: "high"}` is emitted.
+- AE4. **Covers R7.** Given a file containing `// import x from "./ghost"` and
+  `const s = 'import y from "./ghost2"'`, no edge references `./ghost` or
+  `./ghost2`.
+- AE5. **Covers R11.** Given `import "./missing"` and no matching scanned file,
+  the edge is `unresolved`/`high` with `to_path: null`.
+- AE6. **Covers R12.** Given `import fs from "node:fs"`, `import z from "zod"`
+  with `zod` in a scanned `package.json`'s dependencies, and `import q from
+  "left-pad"` declared nowhere: edges are `external`, `third_party`,
+  `unresolved` respectively, all `to_path: null`.
+- AE7. **Covers R4, R5, R6.** Given the packages installed, running with and
+  without `--no-accelerators` yields two maps whose only differences are the
+  typescript edges, the TS-related warning, and the `tool_versions` keys.
+- AE8. **Covers R9.** Given a `.ts` file with a syntax error after three valid
+  imports, the three edges are emitted and a per-file warning is recorded.
+- AE9. **Covers R14.** (Phase B) Given `packages/core/package.json` with
+  `name: "@acme/core"`, `main: "src/index.ts"`, and `packages/api/src/x.ts`
+  importing `"@acme/core"`, the edge resolves to `packages/core/src/index.ts`.
+
+---
+
+## Success Criteria
+
+- On the owner's TS monorepo, a scan with the accelerator produces resolved
+  intra-package edges for every relative import (phase A) and inter-package
+  edges for workspace imports (phase B), with zero edges pointing at a file the
+  import could not actually reach - checked by hand on a sample, the same way
+  the Python side was accepted.
+- A scan without the accelerator is unchanged from today except for the more
+  specific warning text; the full existing test suite passes on a bare
+  interpreter.
+- A guide author reading only the map can state, in Known limitations, exactly
+  which languages' edges are present and why.
+- Planning does not need to invent: the plug point, the resolution order, the
+  classification rules, the provenance fields, and the phase split are all
+  decided here.
+
+---
+
+## Scope Boundaries
+
+- JavaScript/JSX edges: not in this scope. The same resolver would serve, but it
+  needs a third package (`tree-sitter-javascript`, also >=3.10), and JS
+  resolution semantics without a tsconfig are looser. Revisit after phase A
+  lands and is measured.
+- No `.vue`/`.svelte`/`.astro` single-file components, no `import.meta.glob`,
+  no bundler-specific aliases outside tsconfig, no `paths` wildcards mapping to
+  multiple candidate directories beyond first-unique-hit.
+- No execution of anything from the scanned repository (no `node`, not the
+  repo's own `typescript` package). See Key Decisions.
+- No new schema field for import kind (type-only, dynamic, require). If a guide
+  needs it, that is a schema change to propose separately.
+- No hand-written TS lexer as a stdlib fallback. Same risk class as the declined
+  regex path; the floor for TS stays "not extracted".
+- No change to Python edge behavior, the oracle, the renderer, or truncation.
+- `peerDependencies`/`optionalDependencies` in `package.json` are not read today
+  and are not added by this scope; if wanted it is a one-line manifest change
+  to propose on its own.
+
+---
+
+## Key Decisions
+
+- Tree-sitter, not a Node/TypeScript-compiler resolver: `ts.resolveModuleName`
+  would be the only fully faithful resolver (exports maps, project references),
+  but it means running the scanned repository's `node_modules` code, needs
+  `node`, varies by TS version, and contradicts "not a language server" and
+  honesty rule 1. Rejected; recorded so it is not re-proposed.
+- Extraction and resolution are separate modules with a plain data seam
+  ("list of (from_path, raw_specifier)" in, edges out). The resolver is
+  stdlib and unit-tested on every interpreter; only extraction depends on
+  tree-sitter and its tests skip when it is absent. This also means any future
+  specifier source (a JS grammar, or compiler output) reuses the resolver.
+- The plug point is `core/repomapper/scan/assemble.py` next to the existing
+  `build_module_map` + `extract_edges` calls: a detection step, an
+  `extract_ts_edges(root, files, manifests) -> (edges, warnings)` sibling to
+  `extract_edges`, edges concatenated and sorted together. `imports_py.py`
+  itself is touched only to narrow its scope warning; its Python logic is not
+  reused for TS (different resolution model), so it stays as it is.
+- Phase split A/B: A is unconditionally safe (relative paths against the file
+  list, plus classification); B introduces the two evidence-based bare-specifier
+  resolutions the monorepo case needs, each backed by a parsed repo file, and is
+  approved separately because it touches how much the scanner reads and how
+  aliases render (honesty-rules currently says aliases "do not become arrows").
+- Version-gated detection over presence detection: see R2.
+- Owner rulings, 2026-08-19 (were Q1-Q4 under Outstanding Questions):
+  - Q1: phase A approved for planning now; phase B is its own follow-up plan,
+    proposed after A has produced a map of the TS monorepo and shown what
+    remains unresolved.
+  - Q2: tsconfig-alias-resolved edges are `low` confidence (dashed) in the first
+    phase B release; promote to `high` only with measured evidence (see R15).
+  - Q3: detection pins the exact tested minor (`>=0.26,<0.27` for
+    `tree-sitter`); an untested newer release degrades to the floor with a
+    warning. Widen only after additional versions are exercised in the suite.
+  - Q4: the guide author flags the install option to the user when a TS repo
+    was scanned without the accelerator, with the caveats stated honestly (see
+    R17); the plugin never performs the install.
+  - The accelerator's `requires_python >=3.10` is accepted: on a 3.9
+    interpreter it is simply never available. The tool's own runtime floor
+    stays Python >=3.9 (design D8) - this ruling does NOT raise it.
+
+---
+
+## Dependencies / Assumptions
+
+- Optional packages (verified on PyPI 2026-08-18): `tree-sitter` 0.26.0,
+  `requires_python >=3.10`, MIT, compiled wheels for win/mac/linux on x86_64 and
+  arm64 (cp310-cp314); `tree-sitter-typescript` 0.23.2, `>=3.9`, MIT, abi3
+  wheels for the same platforms; grammar ABI 14 loads under core 0.26. Neither
+  is added to `requirements-dev.txt` as required; adding them as an *extra* dev
+  install so the extraction tests actually run locally is a planning decision.
+- Consequence of `>=3.10`: on the Python 3.9 floor the accelerator is simply
+  never available. Acceptable for an optional path; must be stated in the docs.
+- mypy at `--python-version 3.9` will not resolve `tree_sitter*` imports; a
+  `[[tool.mypy.overrides]]` `ignore_missing_imports` for those modules, mirroring
+  the existing `tomllib` override, is expected.
+- Windows: loading a compiled `.pyd` inside the interpreter is not the "spawn a
+  fresh .exe" pattern Defender blocks; the spike ran clean.
+- Effort estimate (for cost, not commitment): phase A roughly 500-700 lines of
+  runtime code across a detection module, an extraction module, and a resolver,
+  plus 400-600 lines of tests and edits to five docs; phase B adds roughly
+  250-400 runtime lines (JSONC tsconfig loader with `extends`, workspace entry
+  resolution) and their tests. No CI exists, so the gates stay manual: `ruff
+  check`, `ruff format --check`, `pytest` on an interpreter with the packages
+  AND on one without, `uvx mypy@1.15.0 ... --python-version 3.9`.
+- Runtime cost is negligible (tree-sitter parses in milliseconds per file); the
+  real cost is carrying a version-gated optional dependency and its docs.
+
+---
+
+## Outstanding Questions
+
+### Resolve Before Planning
+
+None. Q1-Q4 were resolved by owner ruling on 2026-08-19; see Key Decisions.
+
+### Deferred to Planning
+
+- [Affects R7][Technical] Exact tree-sitter query text and node names for the
+  TSX grammar; whether one query serves both grammars.
+- [Affects R11][Technical] Whether `.mts`/`.cts` are added to `languages.py`'s
+  extension table (currently only `.ts`/`.tsx` map to typescript).
+- [Affects R12][Needs research] Source and maintenance story for the Node
+  builtin module set (there is no `sys.stdlib_module_names` equivalent; a
+  hand-maintained frozenset with a dated comment, like `_STDLIB_FALLBACK`).
+- [Affects R3][Technical] Whether the run-level warning lives in `assemble.py`
+  or stays in `imports_py.py` once its language set is narrowed.
+- [Affects R5][Technical] Version strings via `importlib.metadata.version`
+  (stdlib, and works for both packages) rather than `tree_sitter.__version__`
+  (only exists from 0.26).
