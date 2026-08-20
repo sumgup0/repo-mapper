@@ -1,5 +1,20 @@
+import pytest
 from repomapper.scan import manifests, toml_manifests
 from repomapper.scan.manifests import parse_manifest
+
+# The exact-extraction tests below assert what the real TOML parser produces.
+# Below Python 3.11 there is no stdlib tomllib and parse_manifest degrades to
+# the documented best-effort fallback (see the toml_manifests module
+# docstring), which recovers only the obvious top-level shapes -- so on the
+# 3.9 runtime floor these tests would fail while the scanner behaves exactly
+# as specified. The degraded contract has its own tests, which monkeypatch
+# tomllib away so they run on every interpreter (see
+# test_grouped_dependency_tables_degrade_to_top_level_deps_without_tomllib
+# and the *_without_tomllib_falls_back pair).
+requires_tomllib = pytest.mark.skipif(
+    toml_manifests.tomllib is None,
+    reason="exact TOML extraction requires stdlib tomllib (3.11+)",
+)
 
 
 def test_pyproject_toml_pep621_dependencies(tmp_path):
@@ -14,6 +29,7 @@ def test_pyproject_toml_pep621_dependencies(tmp_path):
     assert m["declared_dependencies"] == sorted(m["declared_dependencies"])
 
 
+@requires_tomllib
 def test_pyproject_toml_optional_dependency_extras_are_declared(tmp_path):
     """A package under `[project.optional-dependencies]` is declared -- just
     conditionally installed. Omitting extras made every test-only import
@@ -30,6 +46,7 @@ def test_pyproject_toml_optional_dependency_extras_are_declared(tmp_path):
     assert set(m["declared_dependencies"]) == {"click", "pytest", "ruff", "sphinx"}
 
 
+@requires_tomllib
 def test_pyproject_toml_pep735_dependency_groups_are_declared(tmp_path):
     """PEP 735 `[dependency-groups]` is the newer spelling of the same idea."""
     (tmp_path / "pyproject.toml").write_text(
@@ -40,6 +57,7 @@ def test_pyproject_toml_pep735_dependency_groups_are_declared(tmp_path):
     assert set(m["declared_dependencies"]) == {"click", "coverage", "pytest"}
 
 
+@requires_tomllib
 def test_pyproject_toml_poetry_dev_group_dependencies_are_declared(tmp_path):
     """Poetry's equivalent: `[tool.poetry.group.<name>.dependencies]`."""
     (tmp_path / "pyproject.toml").write_text(
@@ -134,6 +152,41 @@ def test_cargo_toml_without_tomllib_falls_back(tmp_path, monkeypatch):
     assert m["ecosystem"] == "cargo"
     assert "serde" in m["declared_dependencies"]
     assert "tokio" in m["declared_dependencies"]
+    assert m["confidence"] == "low"
+    assert m["warnings"] == ["TOML parsed without tomllib (best-effort)"]
+
+
+# One fixture per grouped-dependency-table spelling the real parser handles
+# (the three @requires_tomllib tests above), each with "click" as its only
+# top-level dependency.
+_GROUPED_TABLE_FIXTURES = {
+    "project.optional-dependencies": (
+        '[project]\nname = "demo"\ndependencies = ["click>=8"]\n\n'
+        "[project.optional-dependencies]\n"
+        'dev = ["pytest>=8", "ruff"]\n'
+        'docs = ["sphinx"]\n'
+    ),
+    "dependency-groups": (
+        '[project]\nname = "demo"\ndependencies = ["click"]\n\n[dependency-groups]\ntest = ["pytest", "coverage"]\n'
+    ),
+    "tool.poetry.group": (
+        "[tool.poetry.dependencies]\npython = '^3.12'\nclick = '^8.0'\n\n"
+        "[tool.poetry.group.dev.dependencies]\npytest = '^8.0'\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("spelling", sorted(_GROUPED_TABLE_FIXTURES))
+def test_grouped_dependency_tables_degrade_to_top_level_deps_without_tomllib(tmp_path, monkeypatch, spelling):
+    """The best-effort fallback recovers only the obvious top-level shapes:
+    grouped dependency tables are dropped, never guessed at, and the parse
+    says how much to trust it (confidence low plus a warning). This is the
+    under-extract direction the toml_manifests module docstring promises,
+    and it is what a scan on the 3.9 runtime floor actually produces."""
+    monkeypatch.setattr(toml_manifests, "tomllib", None)
+    (tmp_path / "pyproject.toml").write_text(_GROUPED_TABLE_FIXTURES[spelling], encoding="utf-8")
+    m = parse_manifest(tmp_path, "pyproject.toml")
+    assert set(m["declared_dependencies"]) == {"click"}
     assert m["confidence"] == "low"
     assert m["warnings"] == ["TOML parsed without tomllib (best-effort)"]
 
