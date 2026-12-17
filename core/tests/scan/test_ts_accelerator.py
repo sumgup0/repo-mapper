@@ -3,10 +3,8 @@ specifiers from one file's bytes."""
 
 from __future__ import annotations
 
-import subprocess
-import sys
+import time
 from importlib.metadata import PackageNotFoundError
-from pathlib import Path
 
 import pytest
 from repomapper.scan import ts_accelerator
@@ -224,12 +222,39 @@ def test_unusual_bytes_do_not_raise(source):
 
 
 @requires_tree_sitter
-@pytest.mark.parametrize("text", ["(", "`${", "a<", "{", "["])
-def test_malformed_file_at_the_size_limit_does_not_stall(text):
-    """A tree-sitter query took 31 s on a tenth of this (2026-12-17)."""
-    code = (
-        "from repomapper.scan.ts_accelerator import detect_ts_accelerator as d;"
-        f"d()[0].extract(({text!r} * 2_000_000)[:2_000_000].encode(), False)"
-    )
-    core = Path(__file__).resolve().parents[2]
-    subprocess.run([sys.executable, "-c", code], cwd=core, check=True, timeout=60)
+@pytest.mark.parametrize("text", ["(", "`${", "a<", "{", "[", "[a,", "<></"])
+def test_malformed_file_at_the_size_limit_is_parsed_or_refused_quickly(text):
+    """A tree-sitter query took 31 s on a tenth of this (2026-12-17), and some of
+    these need more memory than the worker may use. Either outcome is fine; a
+    stall or a dead scan is not."""
+    extract = ts_accelerator._load_extractor()
+    source = (text.encode() * 2_000_000)[:2_000_000]
+    started = time.monotonic()
+    try:
+        extract(source, text == "<></")
+    except ts_accelerator.ExtractionFailed:
+        pass
+    finally:
+        extract.close()
+    assert time.monotonic() - started < ts_accelerator._WORKER_SECONDS_PER_FILE + 5
+
+
+@requires_tree_sitter
+def test_files_that_crash_or_flood_the_parser_cost_only_themselves():
+    """Inputs found on 2026-12-17: the first overflows tree-sitter's stack on
+    Windows, the second needs memory growing with the square of its size (2 GB at
+    40 KB). In-process, either ended the scan. A fresh worker, so earlier tests
+    cannot have used up its failures."""
+    extract = ts_accelerator._load_extractor()
+    try:
+        outcomes = []
+        for source in (b"{a:" * 70_000, b"a<b," * 40_000, b'import "./a";'):
+            try:
+                outcomes.append(extract(source, False).specifiers)
+            except ts_accelerator.ExtractionFailed:
+                outcomes.append("failed")
+        assert outcomes[1] == "failed"
+        assert outcomes[0] in ("failed", [])  # a deeper stack, as on Linux, may parse it
+        assert outcomes[2] == ["./a"]
+    finally:
+        extract.close()

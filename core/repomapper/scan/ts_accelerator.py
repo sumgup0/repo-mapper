@@ -1,9 +1,11 @@
 """Extract TypeScript import specifiers with tree-sitter, when it is installed.
 
-Optional by design (decision D8): nothing here is imported at module load, a
-missing or untested install is reported as a reason instead of raised, and the
-rest of the scanner never sees a tree-sitter type. Where a specifier leads is
-decided elsewhere, in ``ts_resolve.py``, without tree-sitter.
+Optional by design (decision D8): a missing or untested install is reported as a
+reason instead of raised, and the rest of the scanner never sees a tree-sitter
+type. This process never loads tree-sitter at all. It runs in a worker process
+under a memory and a time limit (``core/repomapper/worker/ts_worker.py``),
+because a hostile file can crash it or exhaust memory in ways no Python code can
+catch. Where a specifier leads is decided elsewhere, in ``ts_resolve.py``.
 
 Requirement numbers refer to
 ``docs/brainstorms/2026-08-18-ts-import-accelerator-requirements.md``.
@@ -11,8 +13,14 @@ Requirement numbers refer to
 
 from __future__ import annotations
 
+import atexit
+import json
 import re
-from importlib.metadata import PackageNotFoundError, version
+import subprocess
+import sys
+import threading
+from importlib.metadata import version
+from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
 # Lowest version accepted and lowest refused, as (major, minor). tree-sitter has
@@ -68,20 +76,221 @@ def is_plain_specifier(specifier: str) -> bool:
     )
 
 
-def _minor_version(text: str) -> tuple[int, int] | None:
+def _minor_version(text: Any) -> tuple[int, int] | None:
     match = re.match(r"(\d+)\.(\d+)", text)
     return (int(match.group(1)), int(match.group(2))) if match else None
 
 
+_WORKER_SCRIPT = Path(__file__).resolve().parents[1] / "worker" / "ts_worker.py"
+
+# Worker limits. A valid 2 MB file needed under 400 MB and 2 seconds; the hostile
+# ones measured on 2026-12-17 needed gigabytes or crashed. After this many
+# failures a repository is assumed hostile and its other files are skipped, so it
+# cannot make a scan take hours.
+_WORKER_MEMORY_BYTES = 1024 * 1024 * 1024
+_WORKER_SECONDS_PER_FILE = 10
+_WORKER_MAX_FAILURES = 3
+
+_FAILED = "the typescript parser failed"
+
+
+class ExtractionFailed(Exception):
+    """The parser did not finish this file. The message says why, for a warning."""
+
+
+class WorkerExtractor:
+    """``extract(source, is_tsx)`` in a separate, limited process.
+
+    One worker serves the whole scan and is replaced when it fails. ``close``
+    ends it; it is also ended when this process exits.
+    """
+
+    def __init__(self, command: list[str], *, memory_bytes: int, seconds_per_file: float, max_failures: int):
+        self.command = command
+        self.memory_bytes = memory_bytes
+        self.seconds_per_file = seconds_per_file
+        self.max_failures = max_failures
+        self.failures = 0
+        self.process: subprocess.Popen[bytes] | None = None
+        self._limit = _ProcessMemoryLimit(memory_bytes)
+
+    def __call__(self, source: bytes, is_tsx: bool) -> Extraction:
+        if self.failures >= self.max_failures:
+            raise ExtractionFailed(f"skipped after {self.max_failures} failures of the typescript parser")
+        timed_out = threading.Event()
+        try:
+            process = self._running()
+            assert process.stdin is not None and process.stdout is not None
+
+            def stop() -> None:
+                timed_out.set()
+                process.kill()
+
+            timer = threading.Timer(self.seconds_per_file, stop)
+            timer.start()
+            try:
+                process.stdin.write(len(source).to_bytes(4, "big") + bytes([is_tsx]) + source)
+                process.stdin.flush()
+                reply = json.loads(process.stdout.readline())
+            finally:
+                timer.cancel()
+            specifiers = [item for item in reply["specifiers"] if isinstance(item, str)]
+            has_errors = reply["has_errors"] is True
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.failures += 1
+            self.close()
+            seconds = f"{self.seconds_per_file:g}"
+            message = f"the typescript parser took longer than {seconds} seconds" if timed_out.is_set() else _FAILED
+            raise ExtractionFailed(message) from exc
+        plain = [specifier for specifier in specifiers if is_plain_specifier(specifier)]
+        return Extraction(plain, len(specifiers) - len(plain), has_errors)
+
+    def _running(self) -> subprocess.Popen[bytes]:
+        if self.process is None or self.process.poll() is not None:
+            self.process = subprocess.Popen(
+                self.command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                **self._limit.popen_arguments(),
+            )
+            self._limit.apply(self.process)
+        return self.process
+
+    def close(self) -> None:
+        if self.process is not None and self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+        for stream in (self.process.stdin, self.process.stdout) if self.process else ():
+            if stream is not None:
+                stream.close()
+
+
+def memory_limit_supported() -> bool:
+    """Whether this platform can cap a child process's memory: a job object on
+    Windows, an address-space limit on Linux. macOS does not enforce the latter."""
+    return sys.platform == "win32" or sys.platform.startswith("linux")
+
+
+class _ProcessMemoryLimit:
+    """Caps the memory of each process handed to it."""
+
+    def __init__(self, memory_bytes: int):
+        self.memory_bytes = memory_bytes
+        self._job: Any = None
+
+    def popen_arguments(self) -> dict[str, Any]:
+        if sys.platform == "win32":
+            return {}
+        import resource
+
+        def limit() -> None:
+            resource.setrlimit(resource.RLIMIT_AS, (self.memory_bytes, self.memory_bytes))
+
+        return {"preexec_fn": limit}
+
+    def apply(self, process: subprocess.Popen[bytes]) -> None:
+        if sys.platform != "win32":
+            return  # done by preexec_fn, before the worker runs any code
+        # The worker only allocates after it receives a file, so assigning it to
+        # the job just after it starts leaves no gap.
+        if self._job is None:
+            self._job = _windows_job(self.memory_bytes)
+        _windows_assign(self._job, process.pid)
+
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    class _IoCounters(ctypes.Structure):
+        _fields_ = [
+            (name, ctypes.c_ulonglong)
+            for name in ("Read", "Write", "Other", "ReadTransfer", "WriteTransfer", "OtherTransfer")
+        ]
+
+    class _BasicLimits(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class _ExtendedLimits(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _BasicLimits),
+            ("IoInfo", _IoCounters),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    _kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    _kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    _JOB_EXTENDED_LIMITS = 9
+    _LIMIT_PROCESS_MEMORY = 0x100
+    _LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+    _PROCESS_SET_QUOTA_AND_TERMINATE = 0x0100 | 0x0001
+
+    def _windows_job(memory_bytes: int) -> Any:
+        job = _kernel32.CreateJobObjectW(None, None)
+        if not job:
+            raise OSError(ctypes.get_last_error(), "CreateJobObjectW failed")
+        limits = _ExtendedLimits()
+        limits.BasicLimitInformation.LimitFlags = _LIMIT_PROCESS_MEMORY | _LIMIT_KILL_ON_JOB_CLOSE
+        limits.ProcessMemoryLimit = memory_bytes
+        if not _kernel32.SetInformationJobObject(
+            job, _JOB_EXTENDED_LIMITS, ctypes.byref(limits), ctypes.sizeof(limits)
+        ):
+            raise OSError(ctypes.get_last_error(), "SetInformationJobObject failed")
+        return job
+
+    def _windows_assign(job: Any, pid: int) -> None:
+        handle = _kernel32.OpenProcess(_PROCESS_SET_QUOTA_AND_TERMINATE, False, pid)
+        if not handle:
+            raise OSError(ctypes.get_last_error(), "OpenProcess failed")
+        try:
+            if not _kernel32.AssignProcessToJobObject(job, handle):
+                raise OSError(ctypes.get_last_error(), "AssignProcessToJobObject failed")
+        finally:
+            _kernel32.CloseHandle(handle)
+
+else:
+
+    def _windows_job(memory_bytes: int) -> Any:
+        raise OSError("job objects exist only on Windows")
+
+    def _windows_assign(job: Any, pid: int) -> None:
+        raise OSError("job objects exist only on Windows")
+
+
 def detect_ts_accelerator() -> tuple[TsAccelerator | None, str]:
     """Return ``(accelerator, "")``, or ``(None, reason)`` if it cannot be used."""
+    if not memory_limit_supported():
+        return None, f"not used on {sys.platform}, which cannot limit the parser's memory"
     versions = {}
     for package, (lowest, refused) in _TESTED_VERSIONS.items():
         try:
             installed = version(package)
-        except PackageNotFoundError:
+            found = _minor_version(installed)
+        except Exception:
+            # Also a broken install: metadata without a version gives None, and a
+            # half-removed one can raise anything while being read.
             return None, "not installed"
-        found = _minor_version(installed)
         if found is None or not lowest <= found < refused:
             tested = f">={lowest[0]}.{lowest[1]},<{refused[0]}.{refused[1]}"
             return None, f"{package} {installed} is outside the tested range {tested}"
@@ -89,80 +298,22 @@ def detect_ts_accelerator() -> tuple[TsAccelerator | None, str]:
     try:
         extract = _load_extractor()
     except Exception:
-        # Loading runs compiled code from another project, and an incompatible
-        # build can fail in any way. The scan must go on without it.
         return None, "could not be loaded"
     return TsAccelerator(versions, extract), ""
 
 
 def _load_extractor() -> Extractor:
-    import tree_sitter
-    import tree_sitter_typescript
-
-    parsers = {
-        False: tree_sitter.Parser(tree_sitter.Language(tree_sitter_typescript.language_typescript())),
-        True: tree_sitter.Parser(tree_sitter.Language(tree_sitter_typescript.language_tsx())),
-    }
-
-    def extract(source: bytes, is_tsx: bool) -> Extraction:
-        root = parsers[is_tsx].parse(source).root_node
-        specifiers, left_out = [], 0
-        for specifier in _walk_specifiers(root):
-            if is_plain_specifier(specifier):
-                specifiers.append(specifier)
-            else:
-                left_out += 1
-        return Extraction(specifiers, left_out, root.has_error)
-
-    return extract
-
-
-def _walk_specifiers(root: Any) -> list[str]:
-    """Collect specifiers in source order by visiting every node once.
-
-    Not a tree-sitter query: the time one takes grows with the square of the size
-    of a malformed file, 31 seconds for 200 KB of open brackets (2026-12-17). Not
-    recursion either, because the tree is as deep as the file wants it to be.
-    """
-    found = []
-    cursor = root.walk()
-    while True:
-        node = cursor.node
-        if node.type in ("import_statement", "export_statement", "call_expression"):
-            specifier = _specifier_of(node)
-            if specifier is not None:
-                found.append(specifier)
-        if cursor.goto_first_child():
-            continue
-        while not cursor.goto_next_sibling():
-            if not cursor.goto_parent():
-                return found
-
-
-def _specifier_of(node: Any) -> str | None:
-    """The module a statement or call imports, or ``None`` if it does not import
-    one by a plain string (R7)."""
-    if node.type == "call_expression":
-        function = node.child_by_field_name("function")
-        arguments = node.child_by_field_name("arguments")
-        if function is None or arguments is None or arguments.type != "arguments":
-            return None
-        values = [child for child in arguments.named_children if child.type != "comment"]
-        # import() may take options after the specifier, require() takes one argument.
-        is_import = function.type == "import" and len(values) >= 1
-        is_require = function.type == "identifier" and function.text == b"require" and len(values) == 1
-        return _string_value(values[0]) if is_import or is_require else None
-
-    source = node.child_by_field_name("source")
-    if source is None and node.type == "import_statement":
-        # import x = require("./x")
-        clause = next((child for child in node.named_children if child.type == "import_require_clause"), None)
-        source = clause.child_by_field_name("source") if clause is not None else None
-    return _string_value(source)
-
-
-def _string_value(node: Any) -> str | None:
-    if node is None or node.type != "string":
-        return None
-    text: str = node.text.decode("utf-8", "replace")
-    return text[1:-1]
+    """Start the worker and check that it parses."""
+    extractor = WorkerExtractor(
+        [sys.executable, str(_WORKER_SCRIPT)],
+        memory_bytes=_WORKER_MEMORY_BYTES,
+        seconds_per_file=_WORKER_SECONDS_PER_FILE,
+        max_failures=_WORKER_MAX_FAILURES,
+    )
+    atexit.register(extractor.close)
+    try:
+        extractor(b"", False)
+    except ExtractionFailed as exc:
+        extractor.close()
+        raise OSError("the worker did not start") from exc
+    return extractor

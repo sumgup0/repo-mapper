@@ -19,7 +19,7 @@ from typing import Any
 from .fsutil import MAX_READ_BYTES, StrPath, is_binary
 from .languages import detect_language
 from .npm import read_package_json
-from .ts_accelerator import TsAccelerator
+from .ts_accelerator import ExtractionFailed, TsAccelerator
 from .ts_resolve import build_context, resolve_specifier
 
 _COMPONENT_SUFFIXES = (".svelte", ".vue", ".astro")
@@ -59,7 +59,11 @@ def extract_ts_edges(
         if source is None:
             warnings.append(f"{path}: could not be read, typescript imports not extracted")
             continue
-        found = accelerator.extract(source[:MAX_READ_BYTES], path.endswith(".tsx"))
+        try:
+            found = accelerator.extract(source[:MAX_READ_BYTES], path.endswith(".tsx"))
+        except ExtractionFailed as failure:
+            warnings.append(f"{path}: {failure}, imports not extracted")
+            continue
         if found.has_errors or len(source) > MAX_READ_BYTES:
             warnings.append(f"{path}: typescript parse errors, imports may be incomplete")
         if found.left_out:

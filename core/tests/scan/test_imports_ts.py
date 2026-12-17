@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from repomapper.scan.assemble import build_detail, build_map
 from repomapper.scan.imports_ts import extract_ts_edges
-from repomapper.scan.ts_accelerator import Extraction, TsAccelerator, detect_ts_accelerator
+from repomapper.scan.ts_accelerator import Extraction, ExtractionFailed, TsAccelerator, detect_ts_accelerator
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "build_repo_map.py"
 _GENERIC = "cross-language import resolution not implemented (python only, v1 scope)"
@@ -153,6 +153,18 @@ def test_unreadable_files_are_named_and_the_rest_is_kept(tmp_path):
         "bin.ts: could not be read, typescript imports not extracted",
         "gone.ts: could not be read, typescript imports not extracted",
     ]
+
+
+def test_file_the_parser_fails_on_is_stated_and_the_rest_is_kept(tmp_path):
+    def extract(source, is_tsx):
+        if source.startswith(b"BAD"):
+            raise ExtractionFailed("the typescript parser failed")
+        return _fake_extract(source, is_tsx)
+
+    _write(tmp_path, {"a.ts": "BAD", "b.ts": 'import "./c";', "c.ts": ""})
+    edges, warnings = extract_ts_edges(tmp_path, ["a.ts", "b.ts", "c.ts"], TsAccelerator({}, extract), "")
+    assert [edge["to_path"] for edge in edges] == ["c.ts"]
+    assert warnings == ["a.ts: the typescript parser failed, imports not extracted"]
 
 
 def test_file_cut_off_at_the_read_limit_is_stated(tmp_path, monkeypatch):
