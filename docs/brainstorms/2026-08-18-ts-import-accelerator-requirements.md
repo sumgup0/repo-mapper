@@ -1,7 +1,7 @@
 ---
 date: 2026-08-18
 topic: ts-import-accelerator
-status: decided 2026-08-19 - phase A approved for planning; phase B deferred
+status: decided 2026-08-19 - phase A approved for planning; phase B deferred; amended 2026-12-17
 ---
 
 # TypeScript import edges via an optional tree-sitter accelerator
@@ -15,6 +15,43 @@ the accelerator is absent, TypeScript files are still never processed for edges
 and the map says so. Extraction (needs tree-sitter) is deliberately separated
 from resolution (pure stdlib, against the scanned file list), so the resolver is
 the reusable seam and tree-sitter is only the specifier source.
+
+---
+
+## Amendments, 2026-12-17
+
+Owner rulings made before planning phase A. Where they differ from the text
+below, the affected requirement has been updated in place.
+
+- **Package `imports` field: in scope.** Specifiers starting with `#` are
+  resolved through the nearest `package.json` (new R18).
+- **tree-sitter range: `>=0.26,<0.28`.** 0.27.0 is now what a plain install
+  gets. It needs Python 3.11; 0.26 still covers 3.10. Both were tried on Python
+  3.12 and 3.14 and extracted the same specifiers (updates R2 and the Q3
+  ruling).
+- **Single-file components stay out** (`.svelte`, `.vue`, `.astro`), with a
+  warning when a repository has them (updates R3).
+- **Truncation stays as it is.** A pruned map collapses TypeScript edges to
+  counts between top-level directories. The docs must say that a large
+  repository needs a higher `--max-tokens` to keep them (updates R16).
+- **Acceptance repository: a TypeScript workspace monorepo**, as the success
+  criteria already say. An application whose imports sit mostly in single-file
+  components does not exercise phase A.
+
+Found while planning:
+
+- **Extraction walks the syntax tree instead of running a tree-sitter query.**
+  Query time grows with the square of the file size on malformed input: a 200 KB
+  file of open brackets took 31 seconds. Parsing and walking a 2 MB one takes
+  under two. On a workspace of 619 TypeScript files both found the same 3051
+  specifiers, with tree-sitter 0.26.0 and 0.27.0.
+- **New rule R19, approved.** In that workspace 902 specifiers use a
+  build-tool alias such as `@/lib/x` and 307 name one of the workspace's own
+  packages. R12 as decided would report the first as unexplained and the second
+  as third-party code. R19 keeps both apart until phase B resolves them.
+- **New rule R20, approved.** A TypeScript specifier is a string, so
+  unlike a Python module name it can hold any text, including a URL with
+  credentials. R20 keeps such strings out of the map.
 
 ---
 
@@ -91,12 +128,16 @@ declined, and a real parser removes it.
   a grammar/core ABI load failure) the accelerator is reported unavailable with
   the version and reason in `warnings[]`. Rationale: py-tree-sitter has shipped
   breaking API changes in 0.25 (query API rewritten) and 0.26 (methods removed);
-  a presence check alone would crash the run on the next major.
+  a presence check alone would crash the run on the next major. The tested range
+  is `tree-sitter >=0.26,<0.28` with `tree-sitter-typescript >=0.23,<0.24`.
 - R3. When TS/TSX files are in the scanned set and the accelerator is
   unavailable, `warnings[]` carries one run-level entry naming the missing
   accelerator and stating that TypeScript edges were not extracted (replacing
   the current generic cross-language warning for that language). Other
-  non-Python languages keep the generic warning.
+  non-Python languages keep the generic warning. When the scanned set has
+  `.svelte`, `.vue` or `.astro` files, one run-level entry states that imports
+  inside single-file components were not extracted, with or without the
+  accelerator.
 - R4. A `--no-accelerators` flag on `build_repo_map.py` forces the floor path,
   so a floor-only map is reproducible on a machine that has the packages (tests,
   gold-standard comparisons, bisecting a difference).
@@ -152,6 +193,29 @@ declined, and a real parser removes it.
   `unresolved`/`high`. This is the existing one-directional manifest-evidence
   rule with the ecosystem filter widened to `npm` for TS edges (npm names match
   import names exactly, so it is stronger evidence than the PyPI case).
+- R18. A specifier starting with `#` is resolved through the `imports` field of
+  the nearest `package.json` above the importing file, as Node defines it. The
+  search stops at that file even if it has no `imports`. An exact key wins;
+  otherwise the pattern key with the longest text before its single `*` does,
+  and the matched text replaces every `*` in the target. A target starting with
+  `./` is relative to that `package.json` and must stay inside its directory. It
+  is `resolved`/`high` when it names a scanned file exactly or through R11's
+  `.js`-to-`.ts` mapping, and `resolved`/`low` when only R11's extension or index
+  search finds it, because Node itself does not search. A target without `./` is
+  an external package and is classified by R12. A conditions object is resolved
+  only when every branch leads to the same file. Anything else, including a
+  `null` target, is `unresolved`/`high`.
+- R19. Two kinds of bare specifier are recognized before R12's
+  dependency check and reported as `unresolved`/`low`: one whose package name is
+  the `name` of a scanned `package.json`, and one that cannot be a package name
+  at all (`@/lib/x`, `~/x`, `$app/x`, `virtual:x`), which can only be a
+  build-tool alias. One run-level warning gives the count of each and says that
+  this version does not resolve them. They must not be reported as `third_party`
+  code or as unexplained imports.
+- R20. A specifier that is longer than 200 characters, contains
+  whitespace or a control character, or is a URL (contains `://`) produces no
+  edge. The file gets one warning with the number left out, and the warning does
+  not quote them. This limits R8's "exactly as written".
 - R13. Case matters: the file list is exact-case and a specifier that differs
   only in case is `unresolved` (it would fail on a case-sensitive host anyway).
 
@@ -178,7 +242,9 @@ declined, and a real parser removes it.
   `core/reference/archetype-monorepo.md`, `core/playbook/roadmap.md` and the
   guide-facing Known-limitations guidance describe the two-tier reality: Python
   always; TypeScript only when the map's `tool_versions` shows the accelerator;
-  everything else not extracted. (The wrong "reported as unresolved/external"
+  everything else not extracted. They also say that a pruned map keeps only
+  directory-level counts, so a large TypeScript repository needs a higher
+  `--max-tokens`. (The wrong "reported as unresolved/external"
   wording was corrected on 2026-08-18 independent of this feature.)
 - R17. `skills/repo-mapper/SKILL.md` and README tell A2 how to enable it: install
   the two packages into the interpreter that runs `python` for the plugin, and
@@ -224,6 +290,17 @@ declined, and a real parser removes it.
 - AE9. **Covers R14.** (Phase B) Given `packages/core/package.json` with
   `name: "@acme/core"`, `main: "src/index.ts"`, and `packages/api/src/x.ts`
   importing `"@acme/core"`, the edge resolves to `packages/core/src/index.ts`.
+- AE10. **Covers R18.** Given `ui/package.json` with
+  `"imports": {"#lib/*": "./src/lib/*"}`, `ui/src/a.ts` importing
+  `"#lib/b.js"` and `"#lib/c"`, and scanned `ui/src/lib/b.ts` and
+  `ui/src/lib/c.ts`: the first edge is `resolved`/`high`, the second
+  `resolved`/`low`.
+- AE11. **Covers R19.** Given `packages/core/package.json` named `@acme/core` and
+  declared as a dependency of `packages/api`, an import of `"@acme/core"` and one
+  of `"@/lib/x"` are both `unresolved`/`low`, and `warnings[]` counts one of each.
+- AE12. **Covers R20.** Given `import "https://user:secret@example.com/x.js"`, no
+  edge is emitted, the file has a warning counting one import left out, and
+  `secret` appears nowhere in the map.
 
 ---
 
@@ -297,8 +374,8 @@ declined, and a real parser removes it.
     remains unresolved.
   - Q2: tsconfig-alias-resolved edges are `low` confidence (dashed) in the first
     phase B release; promote to `high` only with measured evidence (see R15).
-  - Q3: detection pins the exact tested minor (`>=0.26,<0.27` for
-    `tree-sitter`); an untested newer release degrades to the floor with a
+  - Q3: detection pins the exact tested minors (`>=0.26,<0.28` for
+    `tree-sitter` since 2026-12-17, originally `<0.27`); an untested newer release degrades to the floor with a
     warning. Widen only after additional versions are exercised in the suite.
   - Q4: the guide author flags the install option to the user when a TS repo
     was scanned without the accelerator, with the caveats stated honestly (see
@@ -328,9 +405,8 @@ declined, and a real parser removes it.
   runtime code across a detection module, an extraction module, and a resolver,
   plus 400-600 lines of tests and edits to five docs; phase B adds roughly
   250-400 runtime lines (JSONC tsconfig loader with `extends`, workspace entry
-  resolution) and their tests. No CI exists, so the gates stay manual: `ruff
-  check`, `ruff format --check`, `pytest` on an interpreter with the packages
-  AND on one without, `uvx mypy@1.15.0 ... --python-version 3.9`.
+  resolution) and their tests. CI exists since 2026-08-19 and runs without the
+  packages; phase A adds legs that install them.
 - Runtime cost is negligible (tree-sitter parses in milliseconds per file); the
   real cost is carrying a version-gated optional dependency and its docs.
 
@@ -344,10 +420,9 @@ None. Q1-Q4 were resolved by owner ruling on 2026-08-19; see Key Decisions.
 
 ### Deferred to Planning
 
-- [Affects R7][Technical] Exact tree-sitter query text and node names for the
-  TSX grammar; whether one query serves both grammars.
-- [Affects R11][Technical] Whether `.mts`/`.cts` are added to `languages.py`'s
-  extension table (currently only `.ts`/`.tsx` map to typescript).
+- [Affects R7] Resolved 2026-12-17: no query; one tree walk serves both grammars.
+- [Affects R11] Resolved 2026-12-17: `.mts`/`.cts` are not added in phase A.
+  Neither repository examined has any.
 - [Affects R12][Needs research] Source and maintenance story for the Node
   builtin module set (there is no `sys.stdlib_module_names` equivalent; a
   hand-maintained frozenset with a dated comment, like `_STDLIB_FALLBACK`).
