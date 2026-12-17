@@ -22,7 +22,6 @@ strictly more informative.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 from pathlib import Path
@@ -31,6 +30,7 @@ from typing import Any, Union
 from .cargo import find_cargo_binaries, read_manifests
 from .fsutil import MAX_READ_BYTES, is_binary
 from .manifests import parse_manifest
+from .npm import read_package_json
 
 StrPath = Union[str, "os.PathLike[str]"]
 
@@ -113,12 +113,8 @@ def _detect_package_json(root: Path, relpath: str) -> dict[str, Any]:
     # Re-read the raw fields parse_manifest doesn't surface (bin, scripts.start)
     # directly from the manifest text, since parse_manifest's declared shape
     # only exposes dependencies/scripts-as-a-whole, not individual script names.
-    text = _read_text_guarded(root, relpath)
-    try:
-        data = json.loads(text)
-    except (json.JSONDecodeError, ValueError):
-        return {}
-    if not isinstance(data, dict):
+    data = read_package_json(root, relpath)
+    if data is None:
         return {}
     has_bin = bool(data.get("bin"))
     scripts = data.get("scripts")

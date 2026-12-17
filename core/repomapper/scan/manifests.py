@@ -16,12 +16,13 @@ can inspect ``warnings``; callers that don't can ignore it.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import xml.parsers.expat as expat
 from pathlib import Path
 from typing import Any, Union
+
+from .npm import load_json
 
 StrPath = Union[str, "os.PathLike[str]"]
 
@@ -66,8 +67,8 @@ def _basename_ecosystem(relpath: str) -> str:
 
 def _parse_package_json(text: str, relpath: str) -> dict[str, Any]:
     try:
-        data = json.loads(text)
-    except (json.JSONDecodeError, ValueError):
+        data = load_json(text)
+    except ValueError:
         result = _empty_result(relpath, "npm")
         result["warnings"] = ["package.json could not be parsed as JSON"]
         return result
