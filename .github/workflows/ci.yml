@@ -35,7 +35,9 @@ jobs:
           # 3.9 is the runtime floor (design D8) and the config most likely
           # to break unnoticed: development happens on newer interpreters,
           # and tomllib/stdlib_module_names only exist from 3.10/3.11.
-          - { os: ubuntu-latest, python: "3.9" }
+          # Pinned to 24.04: setup-python has no 3.9 build for Ubuntu 26.04,
+          # which ubuntu-latest now points to (checked 2026-12-17).
+          - { os: ubuntu-24.04, python: "3.9" }
           - { os: ubuntu-latest, python: "3.12" }
           # Windows is the primary development OS; path handling differences
           # are the risk this leg exists for.
