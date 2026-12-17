@@ -15,9 +15,11 @@ Under-drawing is always preferred to asserting a false dependency.
 from __future__ import annotations
 
 import ast
+import io
 import os
 import re
 import sys
+import tokenize
 from pathlib import Path, PurePosixPath
 from typing import Any, Union
 
@@ -25,6 +27,54 @@ from .fsutil import MAX_READ_BYTES, is_binary
 from .languages import detect_language
 
 StrPath = Union[str, "os.PathLike[str]"]
+
+# --- Hostile source ------------------------------------------------------------
+#
+# A scanned repository is untrusted and Python's parser is recursive. Measured
+# 2026-12-17 on chains 100,000 long such as ``a+a+...``, ``a.b.b...``,
+# ``f()()...`` and ``a[0][0]...``: Python 3.9 overflowed the C stack and the
+# process died, which no ``except`` can catch; 3.12 and 3.14 raised
+# RecursionError. Prefix chains such as ``not not ...`` raised MemoryError on
+# both. 10,000 still parsed on 3.9.
+#
+# So a cheap token pass refuses any expression chained more than this deep
+# before it reaches the parser. It is ten times below the depth 3.9 survived and
+# far beyond hand-written code, and gives the same answer on every version.
+MAX_CHAIN_LENGTH = 1000
+
+# Tokens that chain an expression one level deeper: operators, attribute dots,
+# opening brackets of calls and subscripts, and these keywords. A conditional
+# expression adds one level per "if". Separators end a chain. Closing brackets,
+# colons and assignments add no level, and deep bracket nesting is refused by
+# the tokenizer itself.
+_CHAINING_KEYWORDS = frozenset({"not", "lambda", "if", "await"})
+_CHAIN_BREAKS = frozenset({",", ";"})
+_NOT_CHAINING = frozenset(
+    {")", "]", "}", ":", "=", ":=", "->", "+=", "-=", "*=", "/=", "//=", "%=", "**=", "@=", "&=", "|=", "^=",
+     ">>=", "<<="}
+)  # fmt: skip
+
+_parse_python = ast.parse  # module-level, so tests can replace it
+
+
+def _chains_too_deep(source: str) -> bool:
+    """Whether any expression chains more than ``MAX_CHAIN_LENGTH`` deep.
+
+    One linear pass with the standard tokenizer, never the parser. Raises
+    whatever the tokenizer raises on text that is not valid Python.
+    """
+    length = 0
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type == tokenize.NEWLINE or token.string in _CHAIN_BREAKS:
+            length = 0
+        elif (token.type == tokenize.OP and token.string not in _NOT_CHAINING) or (
+            token.type == tokenize.NAME and token.string in _CHAINING_KEYWORDS
+        ):
+            length += 1
+            if length > MAX_CHAIN_LENGTH:
+                return True
+    return False
+
 
 # ``sys.stdlib_module_names`` is only available on Python 3.10+. On 3.9 we
 # fall back to a hand-maintained, non-exhaustive-but-reasonable set of common
@@ -454,8 +504,12 @@ def _resolve_from_import_name(
     return None, "unresolved", "low"
 
 
-class _EdgeCollector(ast.NodeVisitor):
-    """Walks one module's AST, emitting one edge dict per imported name."""
+class _EdgeCollector:
+    """Walks one module's AST, emitting one edge dict per imported name.
+
+    Iterative, through ``ast.walk``: a recursive visitor overflows Python's
+    recursion limit on a tree as deep as ``MAX_CHAIN_LENGTH`` allows.
+    """
 
     def __init__(
         self,
@@ -470,6 +524,13 @@ class _EdgeCollector(ast.NodeVisitor):
         self.third_party_names = third_party_names
         self.own_package = _importing_package(from_path)
         self.edges: list[dict[str, Any]] = []
+
+    def collect(self, tree: ast.AST) -> None:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                self.visit_Import(node)
+            elif isinstance(node, ast.ImportFrom):
+                self.visit_ImportFrom(node)
 
     def _emit(
         self,
@@ -498,7 +559,6 @@ class _EdgeCollector(ast.NodeVisitor):
                 alias.name, self.module_map, self.stdlib_names, self.third_party_names
             )
             self._emit(alias.name, to_path, resolution, confidence)
-        self.generic_visit(node)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         # ast never includes the leading dots in node.module (e.g. for
@@ -523,7 +583,6 @@ class _EdgeCollector(ast.NodeVisitor):
                 # imported name rather than silently dropping them.
                 for alias in node.names:
                     self._emit(raw_specifier_for(alias.name), None, "unresolved", "low")
-                self.generic_visit(node)
                 return
             base = f"{base_package}.{node.module}" if node.module else base_package
         else:
@@ -538,7 +597,6 @@ class _EdgeCollector(ast.NodeVisitor):
                 self.third_party_names,
             )
             self._emit(raw_specifier_for(alias.name), to_path, resolution, confidence)
-        self.generic_visit(node)
 
 
 def _read_source_guarded(root: Path, relpath: str) -> str | None:
@@ -621,12 +679,26 @@ def extract_edges(
         if source is None:
             continue  # binary or unreadable; nothing to parse
         try:
-            tree = ast.parse(source, filename=relpath)
+            too_deep = _chains_too_deep(source)
+        except (tokenize.TokenError, SyntaxError):
+            # Not valid Python; the parser would refuse it too.
+            warnings.append(f"{relpath}: syntax error, imports not extracted")
+            continue
+        if too_deep:
+            warnings.append(f"{relpath}: expression nested too deeply to parse safely, imports not extracted")
+            continue
+        try:
+            tree = _parse_python(source, filename=relpath)
         except SyntaxError:
             warnings.append(f"{relpath}: syntax error, imports not extracted")
             continue
+        except (ValueError, RecursionError, MemoryError):
+            # Null bytes past the binary check (ValueError before 3.12), and the
+            # parser's own depth limits on shapes the chain check does not see.
+            warnings.append(f"{relpath}: could not be parsed, imports not extracted")
+            continue
         collector = _EdgeCollector(relpath, module_map, stdlib_names, third_party_names)
-        collector.visit(tree)
+        collector.collect(tree)
         edges.extend(collector.edges)
 
     edges.sort(key=lambda edge: (edge["from_path"], edge["raw_specifier"]))
