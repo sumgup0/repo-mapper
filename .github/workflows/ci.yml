@@ -48,6 +48,10 @@ jobs:
           - { os: ubuntu-latest, python: "3.12", tree-sitter: "0.26.0" }
           - { os: ubuntu-latest, python: "3.12", tree-sitter: "0.27.0" }
     runs-on: ${{ matrix.os }}
+    env:
+      # Turns a skip of the parser tests into a failure on the legs that
+      # install the parser, so a broken accelerator cannot pass unnoticed.
+      REPO_MAPPER_REQUIRE_ACCELERATOR: ${{ matrix.tree-sitter }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
