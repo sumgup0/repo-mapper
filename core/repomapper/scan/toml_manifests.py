@@ -167,8 +167,11 @@ def _parse_cargo_with_tomllib(text: str, relpath: str) -> dict[str, Any]:
 _DEP_ARRAY_RE = re.compile(r"dependencies\s*=\s*\[(.*?)\]", re.DOTALL)
 # Pulls each quoted string out of an array body, single- or double-quoted.
 _QUOTED_STRING_RE = re.compile(r"""["']([^"']+)["']""")
-# Matches a `[section.header]` line, used to find where a table body ends.
-_SECTION_HEADER_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$", re.MULTILINE)
+# Matches the start of any line that could open another table, used to find
+# where a table body ends. Deliberately broad: `[[array.of.tables]]`, a quoted
+# key and a trailing comment all count. Missing one would report the next
+# table's keys as dependencies, while stopping early only loses names.
+_SECTION_HEADER_RE = re.compile(r"^\s*\[", re.MULTILINE)
 # Matches a `name = ...` assignment at the start of a line within a table
 # body (bare TOML keys are alphanumeric/underscore/hyphen).
 _TABLE_KEY_RE = re.compile(r"^\s*([A-Za-z0-9_-]+)\s*=", re.MULTILINE)

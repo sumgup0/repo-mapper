@@ -156,6 +156,19 @@ def test_cargo_toml_without_tomllib_falls_back(tmp_path, monkeypatch):
     assert m["warnings"] == ["TOML parsed without tomllib (best-effort)"]
 
 
+@pytest.mark.parametrize("header", ["[[bin]]", "[features] # optional", '[target."cfg(unix)".dependencies]'])
+def test_cargo_fallback_stops_at_the_next_table_whatever_its_header(tmp_path, monkeypatch, header):
+    """Keys of a following table are not dependencies. An array-of-tables
+    header used to be missed, so a [[bin]]'s `name` and `path` were reported
+    as declared crates."""
+    monkeypatch.setattr(toml_manifests, "tomllib", None)
+    (tmp_path / "Cargo.toml").write_text(
+        f'[dependencies]\nserde = "1.0"\n\n{header}\nname = "tool"\npath = "tool.rs"\n',
+        encoding="utf-8",
+    )
+    assert parse_manifest(tmp_path, "Cargo.toml")["declared_dependencies"] == ["serde"]
+
+
 # One fixture per grouped-dependency-table spelling the real parser handles
 # (the three @requires_tomllib tests above), each with "click" as its only
 # top-level dependency.
