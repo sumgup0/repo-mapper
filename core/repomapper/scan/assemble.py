@@ -428,11 +428,17 @@ def summarize(detail: dict[str, Any]) -> dict[str, Any]:
 # --- Deterministic truncation under a token ceiling (Task 23) ---------------
 #
 # Priority order (documented judgment call, per Task 23's brief): each step
-# is tried in turn, cheapest/least-informative-loss first, and the loop
-# stops as soon as the running estimate fits under ``max_tokens`` -- so a
-# repo that only slightly exceeds the ceiling loses only per-file minutiae,
-# never more than necessary. A step that has nothing left to prune (e.g.
-# already-collapsed edges) is simply skipped, not retried. This is a fixed,
+# is tried in turn, and the loop stops as soon as the running estimate fits
+# under ``max_tokens``. The first step is the loss that cannot be avoided:
+# ``truncation_applied=True`` promises consumers that import_edges[] AND
+# manifests[] are both collapsed (see ``validate.py``), so both collapse
+# together before anything optional is dropped. They used to be separate,
+# later steps; stopping before the last one then produced a map that failed
+# its own validation (found 2026-12-17 on a 123k-token map at the default
+# ceiling). The remaining steps go least-informative-loss first. A
+# transform that finds nothing to prune (e.g. no import edges) leaves no
+# note, so ``pruning_notes`` never names an array that was empty all along.
+# This is a fixed,
 # hard-coded sequence rather than a size-proportional/adaptive one, since
 # the task calls for "deterministic": the same detail + the same
 # max_tokens must always drop exactly the same things, and a fixed
@@ -441,26 +447,27 @@ def summarize(detail: dict[str, Any]) -> dict[str, Any]:
 # the steps themselves -- every collection built below is either already
 # sorted or built from an already-sorted input).
 #
-#   1. Drop ``loc``/``size_bytes`` from every ``files[]`` entry. This is
+#   1. Collapse both arrays whose shape ``truncation_applied`` governs:
+#      - ``import_edges[]`` into per-module edge counts
+#        (``[{"from_module", "to_module", "count"}]``, using the same
+#        ``_module_name_for`` grouping as ``modules[]``) instead of one
+#        entry per raw import statement. This loses per-symbol resolution
+#        detail but keeps the *shape* of the dependency graph between
+#        top-level modules, which is usually what matters once the map is
+#        too large to read edge-by-edge anyway.
+#      - ``manifests[]`` declared-dependency detail down to just
+#        ``{path, ecosystem}`` per manifest (dependency *lists* can be
+#        long; the manifest's existence and ecosystem are the structurally
+#        important part once budget is tight).
+#   2. Drop ``loc``/``size_bytes`` from every ``files[]`` entry. This is
 #      the most granular, least structurally significant data in the
 #      detail tier -- a reader can still see every file's path/lang/
 #      is_test/is_config/is_entrypoint flags, just not its exact size, so
 #      this step never removes a *file* from view, only two numeric
 #      fields per file.
-#   2. Collapse ``import_edges[]`` into per-module edge counts
-#      (``[{"from_module", "to_module", "count"}]``, using the same
-#      ``_module_name_for`` grouping as ``modules[]``) instead of one
-#      entry per raw import statement. This loses per-symbol resolution
-#      detail but keeps the *shape* of the dependency graph between
-#      top-level modules, which is usually what matters once the map is
-#      too large to read edge-by-edge anyway.
 #   3. Drop ``stubs[]`` entirely (down to nothing -- ``summary.stub_count``
 #      already carries the aggregate count, so this is not a total loss of
 #      information, just of per-stub location detail).
-#   4. Drop ``manifests[]`` declared-dependency detail down to just
-#      ``{path, ecosystem}`` per manifest (dependency *lists* can be long;
-#      the manifest's existence and ecosystem are the structurally
-#      important part once budget is this tight).
 #
 # ``summary`` is never touched by any step -- it is not even passed through
 # the priority loop, only used (read-only) to compute the running token
@@ -518,14 +525,18 @@ def _collapse_manifest_dependencies(detail: dict[str, Any]) -> dict[str, Any]:
     return pruned
 
 
-# Each step: (note describing what it drops, the transform function). Tried
-# in this fixed order; a step only runs if the previous state is still over
-# budget.
+# Each step is a group of (note describing what it drops, the transform
+# function) pairs. Steps run in this fixed order, and only while the previous
+# state is still over budget. The budget is checked between steps, never inside
+# one: the first step must leave a map that is valid with
+# truncation_applied=True, because pruning may stop right after it.
 _PRUNE_STEPS = [
-    ("dropped files[].loc and files[].size_bytes", _prune_file_minutiae),
-    ("collapsed import_edges[] to per-module edge counts", _collapse_edges_to_module_counts),
-    ("dropped stubs[] detail (count retained in summary.stub_count)", _drop_stubs),
-    ("collapsed manifests[] to path+ecosystem only", _collapse_manifest_dependencies),
+    [
+        ("collapsed import_edges[] to per-module edge counts", _collapse_edges_to_module_counts),
+        ("collapsed manifests[] to path+ecosystem only", _collapse_manifest_dependencies),
+    ],
+    [("dropped files[].loc and files[].size_bytes", _prune_file_minutiae)],
+    [("dropped stubs[] detail (count retained in summary.stub_count)", _drop_stubs)],
 ]
 
 
@@ -558,9 +569,10 @@ def prune(detail: dict[str, Any], summary: dict[str, Any], max_tokens: int) -> t
     the reason for a small discrepancy, not a bug.
 
     Args:
-        detail: The full detail-tier dict, as returned by ``build_detail``
-            (or a prior call to ``prune`` -- the return value's first
-            element is itself a valid ``detail`` dict).
+        detail: The full detail-tier dict, as returned by ``build_detail``.
+            Not the output of a prior ``prune`` call: the edge collapse
+            needs full-shaped edges and raises ``KeyError`` on collapsed
+            ones.
         summary: The summary-tier dict, as returned by ``summarize``. Read
             only, for sizing; never touched.
         max_tokens: The token ceiling to prune under, per
@@ -570,9 +582,9 @@ def prune(detail: dict[str, Any], summary: dict[str, Any], max_tokens: int) -> t
         ``(pruned_detail, truncation_applied, pruning_notes)`` --
         ``pruned_detail`` is ``detail`` unchanged (the exact same object)
         when nothing needed pruning; ``truncation_applied`` is ``True`` iff
-        at least one step ran; ``pruning_notes`` lists, in the order they
-        were applied, a human-readable description of what each applied
-        step dropped (``[]`` when nothing was pruned).
+        at least one step ran; ``pruning_notes`` lists, in the order it
+        happened, a human-readable description of everything that was
+        actually dropped (``[]`` when nothing was pruned).
     """
     current = detail
     notes: list[str] = []
@@ -580,9 +592,12 @@ def prune(detail: dict[str, Any], summary: dict[str, Any], max_tokens: int) -> t
     if estimate_tokens({"summary": summary, "detail": current}) <= max_tokens:
         return current, False, []
 
-    for note, transform in _PRUNE_STEPS:
-        current = transform(current)
-        notes.append(note)
+    for step in _PRUNE_STEPS:
+        for note, transform in step:
+            pruned = transform(current)
+            if pruned != current:
+                notes.append(note)
+            current = pruned
         if estimate_tokens({"summary": summary, "detail": current}) <= max_tokens:
             break
 

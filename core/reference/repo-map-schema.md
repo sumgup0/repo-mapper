@@ -73,6 +73,9 @@ shape.** Do not infer the shape from which keys happen to be present: the
 collapsed shapes' keys are strict subsets of the full shapes', so key-sniffing
 gives the wrong answer on a full-shaped item.
 
+Both arrays collapse together, in truncation's first pruning step. A map is never
+written with one collapsed and the other full, however little was pruned.
+
 ### `detail.import_edges[]`
 
 Untruncated (`truncation_applied: false`) - one item per edge:
@@ -109,9 +112,12 @@ Truncated - collapsed: `{path, ecosystem}` only.
 
 ### Also pruned
 
-`size_bytes` and `loc` are dropped from every `detail.files[]` entry in
-truncation's first pruning step. That is why they are optional in the schema
+If collapsing those two arrays is not enough, `size_bytes` and `loc` are dropped
+from every `detail.files[]` entry. That is why they are optional in the schema
 while `path`, `lang`, `is_test`, `is_config`, and `is_entrypoint` are required.
+If that is still not enough, `detail.stubs[]` is emptied; `summary.stub_count`
+keeps the count. `pruning_notes[]` lists only what was actually dropped, so an
+array that was empty to begin with is never mentioned.
 
 ### The ceiling is best-effort
 
