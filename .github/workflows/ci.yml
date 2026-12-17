@@ -42,6 +42,11 @@ jobs:
           # Windows is the primary development OS; path handling differences
           # are the risk this leg exists for.
           - { os: windows-latest, python: "3.12" }
+          # The legs above run without the optional parser and prove that
+          # nothing needs it. These two cover both ends of the tested range in
+          # ts_accelerator.py; widen that range only together with them.
+          - { os: ubuntu-latest, python: "3.12", tree-sitter: "0.26.0" }
+          - { os: ubuntu-latest, python: "3.12", tree-sitter: "0.27.0" }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -49,6 +54,8 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: pip install -r requirements-dev.txt
+      - if: matrix.tree-sitter
+        run: pip install tree-sitter==${{ matrix.tree-sitter }} tree-sitter-typescript==0.23.2
       - run: python -m pytest -q
 
   mypy:
