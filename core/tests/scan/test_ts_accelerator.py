@@ -170,6 +170,11 @@ def test_free_text_and_urls_are_left_out_and_counted():
         "data:text/javascript,alert(1)",
         "DATA:text/javascript,alert(1)",
         "file:///etc/passwd",
+        "https:user:secret@example.com/x.js",
+        "https:/user:secret@example.com/x.js",
+        "javascript:alert(1)",
+        "npm:user:secret@example.com",
+        "C:/x.ts",
     ],
     ids=[
         "right-to-left override",
@@ -184,6 +189,11 @@ def test_free_text_and_urls_are_left_out_and_counted():
         "data url",
         "data url in capitals",
         "file url",
+        "url without slashes",
+        "url with one slash",
+        "script url",
+        "second colon",
+        "drive letter",
     ],
 )
 def test_invisible_characters_and_urls_are_not_plain(specifier):
@@ -192,7 +202,7 @@ def test_invisible_characters_and_urls_are_not_plain(specifier):
 
 
 @pytest.mark.parametrize(
-    "specifier", ["./a", "@acme/core", "#lib/x.js", "node:fs", "virtual:x", "./caf\u00e9", "./[id]/(x)"]
+    "specifier", ["./a", "@acme/core", "#lib/x.js", "node:fs", "virtual:x", "npm:@a/b@1.2", "./caf\u00e9", "./[id]/(x)"]
 )
 def test_ordinary_paths_and_names_are_plain(specifier):
     assert ts_accelerator.is_plain_specifier(specifier)

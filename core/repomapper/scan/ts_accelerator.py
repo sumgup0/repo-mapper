@@ -25,6 +25,11 @@ _TESTED_VERSIONS = {
 
 _MAX_SPECIFIER_LENGTH = 200
 
+# Prefixes that runtimes and build tools use for modules. A specifier with any
+# other one is treated as a URL: a list of URL schemes to refuse would have to
+# know every spelling, such as https:user:password@host without slashes.
+_MODULE_SCHEMES = frozenset({"astro", "bun", "cloudflare", "deno", "jsr", "node", "npm", "virtual"})
+
 
 class Extraction(NamedTuple):
     """The imports of one file."""
@@ -51,14 +56,15 @@ def is_plain_specifier(specifier: str) -> bool:
 
     ``isprintable`` is an allow-list: it also refuses invisible and text-reversing
     characters, which could make one path look like another. A backslash starts an
-    escape, which could hide the rest from this check. URLs can carry credentials
-    or, with ``data:``, a whole program.
+    escape, which could hide the rest from this check. A URL can carry credentials
+    or a whole program, so a colon is accepted only after a known module prefix.
     """
+    scheme, colon, rest = specifier.partition(":")
     return (
         0 < len(specifier) <= _MAX_SPECIFIER_LENGTH
         and specifier.isprintable()
         and not any(text in specifier for text in (" ", "\\", "//"))
-        and not specifier.lower().startswith("data:")
+        and (not colon or (scheme in _MODULE_SCHEMES and ":" not in rest))
     )
 
 
