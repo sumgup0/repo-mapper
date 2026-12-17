@@ -6,8 +6,8 @@
 # - ruff 0.16.3: the version the repo is verified clean under (2026-08-19).
 #   ruff format's output changes across minors, so an unpinned ruff turns
 #   upstream releases into CI breakage.
-# - mypy 1.15.0: current mypy dropped --python-version 3.9 targeting; 1.15.0
-#   is the pin the playbook's manual gate already uses.
+# - mypy 1.15.0: the version the repo is verified clean under. Kept pinned so a
+#   new mypy release cannot turn CI red on its own.
 name: ci
 
 on:
@@ -32,13 +32,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # 3.9 is the runtime floor (design D8) and the config most likely
-          # to break unnoticed: development happens on newer interpreters,
-          # and tomllib/stdlib_module_names only exist from 3.10/3.11.
-          # Pinned to 24.04: setup-python has no 3.9 build for Ubuntu 26.04,
-          # which ubuntu-latest now points to (checked 2026-12-17).
-          - { os: ubuntu-24.04, python: "3.9" }
+          # 3.12 is the runtime floor (design D8, raised from 3.9 on
+          # 2026-12-17); 3.14 is the newest release.
           - { os: ubuntu-latest, python: "3.12" }
+          - { os: ubuntu-latest, python: "3.14" }
           # Windows is the primary development OS; path handling differences
           # are the risk this leg exists for.
           - { os: windows-latest, python: "3.12" }
@@ -62,6 +59,25 @@ jobs:
         run: pip install tree-sitter==${{ matrix.tree-sitter }} tree-sitter-typescript==0.23.2
       - run: python -m pytest -q
 
+  older-python-message:
+    # Python below 3.12 is refused (design D8). This proves the refusal still
+    # reaches the user as one line, not a traceback, on the oldest Python that
+    # setup-python still offers on Ubuntu 24.04.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+      - shell: bash
+        run: |
+          for script in build_repo_map.py check_identifiers.py render_html.py; do
+            if python core/scripts/$script --help 2> err.txt; then
+              echo "$script ran on Python 3.9"; exit 1
+            fi
+            grep -qx "repo-mapper needs Python 3.12 or later; this is Python 3.9.[0-9]*" err.txt
+          done
+
   mypy:
     runs-on: ubuntu-latest
     steps:
@@ -70,9 +86,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install mypy==1.15.0
-      # Checking against 3.9 rather than the runner's interpreter is the
+      # Checking against the floor rather than the runner's interpreter is the
       # point - see the [tool.mypy] comment in pyproject.toml.
-      - run: mypy core/repomapper core/scripts --python-version 3.9
+      - run: mypy core/repomapper core/scripts --python-version 3.12
 
   plugin-validate:
     runs-on: ubuntu-latest

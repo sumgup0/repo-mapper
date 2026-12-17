@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import posixpath
 import re
-from typing import Any, NamedTuple, Optional
+from typing import Any, NamedTuple
 
 # TypeScript's own order: a file beats a directory's index, and .ts beats .tsx
 # beats .d.ts.
@@ -65,7 +65,7 @@ _MAX_IMPORT_TARGET_LENGTH = 200
 
 # Directory ("" for the repository root) -> its package.json, or None when that
 # file could not be read.
-Packages = dict[str, Optional[dict[str, Any]]]
+Packages = dict[str, dict[str, Any] | None]
 
 
 class _ImportTable(NamedTuple):

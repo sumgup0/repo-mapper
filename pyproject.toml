@@ -1,10 +1,10 @@
 # Dev tooling config only. This repo ships no installable package: the plugin
-# runs core/scripts/*.py directly on the user's Python (floor 3.9, per design
-# decision D8 - stdlib-only at runtime).
+# runs core/scripts/*.py directly on the user's Python (floor 3.12, per design
+# decision D8 as amended 2026-12-17 - stdlib-only at runtime).
 
 [tool.ruff]
 line-length = 120
-target-version = "py39"
+target-version = "py312"
 # docs/ holds historical plan and design documents whose embedded python
 # snippets are records of what was written, not code. ruff format (0.16.x,
 # observed 2026-08-19) reformats python code blocks inside markdown files,
@@ -17,16 +17,10 @@ select = ["B", "C4", "E", "F", "I", "RUF", "SIM", "UP"]
 
 # Type checking is an ad-hoc check, not an installed gate: mypy is deliberately
 # not in requirements-dev.txt, which stays pytest-only. Run it with
-#   uvx mypy core/repomapper core/scripts --python-version 3.9
-# Checking against 3.9 rather than the developer's interpreter is the point -
-# it is what caught Path.write_text(newline=...) being 3.10+ only.
+#   uvx mypy core/repomapper core/scripts --python-version 3.12
+# Checking against the floor rather than the developer's interpreter is the
+# point: it catches APIs newer than the oldest Python the plugin supports.
 [tool.mypy]
-# tomllib is stdlib only from 3.11. Its absence at the 3.9 floor is the
-# condition toml_manifests.py exists to degrade gracefully around, not an error.
-[[tool.mypy.overrides]]
-module = "tomllib"
-ignore_missing_imports = true
-
 # Optional at run time and absent from most development environments.
 # ts_accelerator.py is the only module that imports them.
 [[tool.mypy.overrides]]

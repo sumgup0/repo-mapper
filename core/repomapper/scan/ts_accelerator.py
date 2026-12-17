@@ -20,9 +20,10 @@ import subprocess
 import sys
 import threading
 import unicodedata
+from collections.abc import Callable
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any, Callable, NamedTuple
+from typing import Any, NamedTuple
 
 from .secrets import redact
 

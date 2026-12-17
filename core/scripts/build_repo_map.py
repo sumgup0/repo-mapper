@@ -24,6 +24,9 @@ import json
 import platform
 import subprocess
 import sys
+
+# timezone.utc, not UTC: this line runs before the version check in repomapper,
+# and UTC does not exist on the old Pythons that check must reach to refuse.
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -244,7 +247,7 @@ def main(argv: list[str] | None = None) -> int:
         "schema_version": SCHEMA_VERSION,
         "repo_root": str(Path(root).resolve()),
         "git_ref": ref,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(timezone.utc).isoformat(),  # noqa: UP017
         "tool_versions": {
             "python": platform.python_version(),
             # tool_versions records what the OUTPUT actually depended on, so
@@ -276,8 +279,8 @@ def main(argv: list[str] | None = None) -> int:
     text = json.dumps(repo_map, indent=2, sort_keys=False)
     if not text.endswith("\n"):
         text += "\n"
-    # open(), not Path.write_text(): write_text() only accepts newline= from
-    # Python 3.10, and the runtime floor is 3.9 (design decision D8).
+    # open() rather than Path.write_text(newline=...): chosen when the floor was
+    # Python 3.9, which lacked that argument. Equivalent now, so left as is.
     with open(out_path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(text)
 
