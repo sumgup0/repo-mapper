@@ -78,12 +78,14 @@ Field-level detail is in `core/reference/repo-map-schema.md`.
 contract.
 
 **TypeScript without the optional parser.** When `detail.warnings[]` says that
-TypeScript imports were not extracted because the parser is not installed, tell
-the user before Gate A and give them the choice. State it plainly: installing
+TypeScript imports were not extracted because the parser is not installed, or is
+outside the tested range, tell the user before Gate A and give them the choice.
+Say nothing when it was turned off with `--no-accelerators` or is not used on
+this platform. State it plainly: installing
 `"tree-sitter>=0.26,<0.28" "tree-sitter-typescript>=0.23,<0.24"` into the Python
 that runs the scan adds TypeScript import edges on the next scan. It needs Python
-3.10 or later, other versions are ignored with a warning, and it covers `.ts` and
-`.tsx` files only. Do not install it yourself, and go on without it if they
+3.10 or later and Windows or Linux, other versions are ignored with a warning,
+and it covers `.ts` and `.tsx` files only. Do not install it yourself, and go on without it if they
 decline.
 
 ---

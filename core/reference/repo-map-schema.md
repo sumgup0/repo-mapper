@@ -247,19 +247,35 @@ letting a reader assume the graph is complete.
 
 **What a TypeScript edge can and cannot say.**
 
-- Relative imports are resolved in TypeScript's own order, and `#name` imports
-  through the nearest `package.json` `imports` field. A `#name` edge with `low`
-  confidence was found by adding an extension, which a bundler does and Node does
-  not.
+- Relative imports follow TypeScript's order of extensions and index files, and
+  `#name` imports the nearest `package.json` `imports` field, as Node reads it. A
+  `#name` edge with `low` confidence was found by adding an extension, which a
+  bundler does and Node does not. Relative imports may cross from one package to
+  another.
 - `unresolved` with `low` confidence is **not** the alarming kind. It is an import
   of one of this repository's own packages, or of a build-tool alias such as
   `@/lib/x`, which this version does not follow. One warning counts both. Report
   them as a limit of the scan, apart from the `unresolved` ones with `high`
-  confidence, which nothing accounts for. `summary.edge_counts` adds the two
-  together, so in a pruned map take the difference from that warning.
-- Imports inside `.svelte`, `.vue` and `.astro` files are not read. A warning says
-  so when a repository has any. In a repository built from them most internal
-  imports are then missing.
+  confidence. `summary.edge_counts` adds the two together, so in a pruned map take
+  the difference from that warning. A relative import of a directory with its own
+  `package.json` counts as a package of the repository too.
+- `unresolved` with `high` confidence means **this scan found nothing** that
+  accounts for the import, not that nothing does. Known causes: a JavaScript file
+  imported without its extension, a `tsconfig` alias that looks like a package
+  name (`@app/x`) or starts from `baseUrl` (`components/x`), a bundler suffix
+  (`./logo.svg?url`), a package declared only in `peerDependencies` or
+  `optionalDependencies`, and `exports`, `typesVersions` or conditions this
+  version does not follow. Treat these as questions for the reader, not as broken
+  imports.
+- Not read at all, with a warning when a repository has them: imports inside
+  `.svelte`, `.vue` and `.astro` files, and `.mts` and `.cts` files. In a
+  repository built from components most internal imports are then missing.
+- Not read, without a warning: `/// <reference path>`, `import()` of a template
+  string, and imports written with a cast or in parentheses.
+- Left out with a per-file warning that counts them: specifiers that are not a
+  plain path or name, such as URLs, anything the secret scanner recognizes, and
+  text with spaces, quotes or invisible characters. A file the parser fails on,
+  or one in a repository where it failed three times, is named with the reason.
 - Pruning reduces all of this to counts between top-level directories, which for a
   large TypeScript repository usually says nothing. Scan again with a higher
   `--max-tokens` to keep the edges.

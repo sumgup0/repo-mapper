@@ -327,8 +327,8 @@ block-beta
 **What to encode.** One block per unit that has its own manifest. Grouping only -
 `block-beta` deliberately draws no arrows, which makes it the honest choice when
 inter-package edges are unknown. They are known only for Python, from resolved
-imports, and for Cargo, from `packages[]`. TypeScript edges stay within one
-package. Add a drill-down flowchart for each significant package rather than
+imports, and for Cargo, from `packages[]`. TypeScript resolves only relative
+paths between packages, never package names. Add a drill-down flowchart for each significant package rather than
 trying to express depth here.
 
 ---

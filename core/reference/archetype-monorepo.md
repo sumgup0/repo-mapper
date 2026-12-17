@@ -11,9 +11,9 @@ states only what differs.
 
 The defining constraint of this archetype: **inter-package edges are the thing a
 reader most wants and the thing v1 can least verify.** Only Python imports
-resolve across packages. TypeScript imports, when extracted at all, resolve within
-a package; one that names another package of the repository is recorded as
-`unresolved` with `low` confidence. Every other language's specifiers are not
+resolve across packages by name. TypeScript imports, when extracted at all, resolve
+only by relative path; one that names another package of the repository is
+recorded as `unresolved` with `low` confidence. Every other language's specifiers are not
 extracted (absent from `import_edges[]`, with a run-level warning). Cargo workspaces are the
 exception at package level: `packages[]` holds their declared dependency graph.
 Everything below is shaped by that fact.
