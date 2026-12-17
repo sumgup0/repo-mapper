@@ -91,6 +91,10 @@ _DETAIL_DICT_KEYS = ("languages", "tests", "secrets_redacted")
 # violation to catch, not a value to silently allow through.
 _VALID_ENTRYPOINT_KINDS = frozenset({"cli", "server", "main"})
 
+# packages[].depends_on[].kind. A tuple, so an unhashable junk value compares
+# unequal instead of raising.
+_VALID_DEPENDENCY_KINDS = ("normal", "build", "dev")
+
 # Full (untruncated) vs. collapsed (truncated) required-key sets for the two
 # truncation-conditional arrays (see module docstring). These are the exact
 # minimum required-field sets -- an item may carry additional fields (none
@@ -234,6 +238,40 @@ def _validate_config_files(config_files: Any) -> list[str]:
         for required in ("path", "kind"):
             if required not in item:
                 errors.append(f"detail.config_files[{index}] missing required field: {required!r}")
+    return errors
+
+
+def _validate_packages(packages: Any) -> list[str]:
+    """Check ``detail.packages[]`` (schema 1.1), including that every
+    ``depends_on`` entry names a package in the same array: an edge to
+    something that is not there is the false arrow this project exists to
+    prevent. Not called for a map without the key, because
+    ``check_identifiers.py`` also validates maps saved before it existed."""
+    if not isinstance(packages, list):
+        return [f"detail.packages must be a list, got {_type_name(packages)}"]
+
+    errors: list[str] = []
+    known = {item["path"] for item in packages if isinstance(item, dict) and isinstance(item.get("path"), str)}
+    for index, item in enumerate(packages):
+        label = f"detail.packages[{index}]"
+        if not isinstance(item, dict):
+            errors.append(f"{label} must be an object, got {_type_name(item)}")
+            continue
+        for required in ("path", "name", "ecosystem"):
+            if not isinstance(item.get(required), str):
+                errors.append(f"{label}.{required} must be a string")
+        depends_on = item.get("depends_on")
+        if not isinstance(depends_on, list):
+            errors.append(f"{label}.depends_on must be a list, got {_type_name(depends_on)}")
+            continue
+        for position, edge in enumerate(depends_on):
+            if not isinstance(edge, dict) or not isinstance(edge.get("path"), str):
+                errors.append(f"{label}.depends_on[{position}] must be an object with a string 'path'")
+                continue
+            if edge["path"] not in known:
+                errors.append(f"{label}.depends_on[{position}] names a package that is not listed: {edge['path']!r}")
+            if edge.get("kind") not in _VALID_DEPENDENCY_KINDS:
+                errors.append(f"{label}.depends_on[{position}].kind must be one of {list(_VALID_DEPENDENCY_KINDS)}")
     return errors
 
 
@@ -388,6 +426,8 @@ def validate(repo_map: Any) -> list[str]:
         errors.extend(_validate_entrypoints(detail.get("entrypoints")))
         errors.extend(_validate_stubs(detail.get("stubs")))
         errors.extend(_validate_config_files(detail.get("config_files")))
+        if "packages" in detail:
+            errors.extend(_validate_packages(detail["packages"]))
 
         truncation_applied = repo_map.get("truncation_applied")
         errors.extend(_validate_import_edges(detail.get("import_edges"), truncation_applied=truncation_applied))

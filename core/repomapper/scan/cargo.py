@@ -1,15 +1,15 @@
-"""Cargo target discovery: which scanned files are Rust binaries.
+"""What ``Cargo.toml`` files declare: binary targets and package dependencies.
 
-Follows Cargo's own documented rules for finding binary targets rather than
-guessing from filenames, and reads manifests with the stdlib TOML parser only.
-Nothing here touches the filesystem: callers pass the scanned file list and the
-manifest text, so a ``path`` in a manifest can only ever match a file that was
-already scanned.
+Follows Cargo's own documented rules rather than guessing from filenames, and
+reads manifests with the stdlib TOML parser only. The only files opened are
+scanned ``Cargo.toml`` files, so a ``path`` in a manifest can only ever match
+something that was already scanned.
 
 Where a manifest could not be parsed (``tomllib`` is missing below Python 3.11,
-or the file is malformed), ``[[bin]]`` tables are unreadable, so only Cargo's
-default binary locations are reported and the evidence says the manifest was
-not parsed. A binary at a custom path is then missing rather than guessed.
+or the file is malformed), its ``[[bin]]`` tables and dependencies are
+unreadable. Only Cargo's default binary locations are then reported, with
+evidence saying the manifest was not parsed, and no dependency edge is drawn
+from or to it. What is missing is stated rather than guessed.
 """
 
 from __future__ import annotations
@@ -18,19 +18,33 @@ import posixpath
 import re
 from collections.abc import Iterator
 from fnmatch import fnmatchcase
+from pathlib import Path
 from typing import Any, Optional
 
 from . import toml_manifests
+from .fsutil import MAX_READ_BYTES, is_binary
 
 MANIFEST_NAME = "Cargo.toml"
 
-# What Cargo accepts in a target name, plus a length cap. Evidence strings are
+# What Cargo accepts in a package or target name, plus a length cap. The map is
 # read by a guide author, so free text from the scanned repository must not
-# get into them.
-_TARGET_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+# get into it through a name.
+_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 _WORKSPACE_MEMBER = "workspace member"
 _STANDALONE = "standalone package"
+
+# Dependency tables and the edge kind each one declares. Cargo also accepted the
+# underscore spellings before the 2024 edition.
+_DEPENDENCY_TABLES = (
+    ("dependencies", "normal"),
+    ("build-dependencies", "build"),
+    ("build_dependencies", "build"),
+    ("dev-dependencies", "dev"),
+    ("dev_dependencies", "dev"),
+)
+# When one package is declared under several kinds, the first of these wins.
+_KIND_ORDER = ("normal", "build", "dev")
 
 # Manifest path -> parsed TOML, or None when it could not be parsed.
 Manifests = dict[str, Optional[dict[str, Any]]]
@@ -47,6 +61,25 @@ def _parse(text: str) -> dict[str, Any] | None:
     except tomllib.TOMLDecodeError:
         return None
     return data
+
+
+def read_manifests(root: Path, files: list[str]) -> Manifests:
+    """Read and parse every scanned ``Cargo.toml``, through the shared guards."""
+    manifests: Manifests = {}
+    for relpath in files:
+        if posixpath.basename(relpath) != MANIFEST_NAME:
+            continue
+        manifests[relpath] = None
+        path = root / relpath
+        if is_binary(path):
+            continue
+        try:
+            with open(path, "rb") as handle:
+                raw = handle.read(MAX_READ_BYTES)
+        except OSError:
+            continue
+        manifests[relpath] = _parse(raw.decode("utf-8", "replace"))
+    return manifests
 
 
 def _table(data: dict[str, Any], key: str) -> dict[str, Any]:
@@ -87,30 +120,24 @@ def _is_excluded(package_dir: str, root_dir: str, workspace: dict[str, Any]) -> 
     return any(_is_under(package_dir, _join(root_dir, entry)) for entry in _strings(workspace.get("exclude")))
 
 
-def _membership(manifest_path: str, manifests: Manifests) -> str | None:
-    """Say whether a package is in a workspace, or ``None`` if unsettled.
+def _workspace_root(manifest_path: str, manifests: Manifests) -> tuple[str | None, bool]:
+    """Find the manifest whose ``[workspace]`` governs a package, as Cargo does.
 
-    ``None`` covers a workspace root that was not scanned or not parsed, and a
-    package below a workspace root that ``members`` does not list. Cargo may
-    still count the latter as a member through a path dependency.
+    Returns ``(root manifest path, settled)``. ``(None, True)`` means the
+    package is in no workspace. ``(None, False)`` means its root was not
+    scanned or not parsed, so nothing can be said.
     """
     package_dir = posixpath.dirname(manifest_path)
     data = manifests[manifest_path] or {}
-
     if isinstance(data.get("workspace"), dict):
-        members = _strings(data["workspace"].get("members"))
-        if any(_join(package_dir, member) != package_dir for member in members):
-            return _WORKSPACE_MEMBER  # the root package of a real workspace
-        has_nested = any(path != manifest_path and _is_under(path, package_dir) for path in manifests)
-        return None if has_nested else _STANDALONE
+        return manifest_path, True
 
     pointer = _table(data, "package").get("workspace")
     if isinstance(pointer, str):
-        root_dir = _join(package_dir, pointer)
-        root = manifests.get(posixpath.join(root_dir, MANIFEST_NAME))
-        if root is None or not isinstance(root.get("workspace"), dict):
-            return None
-        return _listed_membership(package_dir, root_dir, root["workspace"])
+        named = posixpath.join(_join(package_dir, pointer), MANIFEST_NAME)
+        root = manifests.get(named)
+        is_root = root is not None and isinstance(root.get("workspace"), dict)
+        return (named, True) if is_root else (None, False)
 
     directory = package_dir
     while directory:
@@ -120,16 +147,34 @@ def _membership(manifest_path: str, manifests: Manifests) -> str | None:
             continue
         root = manifests[ancestor]
         if root is None:
-            return None
+            return None, False
         workspace = root.get("workspace")
         if isinstance(workspace, dict) and not _is_excluded(package_dir, directory, workspace):
-            return _listed_membership(package_dir, directory, workspace)
-    return _STANDALONE
+            return ancestor, True
+    return None, True
 
 
-def _listed_membership(package_dir: str, root_dir: str, workspace: dict[str, Any]) -> str | None:
-    members = _strings(workspace.get("members"))
-    return _WORKSPACE_MEMBER if any(_glob_match(package_dir, _join(root_dir, member)) for member in members) else None
+def _membership(manifest_path: str, manifests: Manifests) -> str | None:
+    """Say whether a package is in a workspace, or ``None`` if unsettled.
+
+    A package below a workspace root that ``members`` does not list is
+    unsettled too: Cargo may still count it as a member through a path
+    dependency.
+    """
+    root_path, settled = _workspace_root(manifest_path, manifests)
+    if root_path is None:
+        return _STANDALONE if settled else None
+
+    package_dir, root_dir = posixpath.dirname(manifest_path), posixpath.dirname(root_path)
+    members = [
+        _join(root_dir, member) for member in _strings(_table(manifests[root_path] or {}, "workspace").get("members"))
+    ]
+    if root_path == manifest_path:
+        if any(member != package_dir for member in members):
+            return _WORKSPACE_MEMBER  # the root package of a real workspace
+        has_nested = any(path != manifest_path and _is_under(path, package_dir) for path in manifests)
+        return None if has_nested else _STANDALONE
+    return _WORKSPACE_MEMBER if any(_glob_match(package_dir, member) for member in members) else None
 
 
 def _default_binaries(package_dir: str, package_name: Any, rust_files: list[str]) -> Iterator[tuple[Any, str]]:
@@ -182,17 +227,17 @@ def _binaries(
 
 
 def _evidence(label: str, name: Any, details: list[str]) -> str:
-    if isinstance(name, str) and _TARGET_NAME_RE.fullmatch(name):
+    if isinstance(name, str) and _NAME_RE.fullmatch(name):
         label = f'{label} "{name}"'
     return f"{label} ({', '.join(details)})" if details else label
 
 
-def find_cargo_binaries(files: list[str], manifest_texts: dict[str, str]) -> list[dict[str, Any]]:
+def find_cargo_binaries(files: list[str], manifests: Manifests) -> list[dict[str, Any]]:
     """Report every scanned file that is a Cargo binary target.
 
     Args:
         files: The scanned file list.
-        manifest_texts: Text of each scanned ``Cargo.toml``, keyed by path.
+        manifests: Every scanned ``Cargo.toml``, from ``read_manifests``.
 
     Returns ``{"path", "kind", "evidence"}`` entries, at most one per path.
     ``kind`` is always ``"main"``: Cargo declares that a binary exists, not
@@ -208,7 +253,6 @@ def find_cargo_binaries(files: list[str], manifest_texts: dict[str, str]) -> lis
     rust_files = sorted(
         path for path in file_set if path.endswith("src/main.rs") or ("src/bin/" in path and path.endswith(".rs"))
     )
-    manifests: Manifests = {path: _parse(text) for path, text in manifest_texts.items()}
     found: dict[str, dict[str, Any]] = {}
 
     for manifest_path in sorted(manifests):
@@ -231,3 +275,88 @@ def find_cargo_binaries(files: list[str], manifest_texts: dict[str, str]) -> lis
             found.setdefault(path, {"path": path, "kind": "main", "evidence": evidence})
 
     return [found[path] for path in sorted(found)]
+
+
+def _declared_dependencies(data: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any], str]]:
+    """Yield ``(key, specification, kind)`` from every dependency table,
+    including the target-specific ones."""
+    owners = [data, *(table for table in _table(data, "target").values() if isinstance(table, dict))]
+    for owner in owners:
+        for table_name, kind in _DEPENDENCY_TABLES:
+            for key, spec in _table(owner, table_name).items():
+                # A plain string is a registry version, which is never an edge.
+                if isinstance(spec, dict):
+                    yield key, spec, kind
+
+
+def _is_package(data: dict[str, Any] | None) -> bool:
+    name = _table(data or {}, "package").get("name")
+    return isinstance(name, str) and _NAME_RE.fullmatch(name) is not None
+
+
+def find_cargo_packages(manifests: Manifests) -> tuple[list[dict[str, Any]], list[str]]:
+    """Build the declared dependency graph between the scanned Cargo packages.
+
+    Returns ``(packages, warnings)``. Each package is ``{"path", "name",
+    "ecosystem", "depends_on"}``, and each ``depends_on`` entry is ``{"path",
+    "kind"}`` naming another returned package by its manifest path.
+
+    An edge needs a ``path`` dependency, declared directly or inherited from
+    ``[workspace.dependencies]``, that leads to a scanned package whose name is
+    the one asked for. A version-only dependency is not an edge even when the
+    repository contains a package of that name, because Cargo would fetch that
+    crate from the registry. Anything that should have been an edge but could
+    not be confirmed is left out and reported in ``warnings``.
+    """
+    if not manifests:
+        return [], []
+    if toml_manifests.tomllib is None:
+        return [], ["Cargo package graph not extracted: reading Cargo.toml requires Python 3.11+"]
+
+    packages: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    for manifest_path in sorted(manifests):
+        data = manifests[manifest_path]
+        if data is None or not isinstance(data.get("package"), dict):
+            continue
+        if not _is_package(data):
+            warnings.append(f"{manifest_path}: no valid Cargo package name; left out of the package graph")
+            continue
+
+        root_path, _ = _workspace_root(manifest_path, manifests)
+        shared = _table(_table(manifests[root_path] or {}, "workspace"), "dependencies") if root_path else {}
+        kinds: dict[str, str] = {}
+        for key, declared, kind in _declared_dependencies(data):
+            spec: Any = declared
+            base = posixpath.dirname(manifest_path)
+            if declared.get("workspace") is True:
+                if root_path is None or key not in shared:
+                    warnings.append(
+                        f"{manifest_path}: inherits Cargo dependencies that its workspace manifest "
+                        "does not settle; edges may be missing"
+                    )
+                    continue
+                spec, base = shared[key], posixpath.dirname(root_path)
+            if not isinstance(spec, dict) or not isinstance(spec.get("path"), str):
+                continue
+
+            target = posixpath.join(_join(base, spec["path"]), MANIFEST_NAME)
+            target_data = manifests.get(target)
+            wanted = spec.get("package", key)
+            if not _is_package(target_data) or _table(target_data or {}, "package")["name"] != wanted:
+                warnings.append(
+                    f"{manifest_path}: a Cargo path dependency does not lead to a scanned package "
+                    "of that name; no edge recorded"
+                )
+            elif target != manifest_path:  # a package may list itself to enable features in tests
+                kinds[target] = min(kind, kinds.get(target, kind), key=_KIND_ORDER.index)
+
+        packages.append(
+            {
+                "path": manifest_path,
+                "name": data["package"]["name"],
+                "ecosystem": "cargo",
+                "depends_on": [{"path": target, "kind": kinds[target]} for target in sorted(kinds)],
+            }
+        )
+    return packages, warnings

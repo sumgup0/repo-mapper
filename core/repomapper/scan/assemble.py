@@ -52,6 +52,7 @@ import os
 from pathlib import Path
 from typing import Any, Union
 
+from .cargo import find_cargo_packages, read_manifests
 from .entrypoints import find_entrypoints
 from .fsutil import count_lines, is_binary
 from .imports_py import build_module_map, extract_edges
@@ -128,7 +129,9 @@ def _dedupe_sorted(items: list[str]) -> list[str]:
     return sorted(set(items))
 
 
-def _collect_warnings(manifests: list[dict[str, Any]], edge_warnings: list[str]) -> list[str]:
+def _collect_warnings(
+    manifests: list[dict[str, Any]], edge_warnings: list[str], package_warnings: list[str]
+) -> list[str]:
     """Fold every M1-M4 warnings shape into one flat, deduped, sorted list.
 
     Sources (see the module docstring's integration-note-1 section):
@@ -139,13 +142,15 @@ def _collect_warnings(manifests: list[dict[str, Any]], edge_warnings: list[str])
     - ``edge_warnings``: the whole-invocation ``List[str]`` returned
       alongside ``extract_edges``'s edges (syntax errors on individual
       files, the once-per-call cross-language scope note).
+    - ``package_warnings``: the same shape from ``find_cargo_packages``, for
+      dependencies that could not be confirmed as edges.
     - ``entrypoints.py`` has no warnings channel at all, so there is
       nothing to fold in from it -- not an omission, just nothing to collect.
 
     Identical strings across sources (or repeated within one) are
     deduplicated; the result is sorted for deterministic output.
     """
-    collected: list[str] = list(edge_warnings)
+    collected: list[str] = [*edge_warnings, *package_warnings]
     for manifest in manifests:
         collected.extend(manifest.get("warnings", []))
     return _dedupe_sorted(collected)
@@ -209,7 +214,8 @@ def build_detail(root: StrPath, ref: str, *, plain_dir: bool = False) -> dict[st
     ``list_files`` -> ``language_stats`` -> ``find_manifests`` +
     ``parse_manifest`` per manifest -> ``find_entrypoints`` ->
     ``detect_test_layout`` -> ``build_module_map`` + ``extract_edges`` ->
-    ``find_stubs`` -> ``scan_and_redact_repo_text``. See the module
+    ``find_cargo_packages`` -> ``find_stubs`` ->
+    ``scan_and_redact_repo_text``. See the module
     docstring for the two shape-reconciliation jobs this function performs
     (warnings folding, ``config_files`` reshaping) and ``_module_name_for``
     for the ``modules[]`` grouping rule.
@@ -238,7 +244,7 @@ def build_detail(root: StrPath, ref: str, *, plain_dir: bool = False) -> dict[st
     Returns:
         A dict with every key the schema's detail tier requires: ``files``,
         ``languages``, ``entrypoints``, ``manifests``, ``config_files``,
-        ``tests``, ``import_edges``, ``modules``, ``stubs``,
+        ``tests``, ``import_edges``, ``packages``, ``modules``, ``stubs``,
         ``secrets_redacted``, ``ignored_paths``, ``warnings``. Every list
         value is sorted for deterministic output.
 
@@ -270,6 +276,8 @@ def build_detail(root: StrPath, ref: str, *, plain_dir: bool = False) -> dict[st
     # (declared, ordinary) rather than ``unresolved`` (unaccounted for).
     # It is already parsed above, so this costs nothing extra.
     import_edges, edge_warnings = extract_edges(root_path, files, module_map, manifests)
+
+    packages, package_warnings = find_cargo_packages(read_manifests(root_path, files))
 
     stubs = find_stubs(root_path, files)
 
@@ -304,7 +312,7 @@ def build_detail(root: StrPath, ref: str, *, plain_dir: bool = False) -> dict[st
             }
         )
 
-    warnings = _collect_warnings(manifests, edge_warnings)
+    warnings = _collect_warnings(manifests, edge_warnings, package_warnings)
 
     return {
         "files": sorted(file_records, key=lambda f: f["path"]),
@@ -314,6 +322,7 @@ def build_detail(root: StrPath, ref: str, *, plain_dir: bool = False) -> dict[st
         "config_files": config_files,
         "tests": tests,
         "import_edges": import_edges,
+        "packages": packages,
         "modules": modules,
         "stubs": sorted(stubs, key=lambda s: (s["path"], s["line"])),
         "secrets_redacted": redaction["secrets_redacted"],
@@ -468,6 +477,9 @@ def summarize(detail: dict[str, Any]) -> dict[str, Any]:
 #   3. Drop ``stubs[]`` entirely (down to nothing -- ``summary.stub_count``
 #      already carries the aggregate count, so this is not a total loss of
 #      information, just of per-stub location detail).
+#
+# ``packages[]`` is deliberately not in the list: it is small, and once
+# manifests[] is collapsed it is the only dependency evidence left.
 #
 # ``summary`` is never touched by any step -- it is not even passed through
 # the priority loop, only used (read-only) to compute the running token

@@ -28,7 +28,7 @@ import re
 from pathlib import Path
 from typing import Any, Union
 
-from .cargo import MANIFEST_NAME, find_cargo_binaries
+from .cargo import find_cargo_binaries, read_manifests
 from .fsutil import MAX_READ_BYTES, is_binary
 from .manifests import parse_manifest
 
@@ -188,8 +188,7 @@ def find_entrypoints(root: StrPath, files: list[str]) -> list[dict[str, Any]]:
 
     # Cargo targets need every manifest at once: a package's workspace is
     # declared in another file.
-    cargo_texts = {path: _read_text_guarded(root_path, path) for path in files if Path(path).name == MANIFEST_NAME}
-    for entry in find_cargo_binaries(files, cargo_texts):
+    for entry in find_cargo_binaries(files, read_manifests(root_path, files)):
         by_path.setdefault(entry["path"], entry)
 
     for relpath in files:

@@ -62,7 +62,7 @@
     },
     "detail": {
       "type": "object",
-      "description": "Full tier, pulled per-section. Possibly pruned (see truncation_applied) but always carries every key listed here.",
+      "description": "Full tier, pulled per-section. Possibly pruned (see truncation_applied) but always carries every key listed here, except that maps older than schema 1.1 have no 'packages'.",
       "required": [
         "files",
         "languages",
@@ -215,6 +215,30 @@
                 }
               }
             ]
+          }
+        },
+        "packages": {
+          "type": "array",
+          "description": "Declared dependency graph between this repository's own packages (Cargo only today). NOT import edges: an entry means one manifest declares a dependency on another package here. Added in schema 1.1 and deliberately absent from 'required', because maps saved by earlier versions are still accepted. Never pruned, and its shape does not depend on truncation_applied. validate() also enforces that every depends_on[].path is the path of another entry, which this schema cannot express.",
+          "items": {
+            "type": "object",
+            "required": ["path", "name", "ecosystem", "depends_on"],
+            "properties": {
+              "path": { "type": "string", "description": "The package's manifest, always also present in files[]." },
+              "name": { "type": "string" },
+              "ecosystem": { "type": "string", "enum": ["cargo"] },
+              "depends_on": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["path", "kind"],
+                  "properties": {
+                    "path": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["normal", "build", "dev"] }
+                  }
+                }
+              }
+            }
           }
         },
         "modules": {

@@ -49,8 +49,8 @@ python "${CLAUDE_PLUGIN_ROOT}/core/scripts/build_repo_map.py" <repo> \
 ```
 
 This is the ground truth for everything downstream: file tree, languages,
-entrypoints, parsed manifests, Python-resolved import edges, config keys, tests,
-stubs, and redacted secrets. The map is a **shareable intermediate** and is
+entrypoints, parsed manifests, Python-resolved import edges, declared dependencies
+between Cargo packages, config keys, tests, stubs, and redacted secrets. The map is a **shareable intermediate** and is
 redacted accordingly - secret values never enter it.
 
 **Read the summary tier first.** `summary` carries modules, entrypoints,
@@ -64,6 +64,7 @@ context - that is what the two-tier layout exists to prevent.
 - `detail.import_edges[]` collapses from per-edge records to per-module
   `{from_module, to_module, count}` aggregates.
 - `detail.manifests[]` collapses to `{path, ecosystem}`.
+- `detail.packages[]` is untouched, so a Cargo workspace keeps its package graph.
 - `--max-tokens` is a **best-effort ceiling, not a bound**. `truncation_applied:
   true` means "pruned", not "fits". Never assume a map fits a stated budget.
 

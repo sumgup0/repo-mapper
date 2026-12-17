@@ -70,7 +70,7 @@ type without its evidence is fabrication in picture form.
 
 | Type | Unlocks only when | Evidence to look for in `repo-map.json` |
 |---|---|---|
-| `flowchart` | Always available - the floor type. | `files`, `modules`, `import_edges` |
+| `flowchart` | Always available - the floor type. | `files`, `modules`, `import_edges`, `packages` |
 | `sequenceDiagram` | A call chain of **2 or more hops** actually exists. | chained `import_edges` with `resolution: resolved`; entrypoint to handler to service |
 | `erDiagram` | Real data models or migrations exist. | ORM model files, `migrations/` directory, schema DDL |
 | `stateDiagram-v2` | A real state field or enum exists. | a status/state column, an enum class, a set of literal state strings |
@@ -177,6 +177,11 @@ flowchart LR
 only. Dashed arrows (`-.->`) for low-confidence ones. An edge you cannot trace in
 `import_edges[]` is not drawn at all - it goes into the Known limitations
 footnote.
+
+A package diagram is the one other source of arrows: `packages[].depends_on` is
+parsed evidence, so its edges are solid. Label nodes with the manifest path, title
+the diagram as declared dependencies, and never mix them with import edges in one
+diagram - they answer different questions.
 
 **Direction.** `LR` for pipelines and request paths; `TD` for hierarchies and
 decision trees.
@@ -315,7 +320,8 @@ block-beta
 
 **What to encode.** One block per unit that has its own manifest. Grouping only -
 `block-beta` deliberately draws no arrows, which makes it the honest choice when
-inter-package edges are `unresolved` (every non-Python language in v1). Add a
+inter-package edges are unknown (every language except Python, and Cargo packages
+listed in `packages[]`). Add a
 drill-down flowchart for each significant package rather than trying to express
 depth here.
 

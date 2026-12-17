@@ -40,7 +40,7 @@ from repomapper.scan.assemble import build_map  # noqa: E402  (see sys.path setu
 from repomapper.scan.inventory import GitInventoryError  # noqa: E402
 from repomapper.scan.validate import validate  # noqa: E402
 
-SCHEMA_VERSION = "1.0"
+SCHEMA_VERSION = "1.1"
 DEFAULT_MAX_TOKENS = 120_000
 _PLACEHOLDER_REF = "HEAD"
 
