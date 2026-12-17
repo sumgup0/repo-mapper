@@ -139,6 +139,19 @@ def test_evidence_separates_workspace_members_from_standalone_packages(tmp_path)
 
 
 @requires_tomllib
+def test_explicit_member_inside_an_excluded_directory_is_a_member(tmp_path):
+    found = _scan(
+        tmp_path,
+        {
+            "Cargo.toml": '[workspace]\nmembers = ["vendored/kept"]\nexclude = ["vendored"]\n',
+            "vendored/kept/Cargo.toml": _PACKAGE.format(name="kept"),
+            "vendored/kept/src/main.rs": "",
+        },
+    )
+    assert found == {"vendored/kept/src/main.rs": 'Cargo binary "kept" (default location, workspace member)'}
+
+
+@requires_tomllib
 def test_package_can_name_a_workspace_root_outside_its_parents(tmp_path):
     found = _scan(
         tmp_path,
@@ -379,6 +392,13 @@ def test_names_with_letters_outside_ascii_are_quoted(tmp_path):
 def test_names_cargo_would_reject_are_not_quoted(tmp_path, name):
     files = {"Cargo.toml": f'[package]\nname = "{name}"\nedition = "2021"\n', "src/main.rs": ""}
     assert _scan(tmp_path, files) == {"src/main.rs": "Cargo binary (default location, standalone package)"}
+
+
+def test_wildcard_members_past_the_limit_leave_membership_unstated():
+    members = [f"a{i:05}/*" for i in range(1000)] + ["z/*"]
+    manifests = {"Cargo.toml": {"workspace": {"members": members}}, "z/app/Cargo.toml": {"package": {"name": "app"}}}
+    (entry,) = find_cargo_binaries(["z/app/src/main.rs"], manifests)
+    assert entry["evidence"] == 'Cargo binary "app" (default location)'
 
 
 def test_large_workspace_is_indexed_once_rather_than_per_package():

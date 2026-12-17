@@ -51,6 +51,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .cargo import is_package_name
+
 # --- Envelope shape -----------------------------------------------------
 #
 # Sourced from what core/scripts/build_repo_map.py's main() *actually*
@@ -91,9 +93,14 @@ _DETAIL_DICT_KEYS = ("languages", "tests", "secrets_redacted")
 # violation to catch, not a value to silently allow through.
 _VALID_ENTRYPOINT_KINDS = frozenset({"cli", "server", "main"})
 
-# packages[].depends_on[].kind. A tuple, so an unhashable junk value compares
-# unequal instead of raising.
+# packages[].ecosystem and packages[].depends_on[].kind. Tuples, so an
+# unhashable junk value compares unequal instead of raising.
+_VALID_PACKAGE_ECOSYSTEMS = ("cargo",)
 _VALID_DEPENDENCY_KINDS = ("normal", "build", "dev")
+
+# Maps written before detail.packages existed. check_identifiers.py still
+# accepts them, so the key is only required from 1.1 on.
+_VERSIONS_WITHOUT_PACKAGES = ("1.0",)
 
 # Full (untruncated) vs. collapsed (truncated) required-key sets for the two
 # truncation-conditional arrays (see module docstring). These are the exact
@@ -241,38 +248,68 @@ def _validate_config_files(config_files: Any) -> list[str]:
     return errors
 
 
-def _validate_packages(packages: Any) -> list[str]:
-    """Check ``detail.packages[]`` (schema 1.1), including that every
-    ``depends_on`` entry names a package in the same array: an edge to
-    something that is not there is the false arrow this project exists to
-    prevent. Not called for a map without the key, because
-    ``check_identifiers.py`` also validates maps saved before it existed."""
+def _validate_packages(packages: Any, files: Any) -> list[str]:
+    """Check ``detail.packages[]`` (schema 1.1), including that every package is
+    a scanned file and every ``depends_on`` entry names another package in the
+    array: an edge to something that is not there is the false arrow this
+    project exists to prevent."""
     if not isinstance(packages, list):
         return [f"detail.packages must be a list, got {_type_name(packages)}"]
 
     errors: list[str] = []
-    known = {item["path"] for item in packages if isinstance(item, dict) and isinstance(item.get("path"), str)}
+    scanned = _string_paths(files)
+    known = _string_paths(packages)
+    seen: set[str] = set()
     for index, item in enumerate(packages):
         label = f"detail.packages[{index}]"
         if not isinstance(item, dict):
             errors.append(f"{label} must be an object, got {_type_name(item)}")
             continue
-        for required in ("path", "name", "ecosystem"):
-            if not isinstance(item.get(required), str):
-                errors.append(f"{label}.{required} must be a string")
-        depends_on = item.get("depends_on")
-        if not isinstance(depends_on, list):
-            errors.append(f"{label}.depends_on must be a list, got {_type_name(depends_on)}")
-            continue
-        for position, edge in enumerate(depends_on):
-            if not isinstance(edge, dict) or not isinstance(edge.get("path"), str):
-                errors.append(f"{label}.depends_on[{position}] must be an object with a string 'path'")
-                continue
-            if edge["path"] not in known:
-                errors.append(f"{label}.depends_on[{position}] names a package that is not listed: {edge['path']!r}")
-            if edge.get("kind") not in _VALID_DEPENDENCY_KINDS:
-                errors.append(f"{label}.depends_on[{position}].kind must be one of {list(_VALID_DEPENDENCY_KINDS)}")
+        path = item.get("path")
+        if not isinstance(path, str):
+            errors.append(f"{label}.path must be a string")
+        elif path not in scanned:
+            errors.append(f"{label}.path is not in detail.files: {path!r}")
+        elif path in seen:
+            errors.append(f"{label}.path is listed more than once: {path!r}")
+        else:
+            seen.add(path)
+        if not is_package_name(item.get("name")):
+            errors.append(f"{label}.name is not a valid package name: {item.get('name')!r}")
+        if item.get("ecosystem") not in _VALID_PACKAGE_ECOSYSTEMS:
+            errors.append(f"{label}.ecosystem must be one of {list(_VALID_PACKAGE_ECOSYSTEMS)}")
+        errors.extend(_validate_depends_on(item.get("depends_on"), label=f"{label}.depends_on", own=path, known=known))
     return errors
+
+
+def _validate_depends_on(depends_on: Any, *, label: str, own: Any, known: set[str]) -> list[str]:
+    if not isinstance(depends_on, list):
+        return [f"{label} must be a list, got {_type_name(depends_on)}"]
+
+    errors: list[str] = []
+    seen: set[str] = set()
+    for position, edge in enumerate(depends_on):
+        if not isinstance(edge, dict) or not isinstance(edge.get("path"), str):
+            errors.append(f"{label}[{position}] must be an object with a string 'path'")
+            continue
+        target = edge["path"]
+        if target == own:
+            errors.append(f"{label}[{position}] points at its own package")
+        elif target not in known:
+            errors.append(f"{label}[{position}] names a package that is not listed: {target!r}")
+        elif target in seen:
+            errors.append(f"{label}[{position}] is listed more than once: {target!r}")
+        seen.add(target)
+        if edge.get("kind") not in _VALID_DEPENDENCY_KINDS:
+            errors.append(f"{label}[{position}].kind must be one of {list(_VALID_DEPENDENCY_KINDS)}")
+    return errors
+
+
+def _string_paths(items: Any) -> set[str]:
+    """The ``path`` of every well-formed item in an array."""
+    if not isinstance(items, list):
+        return set()
+    return {item["path"] for item in items if isinstance(item, dict) and isinstance(item.get("path"), str)}
 
 
 def _validate_truncation_conditional_array(
@@ -427,7 +464,9 @@ def validate(repo_map: Any) -> list[str]:
         errors.extend(_validate_stubs(detail.get("stubs")))
         errors.extend(_validate_config_files(detail.get("config_files")))
         if "packages" in detail:
-            errors.extend(_validate_packages(detail["packages"]))
+            errors.extend(_validate_packages(detail["packages"], detail.get("files")))
+        elif isinstance(version := repo_map.get("schema_version"), str) and version not in _VERSIONS_WITHOUT_PACKAGES:
+            errors.append("detail is missing required key: 'packages'")
 
         truncation_applied = repo_map.get("truncation_applied")
         errors.extend(_validate_import_edges(detail.get("import_edges"), truncation_applied=truncation_applied))

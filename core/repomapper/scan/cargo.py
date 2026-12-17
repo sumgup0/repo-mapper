@@ -34,23 +34,17 @@ _MAX_NAME_LENGTH = 64
 # can only leave a package's membership unstated.
 _MAX_MEMBER_PATTERNS = 1000
 
-# Editions in which Cargo still accepts [project] for [package].
+# Editions in which Cargo still accepts [project] for [package], and
+# dev_dependencies and build_dependencies for the dashed spellings.
 _PRE_2024_EDITIONS = ("2015", "2018", "2021")
 
 _WORKSPACE_MEMBER = "workspace member"
 _STANDALONE = "standalone package"
 
-# Dependency tables and the edge kind each one declares. Cargo also accepted the
-# underscore spellings before the 2024 edition.
-_DEPENDENCY_TABLES = (
-    ("dependencies", "normal"),
-    ("build-dependencies", "build"),
-    ("build_dependencies", "build"),
-    ("dev-dependencies", "dev"),
-    ("dev_dependencies", "dev"),
-)
-# When one package is declared under several kinds, the first of these wins.
-_KIND_ORDER = ("normal", "build", "dev")
+# Dependency tables and the edge kind each one declares. When one package is
+# declared under several kinds, the first of them wins.
+_DEPENDENCY_TABLES = (("dependencies", "normal"), ("build-dependencies", "build"), ("dev-dependencies", "dev"))
+_KIND_ORDER = tuple(kind for _, kind in _DEPENDENCY_TABLES)
 
 # Manifest path -> parsed TOML, or None when it could not be parsed.
 Manifests = dict[str, Optional[dict[str, Any]]]
@@ -73,7 +67,10 @@ def _parse(text: str) -> dict[str, Any] | None:
 
 
 def read_manifests(root: Path, files: list[str]) -> Manifests:
-    """Read and parse every scanned ``Cargo.toml``, through the shared guards."""
+    """Read and parse every scanned ``Cargo.toml``, through the shared guards.
+
+    One that is binary, unreadable, malformed or over the size limit maps to
+    ``None``."""
     manifests: Manifests = {}
     for relpath in files:
         if posixpath.basename(relpath) != MANIFEST_NAME:
@@ -84,10 +81,13 @@ def read_manifests(root: Path, files: list[str]) -> Manifests:
             continue
         try:
             with open(path, "rb") as handle:
-                raw = handle.read(MAX_READ_BYTES)
+                raw = handle.read(MAX_READ_BYTES + 1)
         except OSError:
             continue
-        manifests[relpath] = _parse(raw.decode("utf-8", "replace"))
+        # A cut-off manifest can still parse, and would then claim that the
+        # package has only the dependencies that happened to fit.
+        if len(raw) <= MAX_READ_BYTES:
+            manifests[relpath] = _parse(raw.decode("utf-8-sig", "replace"))
     return manifests
 
 
@@ -178,7 +178,7 @@ def _inherits(data: dict[str, Any]) -> bool:
     """Whether a package takes anything from a workspace, which proves it is in
     one even when the root was not scanned."""
     inherited = [*_table(data, "package").values(), data.get("lints")]
-    inherited.extend(spec for _, spec, _ in _declared_dependencies(data))
+    inherited.extend(spec for _, spec, _ in _declared_dependencies(data, "2015"))
     return any(isinstance(value, dict) and value.get("workspace") is True for value in inherited)
 
 
@@ -343,16 +343,39 @@ def find_cargo_binaries(files: list[str], manifests: Manifests) -> list[dict[str
     return [found[path] for path in sorted(found)]
 
 
-def _declared_dependencies(data: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any], str]]:
+def _edition(data: dict[str, Any], root: dict[str, Any] | None) -> Any:
+    """A package's edition, resolved through its workspace when inherited. A
+    missing one means 2015."""
+    edition = _table(data, "package").get("edition", "2015")
+    if isinstance(edition, dict):
+        return _table(_table(root or {}, "workspace"), "package").get("edition")
+    return edition
+
+
+def _declared_dependencies(data: dict[str, Any], edition: Any) -> Iterator[tuple[str, dict[str, Any], str]]:
     """Yield ``(key, specification, kind)`` from every dependency table,
     including the target-specific ones."""
     owners = [data, *(table for table in _table(data, "target").values() if isinstance(table, dict))]
     for owner in owners:
         for table_name, kind in _DEPENDENCY_TABLES:
+            # Cargo reads the old spelling only when the dashed one is absent.
+            if table_name not in owner and edition in _PRE_2024_EDITIONS:
+                table_name = table_name.replace("-", "_")
             for key, spec in _table(owner, table_name).items():
                 # A plain string is a registry version, which is never an edge.
                 if isinstance(spec, dict):
                     yield key, spec, kind
+
+
+def _has_local_override(data: dict[str, Any]) -> bool:
+    """Whether ``[patch]`` or ``[replace]`` sends a dependency to a local path."""
+    tables = [*_table(data, "patch").values(), data.get("replace")]
+    return any(
+        isinstance(spec, dict) and "path" in spec
+        for table in tables
+        if isinstance(table, dict)
+        for spec in table.values()
+    )
 
 
 def _is_package(data: dict[str, Any] | None) -> bool:
@@ -370,7 +393,7 @@ def find_cargo_packages(manifests: Manifests) -> tuple[list[dict[str, Any]], lis
     ``[workspace.dependencies]``, that leads to a scanned package whose name is
     the one asked for. A version-only dependency is not an edge even when the
     repository contains a package of that name, because Cargo would fetch that
-    crate from the registry. Anything that should have been an edge but could
+    crate from the registry unless ``[patch]`` says otherwise. Anything that should have been an edge but could
     not be confirmed is left out and reported in ``warnings``.
     """
     if not manifests:
@@ -383,16 +406,25 @@ def find_cargo_packages(manifests: Manifests) -> tuple[list[dict[str, Any]], lis
     workspaces = _index_workspaces(manifests)
     for manifest_path in sorted(manifests):
         data = manifests[manifest_path]
-        if data is None or not isinstance(data.get("package"), dict):
+        if data is None:
+            warnings.append(f"{manifest_path}: could not be read as TOML; left out of the Cargo package graph")
+            continue
+        if _has_local_override(data):
+            warnings.append(
+                f"{manifest_path}: [patch] or [replace] points Cargo at local packages, "
+                "which is not followed; edges may be missing"
+            )
+        if not isinstance(data.get("package"), dict):
             continue
         if not _is_package(data):
             warnings.append(f"{manifest_path}: no valid Cargo package name; left out of the package graph")
             continue
 
         root_path, _ = _workspace_root(manifest_path, manifests, workspaces)
-        shared = _table(_table(manifests[root_path] or {}, "workspace"), "dependencies") if root_path else {}
+        root = manifests[root_path] if root_path else None
+        shared = _table(_table(root or {}, "workspace"), "dependencies")
         kinds: dict[str, str] = {}
-        for key, declared, kind in _declared_dependencies(data):
+        for key, declared, kind in _declared_dependencies(data, _edition(data, root)):
             spec: Any = declared
             base = posixpath.dirname(manifest_path)
             if declared.get("workspace") is True:
@@ -403,7 +435,16 @@ def find_cargo_packages(manifests: Manifests) -> tuple[list[dict[str, Any]], lis
                     )
                     continue
                 spec, base = shared[key], posixpath.dirname(root_path)
-            if not isinstance(spec, dict) or not isinstance(spec.get("path"), str):
+            if not isinstance(spec, dict) or "path" not in spec:
+                continue
+            # Cargo rejects a path combined with git or with `workspace = false`,
+            # and with `base` the path starts from a directory set elsewhere.
+            rejected = "git" in spec or "base" in spec or ("workspace" in spec and spec["workspace"] is not True)
+            if rejected or not isinstance(spec["path"], str):
+                warnings.append(
+                    f"{manifest_path}: a Cargo dependency is declared in a way that is not followed here; "
+                    "no edge recorded"
+                )
                 continue
 
             target = posixpath.join(_join(base, spec["path"]), MANIFEST_NAME)

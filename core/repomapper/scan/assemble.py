@@ -478,8 +478,11 @@ def summarize(detail: dict[str, Any]) -> dict[str, Any]:
 #      already carries the aggregate count, so this is not a total loss of
 #      information, just of per-stub location detail).
 #
-# ``packages[]`` is deliberately not in the list: it is small, and once
-# manifests[] is collapsed it is the only dependency evidence left.
+# ``packages[]`` is deliberately not in the list: once manifests[] is collapsed
+# it is the only dependency evidence left. It grows with the number of
+# dependencies between packages, at roughly 14 tokens each (measured
+# 2026-12-17), so a workspace with thousands of them can exceed the ceiling
+# with everything else already pruned.
 #
 # ``summary`` is never touched by any step -- it is not even passed through
 # the priority loop, only used (read-only) to compute the running token

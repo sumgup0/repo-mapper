@@ -273,11 +273,17 @@ repository has no internal packages. For other ecosystems, use
 An edge is recorded only for a `path` dependency, declared directly or inherited
 from `[workspace.dependencies]`, that leads to a scanned package of the expected
 name. A dependency declared by version alone is not an edge, even if a package of
-that name is in the repository: Cargo would fetch it from the registry. `[patch]`
-tables are not read. Anything that could not be confirmed is left out and named
-in `warnings[]`. On Python below 3.11 the array is empty and a warning says so.
+that name is in the repository: Cargo would fetch it from the registry, unless a
+`[patch]` or `[replace]` table redirects it. Those tables are not followed, and a
+warning says when one points at a local package.
 
-The shape does not depend on `truncation_applied`.
+Check `warnings[]` before calling the graph complete. It names every manifest that
+could not be read and every package with a dependency that could not be confirmed.
+On Python below 3.11 the array is empty and a warning says so.
+
+The shape does not depend on `truncation_applied`, and the array is never pruned.
+It costs roughly 14 tokens per dependency, so a workspace with thousands of
+internal dependencies can exceed `--max-tokens` on its own.
 
 ### `modules[]`
 
