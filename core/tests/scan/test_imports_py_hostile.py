@@ -57,7 +57,10 @@ def test_hostile_files_cost_only_themselves_in_a_whole_scan(tmp_path):
     assert result.returncode == 0, result.stderr[-500:]
     detail = json.loads(out.read_text(encoding="utf-8"))["detail"]
     assert [(edge["from_path"], edge["raw_specifier"]) for edge in detail["import_edges"]] == [("good.py", "os")]
-    assert sorted(detail["warnings"]) == sorted(_FAILED.format(f"{kind}.py") for kind in _CHAINS)
+    # How deep a tree parses depends on the stack the platform gives Python:
+    # on Linux, 3.14 parsed most of these (CI, 2026-12-17), on Windows none.
+    # Either way a file is parsed or named, never the end of the scan.
+    assert set(detail["warnings"]) <= {_FAILED.format(f"{kind}.py") for kind in _CHAINS}
 
 
 @pytest.mark.parametrize("kind", sorted(_CHAINS))
