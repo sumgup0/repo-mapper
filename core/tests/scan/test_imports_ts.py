@@ -1,0 +1,237 @@
+"""TypeScript edges inside a whole scan. The accelerator is a fake here, so these
+run on every interpreter; ``test_ts_accelerator.py`` covers the real one."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from repomapper.scan.assemble import build_detail, build_map
+from repomapper.scan.imports_ts import extract_ts_edges
+from repomapper.scan.ts_accelerator import Extraction, TsAccelerator, detect_ts_accelerator
+
+_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "build_repo_map.py"
+_GENERIC = "cross-language import resolution not implemented (python only, v1 scope)"
+_COMPONENTS = "imports inside single-file components (.svelte, .vue, .astro) not extracted"
+requires_tree_sitter = pytest.mark.skipif(
+    detect_ts_accelerator()[0] is None, reason="optional tree-sitter packages not installed"
+)
+
+
+def _fake_extract(source, is_tsx):
+    """Finds ``import "x"`` by regex. Good enough for a fake, and exactly what
+    the real one must not do."""
+    found = re.findall(r'import "([^"]*)"', source.decode("utf-8"))
+    usual = [specifier for specifier in found if "://" not in specifier]
+    return Extraction(usual, len(found) - len(usual), b"SYNTAX ERROR" in source)
+
+
+_FAKE = TsAccelerator({"tree_sitter": "0.27.0", "tree_sitter_typescript": "0.23.2"}, _fake_extract)
+
+
+def _write(root, files):
+    for relpath, content in files.items():
+        path = root / relpath
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+
+def _detail(root, files, accelerator=_FAKE, unavailable=""):
+    _write(root, files)
+    return build_detail(root, "HEAD", plain_dir=True, ts_accelerator=accelerator, ts_unavailable=unavailable)
+
+
+def _typescript(detail):
+    return [edge for edge in detail["import_edges"] if edge["lang"] == "typescript"]
+
+
+def test_relative_import_becomes_a_complete_edge(tmp_path):
+    detail = _detail(tmp_path, {"src/a.ts": 'import "./lib/b.js";', "src/lib/b.ts": ""})
+    assert _typescript(detail) == [
+        {
+            "from_path": "src/a.ts",
+            "to_path": "src/lib/b.ts",
+            "raw_specifier": "./lib/b.js",
+            "lang": "typescript",
+            "resolution": "resolved",
+            "confidence": "high",
+        }
+    ]
+    assert detail["warnings"] == []
+
+
+def test_package_json_files_are_used_as_evidence(tmp_path):
+    files = {
+        "package.json": '{"devDependencies": {"zod": "4"}, "imports": {"#x/*": "./src/*"}}',
+        "src/a.ts": 'import "zod"; import "left-pad"; import "node:fs"; import "#x/b.ts";',
+        "src/b.ts": "",
+    }
+    found = {
+        edge["raw_specifier"]: (edge["resolution"], edge["to_path"]) for edge in _typescript(_detail(tmp_path, files))
+    }
+    assert found == {
+        "zod": ("third_party", None),
+        "left-pad": ("unresolved", None),
+        "node:fs": ("external", None),
+        "#x/b.ts": ("resolved", "src/b.ts"),
+    }
+
+
+@pytest.mark.parametrize("reason", ["not installed", "disabled by --no-accelerators"])
+def test_without_the_accelerator_the_gap_is_stated(tmp_path, reason):
+    detail = _detail(tmp_path, {"src/a.ts": 'import "./b";', "src/b.ts": ""}, None, reason)
+    assert _typescript(detail) == []
+    assert detail["warnings"] == [f"typescript imports not extracted (tree-sitter accelerator {reason})"]
+
+
+def test_no_typescript_means_nothing_to_say(tmp_path):
+    assert _detail(tmp_path, {"a.py": ""}, None, "not installed")["warnings"] == []
+
+
+def test_callers_that_do_not_ask_for_typescript_are_told_so(tmp_path):
+    _write(tmp_path, {"a.ts": ""})
+    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    assert detail["warnings"] == ["typescript imports not extracted (tree-sitter accelerator not requested)"]
+
+
+def test_edges_of_both_languages_are_sorted_together(tmp_path):
+    files = {"b.py": "import os\n", "a.ts": 'import "./z"; import "./c";', "c.ts": 'import "./a";', "z.ts": ""}
+    edges = _detail(tmp_path, files)["import_edges"]
+    order = [(edge["from_path"], edge["raw_specifier"]) for edge in edges]
+    assert order == [("a.ts", "./c"), ("a.ts", "./z"), ("b.py", "os"), ("c.ts", "./a")]
+
+
+def test_each_statement_is_an_edge(tmp_path):
+    files = {"a.ts": 'import "./b"; import "./b";', "b.ts": ""}
+    assert len(_typescript(_detail(tmp_path, files))) == 2
+
+
+def test_own_packages_and_aliases_are_counted_in_one_warning(tmp_path):
+    files = {
+        "packages/core/package.json": '{"name": "@acme/core"}',
+        "packages/api/package.json": '{"dependencies": {"@acme/core": "workspace:*"}}',
+        "packages/api/a.ts": 'import "@acme/core"; import "@/lib/x"; import "@/lib/y";',
+    }
+    detail = _detail(tmp_path, files)
+    assert {(edge["resolution"], edge["confidence"]) for edge in _typescript(detail)} == {("unresolved", "low")}
+    assert detail["warnings"] == [
+        "typescript imports not resolved in this version: 1 naming a package of this repository, "
+        "2 using a build-tool alias"
+    ]
+
+
+def test_parse_errors_and_left_out_imports_are_stated_per_file(tmp_path):
+    files = {"a.ts": 'import "./b"; SYNTAX ERROR', "b.ts": 'import "https://user:hunter2@example.com/x.js";'}
+    detail = _detail(tmp_path, files)
+    assert detail["warnings"] == [
+        "a.ts: typescript parse errors, imports may be incomplete",
+        "b.ts: 1 typescript import(s) left out because the specifier is not a plain path or name",
+    ]
+    assert len(_typescript(detail)) == 1
+    assert "hunter2" not in json.dumps(detail)
+
+
+@pytest.mark.parametrize("accelerator", [_FAKE, None])
+@pytest.mark.parametrize("name", ["App.svelte", "App.vue", "page.astro"])
+def test_single_file_components_are_stated_as_not_read(tmp_path, accelerator, name):
+    files = {name: '<script lang="ts">import "./a";</script>', "a.ts": ""}
+    detail = _detail(tmp_path, files, accelerator, "not installed")
+    assert _COMPONENTS in detail["warnings"]
+    assert _typescript(detail) == []
+
+
+def test_unreadable_files_are_named_and_the_rest_is_kept(tmp_path):
+    _write(tmp_path, {"a.ts": 'import "./b";', "b.ts": ""})
+    (tmp_path / "bin.ts").write_bytes(b"\x00\x01")
+    edges, warnings = extract_ts_edges(tmp_path, ["a.ts", "b.ts", "bin.ts", "gone.ts"], _FAKE, "")
+    assert [edge["to_path"] for edge in edges] == ["b.ts"]
+    assert warnings == [
+        "bin.ts: could not be read, typescript imports not extracted",
+        "gone.ts: could not be read, typescript imports not extracted",
+    ]
+
+
+def test_file_cut_off_at_the_read_limit_is_stated(tmp_path, monkeypatch):
+    monkeypatch.setattr("repomapper.scan.imports_ts.MAX_READ_BYTES", 14)
+    _write(tmp_path, {"a.ts": 'import "./b";\nimport "./c";', "b.ts": ""})
+    edges, warnings = extract_ts_edges(tmp_path, ["a.ts", "b.ts"], _FAKE, "")
+    assert [edge["raw_specifier"] for edge in edges] == ["./b"]
+    assert warnings == ["a.ts: typescript parse errors, imports may be incomplete"]
+
+
+def test_only_tsx_files_use_the_tsx_grammar(tmp_path):
+    seen = {}
+
+    def extract(source, is_tsx):
+        seen[source] = is_tsx
+        return Extraction([], 0, False)
+
+    _detail(tmp_path, {"a.ts": "1", "b.tsx": "2", "c.d.ts": "3", "d.js": "4"}, TsAccelerator({}, extract))
+    assert seen == {b"1": False, b"2": True, b"3": False}
+
+
+def test_generic_warning_stays_for_other_languages_only(tmp_path):
+    typescript_only = _detail(tmp_path / "one", {"a.ts": ""})
+    with_go = _detail(tmp_path / "two", {"a.ts": "", "b.go": ""})
+    assert typescript_only["warnings"] == []
+    assert with_go["warnings"] == [_GENERIC]
+
+
+def test_build_map_passes_the_accelerator_on(tmp_path):
+    _write(tmp_path, {"a.ts": 'import "./b";', "b.ts": ""})
+    result = build_map(tmp_path, "HEAD", max_tokens=10_000_000, plain_dir=True, ts_accelerator=_FAKE)
+    assert result["summary"]["edge_counts"] == {"resolved": 1}
+
+
+# --- The command line -------------------------------------------------------------
+
+
+def _cli(root, out, *flags):
+    args = [sys.executable, str(_SCRIPT), str(root), "--plain-dir", "--out", str(out), *flags]
+    subprocess.run(args, check=True, capture_output=True, timeout=60)
+    return json.loads(out.read_text(encoding="utf-8"))
+
+
+def test_no_accelerators_flag_forces_the_floor(tmp_path):
+    _write(tmp_path / "repo", {"a.ts": 'import "./b";', "b.ts": ""})
+    written = _cli(tmp_path / "repo", tmp_path / "map.json", "--no-accelerators")
+    assert set(written["tool_versions"]) == {"python", "git"}
+    assert written["detail"]["import_edges"] == []
+    assert written["detail"]["warnings"] == [
+        "typescript imports not extracted (tree-sitter accelerator disabled by --no-accelerators)"
+    ]
+
+
+@requires_tree_sitter
+def test_accelerated_map_differs_only_in_typescript_edges(tmp_path):
+    _write(tmp_path / "repo", {"a.ts": 'import "./b";', "b.ts": "", "c.py": "import os\n"})
+    fast = _cli(tmp_path / "repo", tmp_path / "fast.json")
+    floor = _cli(tmp_path / "repo", tmp_path / "floor.json", "--no-accelerators")
+
+    assert [edge["to_path"] for edge in _typescript(fast["detail"])] == ["b.ts"]
+    assert set(fast["tool_versions"]) - set(floor["tool_versions"]) == {"tree_sitter", "tree_sitter_typescript"}
+
+    fast["detail"]["import_edges"] = [e for e in fast["detail"]["import_edges"] if e["lang"] != "typescript"]
+    fast["detail"]["warnings"] = floor["detail"]["warnings"]
+    fast["summary"]["edge_counts"] = floor["summary"]["edge_counts"]
+    fast["tool_versions"] = floor["tool_versions"]
+    fast["generated_at"] = floor["generated_at"]
+    assert fast == floor
+
+
+@requires_tree_sitter
+def test_versions_are_recorded_only_when_the_accelerator_ran(tmp_path):
+    _write(tmp_path / "repo", {"a.py": ""})
+    assert set(_cli(tmp_path / "repo", tmp_path / "map.json")["tool_versions"]) == {"python", "git"}
+
+
+@requires_tree_sitter
+def test_two_scans_give_the_same_edges(tmp_path):
+    _write(tmp_path / "repo", {f"{name}.ts": 'import "./b"; import "./a"; import "zod";' for name in "abcd"})
+    first = _cli(tmp_path / "repo", tmp_path / "1.json")
+    second = _cli(tmp_path / "repo", tmp_path / "2.json")
+    assert first["detail"] == second["detail"]

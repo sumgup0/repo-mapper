@@ -75,7 +75,6 @@ _STDLIB_FALLBACK: frozenset = frozenset(
 _NON_PYTHON_SOURCE_LANGUAGES = frozenset(
     {
         "javascript",
-        "typescript",
         "go",
         "rust",
         "java",
@@ -577,7 +576,8 @@ def extract_edges(
     file's edges are skipped — the whole run never aborts because one file in
     a large repo fails to parse (expected messiness, not a crash condition).
 
-    Non-Python source files (JS/TS/Go/Rust/Java/etc. — see
+    TypeScript has its own optional path (``imports_ts.py``), which states its
+    own gaps. Other non-Python source files (JS/Go/Rust/Java/etc. — see
     ``_NON_PYTHON_SOURCE_LANGUAGES``) are never processed for edges at all
     (v1 scope, design §3 C4): resolving their imports would require
     per-language parsers this tool does not have, and a best-effort guess

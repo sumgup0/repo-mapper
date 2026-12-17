@@ -56,12 +56,14 @@ from .cargo import find_cargo_packages, read_manifests
 from .entrypoints import find_entrypoints
 from .fsutil import count_lines, is_binary
 from .imports_py import build_module_map, extract_edges
+from .imports_ts import extract_ts_edges
 from .inventory import DEFAULT_IGNORES, list_files
 from .languages import detect_language, language_stats
 from .manifests import find_manifests, parse_manifest
 from .secrets import scan_and_redact_repo_text
 from .stubs import find_stubs
 from .tests_layout import detect_test_layout, is_test_file
+from .ts_accelerator import TsAccelerator
 
 StrPath = Union[str, "os.PathLike[str]"]
 
@@ -140,8 +142,8 @@ def _collect_warnings(
       ``manifests.parse_manifest`` (present only on manifests that hit a
       degraded/fallback path; absent otherwise).
     - ``edge_warnings``: the whole-invocation ``List[str]`` returned
-      alongside ``extract_edges``'s edges (syntax errors on individual
-      files, the once-per-call cross-language scope note).
+      alongside ``extract_edges``'s and ``extract_ts_edges``'s edges (syntax
+      errors on individual files, the once-per-call cross-language scope note).
     - ``package_warnings``: the same shape from ``find_cargo_packages``, for
       dependencies that could not be confirmed as edges.
     - ``entrypoints.py`` has no warnings channel at all, so there is
@@ -207,7 +209,14 @@ def _is_config_path(relpath: str, config_file_paths: Any) -> bool:
     return relpath in config_file_paths
 
 
-def build_detail(root: StrPath, ref: str, *, plain_dir: bool = False) -> dict[str, Any]:
+def build_detail(
+    root: StrPath,
+    ref: str,
+    *,
+    plain_dir: bool = False,
+    ts_accelerator: TsAccelerator | None = None,
+    ts_unavailable: str = "not requested",
+) -> dict[str, Any]:
     """Assemble the full "detail" tier of ``repo-map.json`` for ``root`` at ``ref``.
 
     Orchestrates every M1-M4 scanner module in one deterministic pass:
@@ -240,6 +249,11 @@ def build_detail(root: StrPath, ref: str, *, plain_dir: bool = False) -> dict[st
             every other M1-M4 call in this function takes the already-
             resolved ``files`` list and has no git-vs-filesystem
             distinction of its own.
+        ts_accelerator: Extracts TypeScript imports, from
+            ``detect_ts_accelerator``. Passed in rather than detected here, so
+            that what is installed on a machine changes a map only when the
+            caller asked for it and can record it in ``tool_versions``.
+        ts_unavailable: Why ``ts_accelerator`` is ``None``, for the warning.
 
     Returns:
         A dict with every key the schema's detail tier requires: ``files``,
@@ -275,7 +289,9 @@ def build_detail(root: StrPath, ref: str, *, plain_dir: bool = False) -> dict[st
     # edge that resolves to no scanned file be reported ``third_party``
     # (declared, ordinary) rather than ``unresolved`` (unaccounted for).
     # It is already parsed above, so this costs nothing extra.
-    import_edges, edge_warnings = extract_edges(root_path, files, module_map, manifests)
+    python_edges, edge_warnings = extract_edges(root_path, files, module_map, manifests)
+    ts_edges, ts_warnings = extract_ts_edges(root_path, files, ts_accelerator, ts_unavailable)
+    import_edges = sorted([*python_edges, *ts_edges], key=lambda edge: (edge["from_path"], edge["raw_specifier"]))
 
     packages, package_warnings = find_cargo_packages(read_manifests(root_path, files))
 
@@ -312,7 +328,7 @@ def build_detail(root: StrPath, ref: str, *, plain_dir: bool = False) -> dict[st
             }
         )
 
-    warnings = _collect_warnings(manifests, edge_warnings, package_warnings)
+    warnings = _collect_warnings(manifests, [*edge_warnings, *ts_warnings], package_warnings)
 
     return {
         "files": sorted(file_records, key=lambda f: f["path"]),
@@ -619,7 +635,15 @@ def prune(detail: dict[str, Any], summary: dict[str, Any], max_tokens: int) -> t
     return current, True, notes
 
 
-def build_map(root: StrPath, ref: str, *, max_tokens: int, plain_dir: bool = False) -> dict[str, Any]:
+def build_map(
+    root: StrPath,
+    ref: str,
+    *,
+    max_tokens: int,
+    plain_dir: bool = False,
+    ts_accelerator: TsAccelerator | None = None,
+    ts_unavailable: str = "not requested",
+) -> dict[str, Any]:
     """Build the full two-tier map (detail + summary), pruned under ``max_tokens``.
 
     This is the map-building entry point Task 23's brief refers to: it
@@ -636,6 +660,8 @@ def build_map(root: StrPath, ref: str, *, max_tokens: int, plain_dir: bool = Fal
         max_tokens: Token ceiling passed to ``prune``.
         plain_dir: Forwarded unchanged to ``build_detail`` (and, in turn,
             ``inventory.list_files``) -- see ``build_detail``'s docstring.
+        ts_accelerator: Forwarded unchanged to ``build_detail``.
+        ts_unavailable: Forwarded unchanged to ``build_detail``.
 
     Returns a dict with ``detail`` (possibly pruned), ``summary`` (always
     intact -- ``prune`` never touches it), ``truncation_applied: bool``, and
@@ -646,7 +672,7 @@ def build_map(root: StrPath, ref: str, *, max_tokens: int, plain_dir: bool = Fal
             in turn, ``list_files``) when ``plain_dir`` is ``False`` and
             ``root`` is not a git repository.
     """
-    detail = build_detail(root, ref, plain_dir=plain_dir)
+    detail = build_detail(root, ref, plain_dir=plain_dir, ts_accelerator=ts_accelerator, ts_unavailable=ts_unavailable)
     summary = summarize(detail)
     pruned_detail, truncation_applied, pruning_notes = prune(detail, summary, max_tokens)
     return {
