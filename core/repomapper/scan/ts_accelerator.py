@@ -23,11 +23,7 @@ _TESTED_VERSIONS = {
     "tree-sitter-typescript": ((0, 23), (0, 24)),
 }
 
-# R20. A specifier is a string, so it can hold any text. Only what looks like a
-# path or a name goes into the map. A backslash starts an escape, which could
-# hide the rest from this check.
 _MAX_SPECIFIER_LENGTH = 200
-_UNUSUAL_RE = re.compile(r"[\s\x00-\x1f\x7f-\x9f\\]|://")
 
 
 class Extraction(NamedTuple):
@@ -47,6 +43,23 @@ class TsAccelerator(NamedTuple):
 
     versions: dict[str, str]
     extract: Extractor
+
+
+def is_plain_specifier(specifier: str) -> bool:
+    """R20. Whether a specifier looks like a path or a name and may go into the
+    map. It is a string in the source, so it can hold any text.
+
+    ``isprintable`` is an allow-list: it also refuses invisible and text-reversing
+    characters, which could make one path look like another. A backslash starts an
+    escape, which could hide the rest from this check. URLs can carry credentials
+    or, with ``data:``, a whole program.
+    """
+    return (
+        0 < len(specifier) <= _MAX_SPECIFIER_LENGTH
+        and specifier.isprintable()
+        and not any(text in specifier for text in (" ", "\\", "//"))
+        and not specifier.lower().startswith("data:")
+    )
 
 
 def _minor_version(text: str) -> tuple[int, int] | None:
@@ -89,10 +102,10 @@ def _load_extractor() -> Extractor:
         root = parsers[is_tsx].parse(source).root_node
         specifiers, left_out = [], 0
         for specifier in _walk_specifiers(root):
-            if not specifier or len(specifier) > _MAX_SPECIFIER_LENGTH or _UNUSUAL_RE.search(specifier):
-                left_out += 1
-            else:
+            if is_plain_specifier(specifier):
                 specifiers.append(specifier)
+            else:
+                left_out += 1
         return Extraction(specifiers, left_out, root.has_error)
 
     return extract

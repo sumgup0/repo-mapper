@@ -155,6 +155,49 @@ def test_free_text_and_urls_are_left_out_and_counted():
     assert _extract(source) == (["y" * 200], len(unusual), False)
 
 
+@pytest.mark.parametrize(
+    "specifier",
+    [
+        "./a\u202egnp.ts",
+        "./a\u200b",
+        "./a\u2066b",
+        "./a\ufeff",
+        "./a\u00a0b",
+        "./a\u2028b",
+        "./a\ue000",
+        "./a\x7f",
+        "//user:secret@example.com/x.js",
+        "data:text/javascript,alert(1)",
+        "DATA:text/javascript,alert(1)",
+        "file:///etc/passwd",
+    ],
+    ids=[
+        "right-to-left override",
+        "zero width space",
+        "isolate",
+        "byte order mark",
+        "no-break space",
+        "line separator",
+        "private use",
+        "delete",
+        "url without scheme",
+        "data url",
+        "data url in capitals",
+        "file url",
+    ],
+)
+def test_invisible_characters_and_urls_are_not_plain(specifier):
+    """They could make one path look like another in the finished guide."""
+    assert not ts_accelerator.is_plain_specifier(specifier)
+
+
+@pytest.mark.parametrize(
+    "specifier", ["./a", "@acme/core", "#lib/x.js", "node:fs", "virtual:x", "./caf\u00e9", "./[id]/(x)"]
+)
+def test_ordinary_paths_and_names_are_plain(specifier):
+    assert ts_accelerator.is_plain_specifier(specifier)
+
+
 @requires_tree_sitter
 def test_specifiers_with_escapes_are_left_out():
     """An escape could hide what rule R20 looks for."""
