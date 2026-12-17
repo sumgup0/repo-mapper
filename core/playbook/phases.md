@@ -64,6 +64,9 @@ context - that is what the two-tier layout exists to prevent.
 - `detail.import_edges[]` collapses from per-edge records to per-module
   `{from_module, to_module, count}` aggregates.
 - `detail.manifests[]` collapses to `{path, ecosystem}`.
+- `detail.files[].loc` and `size_bytes` may be missing, and `detail.stubs[]` may
+  be emptied. `summary.stub_count` keeps the count, so an empty `stubs[]` in a
+  pruned map does not mean there are none.
 - `detail.packages[]` is untouched, so a Cargo workspace keeps its package graph.
 - `--max-tokens` is a **best-effort ceiling, not a bound**. `truncation_applied:
   true` means "pruned", not "fits". Never assume a map fits a stated budget.
@@ -290,8 +293,8 @@ nothing.** Two runs against the same ref produce the same summary.
 | Files read (count and percent) | `repo-map.json` + `guide.md` | Numerator: distinct `<!-- src: ... -->` entries that match a `detail.files[].path`. Denominator: `len(detail.files)`. Both mechanical counts. |
 | Per-section provenance (cited / inferred / assumed) | `guide.md` | Per section: count of citation blocks, and counts of `[verified]` / `[inferred]` / `[unverifiable]` tags. A section with no citation and no tag is "assumed". |
 | Unresolved import edges | `repo-map.json` | Untruncated: `detail.import_edges[]` grouped by `resolution`. Report `unresolved`, `third_party` and `external` as **separate** counts - folding declared dependencies into `unresolved` inflates the alarming number and empties it of meaning. Truncated: `summary.edge_counts` (already keyed by resolution) plus the `(external)` aggregates in the collapsed `detail.import_edges[]`. |
-| Low-confidence and fallback flags | `repo-map.json` | `detail.import_edges[].confidence == "low"`; `detail.manifests[].confidence == "low"`; `detail.warnings[]` |
-| Stubs and TODOs surfaced | `repo-map.json` | `detail.stubs[]` (path, line, marker); `summary.stub_count` |
+| Low-confidence and fallback flags | `repo-map.json` | `detail.import_edges[].confidence == "low"`; `detail.manifests[].confidence == "low"`; `detail.warnings[]`. Truncated: both `confidence` fields are gone, so report those two counts as **"not measured (not available in a pruned map)"**, never as zero. Still use `detail.warnings[]`, which is never pruned. Re-running the scan with a high enough `--max-tokens` recovers the counts. |
+| Stubs and TODOs surfaced | `repo-map.json` | `detail.stubs[]` (path, line, marker); `summary.stub_count`. Truncated: if `stubs[]` is empty and `stub_count` is not zero, report the count and say the locations are not available in a pruned map. |
 | Secrets redacted | `repo-map.json` | `detail.secrets_redacted.count` and `.by_type`. **Counts only - values never exist in the map to copy.** |
 | Truncation and what was pruned | `repo-map.json` | `truncation_applied` plus `pruning_notes[]` verbatim, in order. |
 | Ignored paths | `repo-map.json` | `detail.ignored_paths[]` |
