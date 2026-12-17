@@ -27,6 +27,12 @@ select = ["B", "C4", "E", "F", "I", "RUF", "SIM", "UP"]
 module = "tomllib"
 ignore_missing_imports = true
 
+# Optional at run time and absent from most development environments.
+# ts_accelerator.py is the only module that imports them.
+[[tool.mypy.overrides]]
+module = ["tree_sitter", "tree_sitter_typescript"]
+ignore_missing_imports = true
+
 # The redaction token deliberately uses non-ASCII angle quotes so that no
 # secret-matching pattern can ever re-match inside a replacement token and no
 # real ASCII file content can collide with it (see secrets.py module comment).
