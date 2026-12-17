@@ -15,21 +15,27 @@ from or to it. What is missing is stated rather than guessed.
 from __future__ import annotations
 
 import posixpath
-import re
 from collections.abc import Iterator
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from . import toml_manifests
 from .fsutil import MAX_READ_BYTES, is_binary
 
 MANIFEST_NAME = "Cargo.toml"
 
-# What Cargo accepts in a package or target name, plus a length cap. The map is
-# read by a guide author, so free text from the scanned repository must not
-# get into it through a name.
-_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+# Longest package or target name quoted in the map. Cargo has no limit, but the
+# map is read by a guide author and a name is text from the scanned repository.
+_MAX_NAME_LENGTH = 64
+
+# Wildcard entries considered per workspace. Real workspaces have a handful;
+# the cap keeps a hostile manifest from making every lookup slow. Going past it
+# can only leave a package's membership unstated.
+_MAX_MEMBER_PATTERNS = 1000
+
+# Editions in which Cargo still accepts [project] for [package].
+_PRE_2024_EDITIONS = ("2015", "2018", "2021")
 
 _WORKSPACE_MEMBER = "workspace member"
 _STANDALONE = "standalone package"
@@ -60,6 +66,9 @@ def _parse(text: str) -> dict[str, Any] | None:
         data: dict[str, Any] = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
         return None
+    project = data.get("project")
+    if "package" not in data and isinstance(project, dict) and project.get("edition", "2015") in _PRE_2024_EDITIONS:
+        data["package"] = project
     return data
 
 
@@ -97,30 +106,85 @@ def _join(directory: str, relative: str) -> str:
     return "" if joined == "." else joined
 
 
-def _is_under(path: str, directory: str) -> bool:
-    return directory == "" or path == directory or path.startswith(directory + "/")
+def _ancestors(directory: str) -> Iterator[str]:
+    """Yield ``directory`` and every directory above it, up to the root ``""``."""
+    while directory:
+        yield directory
+        directory = posixpath.dirname(directory)
+    yield ""
 
 
-def _glob_match(path: str, pattern: str) -> bool:
-    """Match a ``members`` glob, where ``*`` stays within one path segment.
-
-    ``**`` is treated as a single segment too. That can only miss a member,
-    which leaves its membership unstated, and it avoids the backtracking a
-    hostile manifest could trigger with many ``**`` in one pattern.
-    """
-    segments, patterns = path.split("/"), pattern.split("/")
-    return len(segments) == len(patterns) and all(map(fnmatchcase, segments, patterns))
-
-
-def _is_excluded(package_dir: str, root_dir: str, workspace: dict[str, Any]) -> bool:
-    """Cargo's rule: ``exclude`` entries are directory prefixes, not globs, and
-    an explicit ``members`` entry overrides them."""
-    if any(_is_under(package_dir, _join(root_dir, entry)) for entry in _strings(workspace.get("members"))):
-        return False
-    return any(_is_under(package_dir, _join(root_dir, entry)) for entry in _strings(workspace.get("exclude")))
+def is_package_name(name: Any) -> bool:
+    """Cargo's rule for package names, plus a length cap: a letter or ``_``,
+    then letters, digits, ``_`` and ``-``. Python identifiers use the same
+    Unicode classes, so only the dash needs handling."""
+    return (
+        isinstance(name, str)
+        and len(name) <= _MAX_NAME_LENGTH
+        and not name.startswith("-")
+        and name.replace("-", "_").isidentifier()
+    )
 
 
-def _workspace_root(manifest_path: str, manifests: Manifests) -> tuple[str | None, bool]:
+class _Workspace(NamedTuple):
+    """One ``[workspace]`` table with its paths resolved, so that looking up a
+    package does not walk every ``members`` entry again."""
+
+    directory: str
+    listed: frozenset[str]
+    patterns: tuple[list[str], ...]
+    excluded: frozenset[str]
+
+    def excludes(self, package_dir: str) -> bool:
+        """Cargo's rule: ``exclude`` entries are directory prefixes, not globs,
+        and an explicit ``members`` entry overrides them."""
+        above = set(_ancestors(package_dir))
+        return not above.isdisjoint(self.excluded) and above.isdisjoint(self.listed)
+
+    def lists(self, package_dir: str) -> bool:
+        """Whether ``members`` names the package, where ``*`` stays within one
+        path segment.
+
+        ``**`` is treated as a single segment too. That can only miss a member,
+        which leaves its membership unstated, and it avoids the backtracking a
+        hostile manifest could trigger with many ``**`` in one pattern.
+        """
+        segments = package_dir.split("/")
+        return package_dir in self.listed or any(
+            len(pattern) == len(segments) and all(map(fnmatchcase, segments, pattern)) for pattern in self.patterns
+        )
+
+
+def _index_workspaces(manifests: Manifests) -> dict[str, _Workspace]:
+    """Resolve every ``[workspace]`` table once, keyed by manifest path."""
+    workspaces = {}
+    for manifest_path, data in manifests.items():
+        table = (data or {}).get("workspace")
+        if not isinstance(table, dict):
+            continue
+        directory = posixpath.dirname(manifest_path)
+        listed = frozenset(_join(directory, member) for member in _strings(table.get("members")))
+        wildcards = sorted(member for member in listed if any(char in member for char in "*?["))
+        workspaces[manifest_path] = _Workspace(
+            directory,
+            listed,
+            tuple(member.split("/") for member in wildcards[:_MAX_MEMBER_PATTERNS]),
+            frozenset(_join(directory, entry) for entry in _strings(table.get("exclude"))),
+        )
+    return workspaces
+
+
+def _inherits(data: dict[str, Any]) -> bool:
+    """Whether a package takes anything from a workspace, which proves it is in
+    one even when the root was not scanned."""
+    inherited = [*_table(data, "package").values(), data.get("lints")]
+    inherited.extend(spec for _, spec, _ in _declared_dependencies(data))
+    return any(isinstance(value, dict) and value.get("workspace") is True for value in inherited)
+
+
+def _workspace_root(
+    manifest_path: str, manifests: Manifests, workspaces: dict[str, _Workspace]
+) -> tuple[str | None, bool]:
     """Find the manifest whose ``[workspace]`` governs a package, as Cargo does.
 
     Returns ``(root manifest path, settled)``. ``(None, True)`` means the
@@ -128,92 +192,92 @@ def _workspace_root(manifest_path: str, manifests: Manifests) -> tuple[str | Non
     scanned or not parsed, so nothing can be said.
     """
     package_dir = posixpath.dirname(manifest_path)
-    data = manifests[manifest_path] or {}
-    if isinstance(data.get("workspace"), dict):
-        return manifest_path, True
-
-    pointer = _table(data, "package").get("workspace")
-    if isinstance(pointer, str):
-        named = posixpath.join(_join(package_dir, pointer), MANIFEST_NAME)
-        root = manifests.get(named)
-        is_root = root is not None and isinstance(root.get("workspace"), dict)
-        return (named, True) if is_root else (None, False)
-
-    directory = package_dir
-    while directory:
-        directory = posixpath.dirname(directory)
-        ancestor = posixpath.join(directory, MANIFEST_NAME)
-        if ancestor not in manifests:
+    for directory in _ancestors(package_dir):
+        candidate = posixpath.join(directory, MANIFEST_NAME)
+        if candidate not in manifests:
             continue
-        root = manifests[ancestor]
-        if root is None:
+        data = manifests[candidate]
+        if data is None:
             return None, False
-        workspace = root.get("workspace")
-        if isinstance(workspace, dict) and not _is_excluded(package_dir, directory, workspace):
-            return ancestor, True
-    return None, True
+        if candidate in workspaces:
+            if candidate == manifest_path or not workspaces[candidate].excludes(package_dir):
+                return candidate, True
+            continue
+        # A `package.workspace` pointer is followed wherever it is met on the
+        # way up, not only in the package's own manifest.
+        pointer = _table(data, "package").get("workspace")
+        if isinstance(pointer, str):
+            named = posixpath.join(_join(directory, pointer), MANIFEST_NAME)
+            return (named, True) if named in workspaces else (None, False)
+    return None, not _inherits(manifests[manifest_path] or {})
 
 
-def _membership(manifest_path: str, manifests: Manifests) -> str | None:
+def _membership(
+    manifest_path: str, manifests: Manifests, workspaces: dict[str, _Workspace], parents: set[str]
+) -> str | None:
     """Say whether a package is in a workspace, or ``None`` if unsettled.
 
     A package below a workspace root that ``members`` does not list is
     unsettled too: Cargo may still count it as a member through a path
-    dependency.
+    dependency. ``parents`` holds every directory above a scanned manifest.
     """
-    root_path, settled = _workspace_root(manifest_path, manifests)
+    root_path, settled = _workspace_root(manifest_path, manifests, workspaces)
     if root_path is None:
         return _STANDALONE if settled else None
 
-    package_dir, root_dir = posixpath.dirname(manifest_path), posixpath.dirname(root_path)
-    members = [
-        _join(root_dir, member) for member in _strings(_table(manifests[root_path] or {}, "workspace").get("members"))
-    ]
+    package_dir, workspace = posixpath.dirname(manifest_path), workspaces[root_path]
     if root_path == manifest_path:
-        if any(member != package_dir for member in members):
+        if workspace.listed - {package_dir}:
             return _WORKSPACE_MEMBER  # the root package of a real workspace
-        has_nested = any(path != manifest_path and _is_under(path, package_dir) for path in manifests)
-        return None if has_nested else _STANDALONE
-    return _WORKSPACE_MEMBER if any(_glob_match(package_dir, member) for member in members) else None
+        return None if package_dir in parents else _STANDALONE
+    return _WORKSPACE_MEMBER if workspace.lists(package_dir) else None
 
 
-def _default_binaries(package_dir: str, package_name: Any, rust_files: list[str]) -> Iterator[tuple[Any, str]]:
-    """Yield ``(target name, path)`` for Cargo's default binary locations:
-    ``src/main.rs``, ``src/bin/<name>.rs`` and ``src/bin/<name>/main.rs``."""
-    main = posixpath.join(package_dir, "src/main.rs")
-    bin_dir = posixpath.join(package_dir, "src/bin") + "/"
-    for path in rust_files:
-        if path == main:
-            yield package_name, path
-        if not path.startswith(bin_dir):
+def _default_binaries(files: set[str]) -> dict[str, list[tuple[str | None, str]]]:
+    """Find files in Cargo's default binary locations, by package directory.
+
+    The locations are ``src/main.rs``, ``src/bin/<name>.rs`` and
+    ``src/bin/<name>/main.rs``. Each is returned as ``(target name, path)``,
+    with ``None`` for ``src/main.rs``, which takes the package's name. Cargo
+    skips names starting with a dot.
+    """
+    found: dict[str, list[tuple[str | None, str]]] = {}
+    for path in sorted(files):
+        if not path.endswith(".rs"):
             continue
-        parts = path[len(bin_dir) :].split("/")
-        if len(parts) == 1 and parts[0].endswith(".rs"):
-            yield parts[0][: -len(".rs")], path
-        elif len(parts) == 2 and parts[1] == "main.rs":
-            yield parts[0], path
+        parts = path.split("/")
+        if parts[-2:] == ["src", "main.rs"]:
+            found.setdefault("/".join(parts[:-2]), []).append((None, path))
+        if parts[-3:-1] == ["src", "bin"] and not parts[-1].startswith("."):
+            found.setdefault("/".join(parts[:-3]), []).append((parts[-1][: -len(".rs")], path))
+        if parts[-4:-2] == ["src", "bin"] and parts[-1] == "main.rs" and not parts[-2].startswith("."):
+            found.setdefault("/".join(parts[:-4]), []).append((parts[-2], path))
+    return found
 
 
 def _binaries(
-    manifest_path: str, data: dict[str, Any], files: set[str], rust_files: list[str]
+    package_dir: str, data: dict[str, Any], files: set[str], defaults: list[tuple[str | None, str]]
 ) -> Iterator[tuple[Any, str, str]]:
     """Yield ``(target name, path, how it was declared)``, ``[[bin]]`` first."""
-    package_dir = posixpath.dirname(manifest_path)
     package = _table(data, "package")
-    defaults = list(_default_binaries(package_dir, package.get("name"), rust_files))
+    discovered = [(package.get("name") if name is None else name, path) for name, path in defaults]
 
     declared = data.get("bin")
     tables = [table for table in declared if isinstance(table, dict)] if isinstance(declared, list) else []
+    taken_names, taken_paths = [], set()
     for table in tables:
         name, path = table.get("name"), table.get("path")
+        taken_names.append(name)
         if isinstance(path, str):
             target = _join(package_dir, path)
+            taken_paths.add(target)
             if target in files:
                 yield name, target, "[[bin]]"
         else:
-            for default_name, default_path in defaults:
-                if default_name == name:
-                    yield name, default_path, "[[bin]]"
+            # Cargo refuses to choose when two default locations share the name.
+            matching = [default_path for default_name, default_path in discovered if default_name == name]
+            if len(matching) == 1:
+                yield name, matching[0], "[[bin]]"
 
     autobins = package.get("autobins")
     if not isinstance(autobins, bool):
@@ -222,12 +286,14 @@ def _binaries(
         # newer than that, so an inherited edition counts as a later one.
         autobins = not tables or package.get("edition", "2015") != "2015"
     if autobins:
-        for name, path in defaults:
-            yield name, path, "default location"
+        for name, path in discovered:
+            # Cargo drops a discovered target if either part is already declared.
+            if name not in taken_names and path not in taken_paths:
+                yield name, path, "default location"
 
 
 def _evidence(label: str, name: Any, details: list[str]) -> str:
-    if isinstance(name, str) and _NAME_RE.fullmatch(name):
+    if is_package_name(name):
         label = f'{label} "{name}"'
     return f"{label} ({', '.join(details)})" if details else label
 
@@ -248,17 +314,17 @@ def find_cargo_binaries(files: list[str], manifests: Manifests) -> list[dict[str
     marker cargo-fuzz itself writes to the manifest.
     """
     file_set = set(files)
-    # Only these can sit in a default location; filtered once so a repository
-    # with many packages does not rescan every file for each of them.
-    rust_files = sorted(
-        path for path in file_set if path.endswith("src/main.rs") or ("src/bin/" in path and path.endswith(".rs"))
-    )
+    defaults = _default_binaries(file_set)
+    workspaces = _index_workspaces(manifests)
+    directories = {posixpath.dirname(path) for path in manifests} - {""}
+    parents = {above for directory in directories for above in _ancestors(posixpath.dirname(directory))}
     found: dict[str, dict[str, Any]] = {}
 
     for manifest_path in sorted(manifests):
         data = manifests[manifest_path]
+        package_dir = posixpath.dirname(manifest_path)
         if data is None:
-            for _, path in _default_binaries(posixpath.dirname(manifest_path), None, rust_files):
+            for _, path in defaults.get(package_dir, []):
                 evidence = "Cargo default binary location (manifest not parsed)"
                 found.setdefault(path, {"path": path, "kind": "main", "evidence": evidence})
             continue
@@ -266,8 +332,8 @@ def find_cargo_binaries(files: list[str], manifests: Manifests) -> list[dict[str
             continue  # a virtual workspace manifest has no targets of its own
 
         is_fuzz = _table(data["package"], "metadata").get("cargo-fuzz") is True
-        membership = _membership(manifest_path, manifests)
-        for name, path, declared_by in _binaries(manifest_path, data, file_set, rust_files):
+        membership = _membership(manifest_path, manifests, workspaces, parents)
+        for name, path, declared_by in _binaries(package_dir, data, file_set, defaults.get(package_dir, [])):
             if is_fuzz:
                 evidence = _evidence("cargo-fuzz target", name, [])
             else:
@@ -290,8 +356,7 @@ def _declared_dependencies(data: dict[str, Any]) -> Iterator[tuple[str, dict[str
 
 
 def _is_package(data: dict[str, Any] | None) -> bool:
-    name = _table(data or {}, "package").get("name")
-    return isinstance(name, str) and _NAME_RE.fullmatch(name) is not None
+    return is_package_name(_table(data or {}, "package").get("name"))
 
 
 def find_cargo_packages(manifests: Manifests) -> tuple[list[dict[str, Any]], list[str]]:
@@ -315,6 +380,7 @@ def find_cargo_packages(manifests: Manifests) -> tuple[list[dict[str, Any]], lis
 
     packages: list[dict[str, Any]] = []
     warnings: list[str] = []
+    workspaces = _index_workspaces(manifests)
     for manifest_path in sorted(manifests):
         data = manifests[manifest_path]
         if data is None or not isinstance(data.get("package"), dict):
@@ -323,7 +389,7 @@ def find_cargo_packages(manifests: Manifests) -> tuple[list[dict[str, Any]], lis
             warnings.append(f"{manifest_path}: no valid Cargo package name; left out of the package graph")
             continue
 
-        root_path, _ = _workspace_root(manifest_path, manifests)
+        root_path, _ = _workspace_root(manifest_path, manifests, workspaces)
         shared = _table(_table(manifests[root_path] or {}, "workspace"), "dependencies") if root_path else {}
         kinds: dict[str, str] = {}
         for key, declared, kind in _declared_dependencies(data):
