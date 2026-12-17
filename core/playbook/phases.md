@@ -35,7 +35,8 @@ Rules:
   (`--plain-dir`), which makes no git calls at all. Git-dependent logic is
   disabled rather than allowed to crash-loop.
 - Resolve the interpreter before anything else: `python`, `python3`, or `py`.
-  The floor is Python 3.9. If none is present, stop with an actionable error.
+  The floor is Python 3.12. If none is present, or only an older one, stop with
+  an actionable error: the scripts refuse older Pythons with one line saying so.
 
 ---
 
@@ -84,7 +85,7 @@ Say nothing when it was turned off with `--no-accelerators` or is not used on
 this platform. State it plainly: installing
 `"tree-sitter>=0.26,<0.28" "tree-sitter-typescript>=0.23,<0.24"` into the Python
 that runs the scan adds TypeScript import edges on the next scan. It needs Python
-3.10 or later and Windows or Linux, other versions are ignored with a warning,
+Windows or Linux, other versions are ignored with a warning,
 and it covers `.ts` and `.tsx` files only. Do not install it yourself, and go on without it if they
 decline.
 
@@ -366,5 +367,5 @@ again.
 | One language's parse fails | Degrade, record in `detail.warnings[]`, surface in the trust contract. |
 | Oversized repository | Phase 1 prunes the detail tier (`truncation_applied`); Gate B proposes a scoped top-N outline naming what was deprioritized. |
 | Vendored or generated directories | Skipped via `ignored_paths`; references under them draw an advisory, not a failure. |
-| No Python interpreter | Actionable error at Phase 0. Floor is 3.9. |
+| No Python interpreter, or one below 3.12 | Actionable error at Phase 0. Floor is 3.12. |
 | No network | The vendored Mermaid payload means the HTML still renders. |

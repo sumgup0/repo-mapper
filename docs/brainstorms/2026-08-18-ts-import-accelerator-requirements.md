@@ -56,6 +56,9 @@ Found while planning:
   hold. The parser runs in a worker under a 1 GiB memory limit and 10 seconds per
   file; a failed file gets a warning, and after three failures the rest is
   skipped. macOS cannot enforce the limit, so the parser is not used there.
+- **Python floor raised to 3.12 (design D8 amended).** The accelerator's own
+  Python requirement (3.10, or 3.11 for tree-sitter 0.27) is now always met, so
+  the notes below about a 3.9 floor are history.
 - **New rule R20, approved.** A TypeScript specifier is a string, so
   unlike a Python module name it can hold any text, including a URL with
   credentials. R20 keeps such strings out of the map.

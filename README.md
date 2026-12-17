@@ -41,14 +41,15 @@ Add `--plain-dir` for a directory that is not a git repository.
 
 ## Optional: TypeScript import edges
 
-Scanning needs only Python 3.9 or later. To also extract imports from `.ts` and
+Scanning needs Python 3.12 or later and nothing else; an older Python is refused
+with a message. To also extract imports from `.ts` and
 `.tsx` files, install a parser into the Python that runs the scan:
 
 ```text
 python -m pip install "tree-sitter>=0.26,<0.28" "tree-sitter-typescript>=0.23,<0.24"
 ```
 
-This needs Python 3.10 or later, on Windows or Linux. The parser runs in a
+This works on Windows or Linux. The parser runs in a
 separate process with memory and time limits, which macOS cannot enforce, so it
 is not used there. Other versions are ignored, and the map's `warnings` say so.
 When the parser was used, `tool_versions` in the map lists `tree_sitter`.
@@ -64,13 +65,13 @@ resolved in this version.
 python -m pip install -r requirements-dev.txt ruff==0.16.3 mypy==1.15.0
 python -m pytest -q
 ruff check . && ruff format --check .
-mypy core/repomapper core/scripts --python-version 3.9
+mypy core/repomapper core/scripts --python-version 3.12
 ```
 
-ruff and mypy are pinned to the versions CI uses: ruff's formatting changes
-between minor releases, and newer mypy can no longer check against Python 3.9.
+ruff and mypy are pinned to the versions CI uses, because ruff's formatting
+changes between minor releases.
 
-CI runs these on Python 3.9 and 3.12, on Linux and Windows, with and without
+CI runs these on Python 3.12 and 3.14, on Linux and Windows, with and without
 the optional parser.
 
 See the [design document](docs/plans/2026-06-27-repo-mapper-design.md) for details.

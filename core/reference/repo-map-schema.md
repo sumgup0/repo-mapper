@@ -106,8 +106,9 @@ mattered, which is the honest option under the under-draw principle.
 
 Untruncated - full: `{path, ecosystem, declared_dependencies, scripts}`, plus
 optional `warnings` and `confidence` on degraded parses (a malformed
-`package.json` or `pom.xml` sets `warnings`; the TOML fallback used when
-`tomllib` is unavailable sets both `confidence: "low"` and `warnings`).
+`package.json` or `pom.xml` sets `warnings`). Maps written before 2026-12-17 by
+Python 3.9 or 3.10 may also carry `confidence: "low"` from a TOML fallback that
+no longer exists.
 
 Truncated - collapsed: `{path, ecosystem}` only.
 
@@ -174,7 +175,7 @@ a command-line tool or a server. Use the evidence to tell them apart:
   a Cargo workspace. Neither appears when the manifests do not settle it.
 - `cargo-fuzz target` is a fuzzing harness, not a program users run.
 - `manifest not parsed` means only Cargo's default locations could be checked,
-  because the manifest is malformed or the scan ran on Python below 3.11.
+  because the manifest is malformed or was refused as hostile.
   Binaries at custom paths may be missing.
 
 ### `manifests[]`
@@ -329,7 +330,6 @@ warning says when one points at a local package.
 
 Check `warnings[]` before calling the graph complete. It names every manifest that
 could not be read and every package with a dependency that could not be confirmed.
-On Python below 3.11 the array is empty and a warning says so.
 
 The shape does not depend on `truncation_applied`, and the array is never pruned.
 It costs roughly 14 tokens per dependency, so a workspace with thousands of
