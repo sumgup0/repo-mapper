@@ -8,6 +8,19 @@ built and tested, and the real-world validation run passed acceptance (see the
 [gap analysis](docs/plans/2026-06-27-repo-mapper-gap-analysis.md)). Deferred
 capabilities and watch items are tracked in [the roadmap](core/playbook/roadmap.md).
 
+## Optional: TypeScript import edges
+
+Scanning needs only Python 3.9 or later. To also extract imports from `.ts` and
+`.tsx` files, install a parser into the Python that runs the scan:
+
+```text
+python -m pip install "tree-sitter>=0.26,<0.28" "tree-sitter-typescript>=0.23,<0.24"
+```
+
+This needs Python 3.10 or later. Other versions are ignored, and the map's
+`warnings` say so. When the parser was used, `tool_versions` in the map lists
+`tree_sitter`. `--no-accelerators` turns it off for one scan.
+
 See the [design document](docs/plans/2026-06-27-repo-mapper-design.md) for details.
 
 ## Acknowledgments

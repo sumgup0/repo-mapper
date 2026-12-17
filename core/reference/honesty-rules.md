@@ -269,18 +269,21 @@ that are real mistakes, and report the rest as advisories.
 **Invariant: a graph node must exist in the scanned file set, or the edge is
 `unresolved`.** Under-draw; never assert structure you did not verify.
 
-- v1 resolves import edges for **Python only**, via `ast`. Every other language
-  gets file tree, parsed manifests, and entrypoints - its cross-file edges are
-  **not extracted at all** (they are absent from `import_edges[]`, not reported
-  as `unresolved`), and a run-level warning says so. Never guessed.
+- Import edges are resolved for **Python** always, and for **TypeScript** only when
+  the map's `tool_versions` has `tree_sitter`. Every other language gets file
+  tree, parsed manifests, and entrypoints - its cross-file edges are **not
+  extracted at all** (they are absent from `import_edges[]`, not reported as
+  `unresolved`), and a run-level warning says so. Never guessed.
 - Dependencies **between packages** are a separate, weaker claim than imports.
   `packages[]` records them for Cargo only, from parsed manifests. Draw them as
   declared dependencies, never as imports.
-- An edge with no file target is not one thing. `external` is stdlib,
-  `third_party` is a package the repository declares in its own manifests, and
-  `unresolved` means **nothing accounts for it**. Report them separately: a
-  count that folds declared dependencies into `unresolved` reads as alarming
-  and says nothing.
+- An edge with no file target is not one thing. `external` is the language's own
+  runtime, `third_party` is a package the repository declares in its own
+  manifests, and `unresolved` means **nothing accounts for it**. Report them
+  separately: a count that folds declared dependencies into `unresolved` reads as alarming
+  and says nothing. The exception is a TypeScript edge that is `unresolved` with
+  `low` confidence: that is a known limit of the scan, see
+  `core/reference/repo-map-schema.md`.
 - Only **resolved, high-confidence** edges render as solid arrows. Low-confidence
   edges render dashed.
 - Dynamic imports, dependency-injection wiring, barrel re-exports, and monorepo

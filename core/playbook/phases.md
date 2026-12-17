@@ -49,8 +49,8 @@ python "${CLAUDE_PLUGIN_ROOT}/core/scripts/build_repo_map.py" <repo> \
 ```
 
 This is the ground truth for everything downstream: file tree, languages,
-entrypoints, parsed manifests, Python-resolved import edges, declared dependencies
-between Cargo packages, config keys, tests, stubs, and redacted secrets. The map is a **shareable intermediate** and is
+entrypoints, parsed manifests, resolved import edges (Python, and TypeScript when
+the optional parser is installed), declared dependencies between Cargo packages, config keys, tests, stubs, and redacted secrets. The map is a **shareable intermediate** and is
 redacted accordingly - secret values never enter it.
 
 **Read the summary tier first.** `summary` carries modules, entrypoints,
@@ -76,6 +76,15 @@ Field-level detail is in `core/reference/repo-map-schema.md`.
 **Degradation is recorded, not hidden.** A language whose parse failed lands in
 `detail.warnings[]` and must surface in the guide's Known limitations and trust
 contract.
+
+**TypeScript without the optional parser.** When `detail.warnings[]` says that
+TypeScript imports were not extracted because the parser is not installed, tell
+the user before Gate A and give them the choice. State it plainly: installing
+`"tree-sitter>=0.26,<0.28" "tree-sitter-typescript>=0.23,<0.24"` into the Python
+that runs the scan adds TypeScript import edges on the next scan. It needs Python
+3.10 or later, other versions are ignored with a warning, and it covers `.ts` and
+`.tsx` files only. Do not install it yourself, and go on without it if they
+decline.
 
 ---
 

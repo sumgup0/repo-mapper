@@ -11,8 +11,10 @@ states only what differs.
 
 The defining constraint of this archetype: **inter-package edges are the thing a
 reader most wants and the thing v1 can least verify.** Only Python imports
-resolve; every other language's cross-package specifiers are not extracted at all
-(absent from `import_edges[]`, with a run-level warning). Cargo workspaces are the
+resolve across packages. TypeScript imports, when extracted at all, resolve within
+a package; one that names another package of the repository is recorded as
+`unresolved` with `low` confidence. Every other language's specifiers are not
+extracted (absent from `import_edges[]`, with a run-level warning). Cargo workspaces are the
 exception at package level: `packages[]` holds their declared dependency graph.
 Everything below is shaped by that fact.
 
@@ -101,8 +103,8 @@ config and CI files.
 **Known limitations (ANCHOR).** For a monorepo this section is unusually
 important and must name, explicitly:
 
-- Which languages had no import resolution at all (everything except Python in
-  v1).
+- Which languages had no import resolution at all (everything except Python, and
+  TypeScript when `tool_versions` has `tree_sitter`).
 - Path aliases, workspace protocol specifiers, and barrel re-exports that were
   never resolved.
 - Any package whose internal structure was not read.
