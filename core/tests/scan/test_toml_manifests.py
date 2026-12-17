@@ -1,5 +1,6 @@
 import pytest
 from repomapper.scan import manifests, toml_manifests
+from repomapper.scan.assemble import build_detail
 from repomapper.scan.manifests import parse_manifest
 
 # The exact-extraction tests below assert what the real TOML parser produces.
@@ -217,3 +218,120 @@ def test_malformed_pyproject_toml_does_not_raise(tmp_path):
     assert m["ecosystem"] == "pypi"
     assert m["declared_dependencies"] == []
     assert "warnings" in m
+
+
+# --- Hostile manifests ---------------------------------------------------------
+#
+# A scanned repository is untrusted, and tomllib is not hardened against it: the
+# memory it needs grows with the square of a dotted key's length (an 8 KB key
+# took 65 MB, measured 2026-12-17), and deep nesting or a huge integer raises
+# something other than TOMLDecodeError. None of these may stop a scan.
+
+_DEPENDENCIES = {
+    "Cargo.toml": '[dependencies]\nserde = "1"\n',
+    "pyproject.toml": '[project]\ndependencies = ["serde"]\n',
+}
+
+
+def _parse_both(tmp_path, extra, *, first=False):
+    """Parse each TOML manifest kind with ``extra`` added, and return
+    {name: (dependencies, warnings)}."""
+    results = {}
+    for name, text in _DEPENDENCIES.items():
+        (tmp_path / name).write_text(extra + text if first else text + extra, encoding="utf-8")
+        manifest = parse_manifest(tmp_path, name)
+        results[name] = (manifest["declared_dependencies"], manifest.get("warnings", []))
+    return results
+
+
+_REFUSED = {name: ([], [f"{name} could not be parsed as TOML"]) for name in _DEPENDENCIES}
+_ACCEPTED = {name: (["serde"], []) for name in _DEPENDENCIES}
+
+
+@requires_tomllib
+@pytest.mark.parametrize(
+    "template",
+    ["[t]\n{} = 1\n", "[{}]\n", "[[{}]]\n", "[t]\nx = {{ {} = 1 }}\n", "[t]\nx = {{ z = 1, {} = 1 }}\n"],
+    ids=["key", "table", "array of tables", "inline table", "later in an inline table"],
+)
+@pytest.mark.parametrize("part", ["a", '"a.b"', "'a'"], ids=["bare", "quoted", "literal"])
+@pytest.mark.parametrize("separator", [".", " . "])
+def test_key_with_too_many_parts_is_refused_before_parsing(tmp_path, template, part, separator):
+    limit = toml_manifests.MAX_KEY_PARTS
+    assert _parse_both(tmp_path, template.format(separator.join([part] * (limit + 1)))) == _REFUSED
+    assert _parse_both(tmp_path, template.format(separator.join([part] * limit))) == _ACCEPTED
+
+
+@requires_tomllib
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "x = '" + "a." * 100 + "a'\n",
+        'x = "\\"' + "a." * 100 + 'a"\n',
+        'x = """\n' + "a." * 100 + 'a\n"""\n',
+        "x = '''\n" + "a." * 100 + "a\n'''\n",
+        "# " + "a." * 100 + "a\n",
+        "# don't count \"this\n" + "# a" + ".a" * 100 + "\n",
+        "x = [" + '"1.2.3", ' * 100 + "]\n",
+        "x = [" + "1.5, " * 100 + "]\n",
+        "".join(f"k{i}.a.b = 1\n" for i in range(100)),
+    ],
+    ids=[
+        "literal",
+        "basic",
+        "multi-line",
+        "multi-line literal",
+        "comment",
+        "quotes in comment",
+        "array",
+        "floats",
+        "many",
+    ],
+)
+def test_dots_outside_one_key_do_not_count(tmp_path, extra):
+    assert _parse_both(tmp_path, "\n[t]\n" + extra) == _ACCEPTED
+
+
+@requires_tomllib
+@pytest.mark.parametrize(
+    "value",
+    ["[" * 5000 + "]" * 5000, "{a=" * 5000 + "1" + "}" * 5000, "9" * 5000],
+    ids=["nested arrays", "nested tables", "huge integer"],
+)
+def test_value_that_breaks_the_parser_does_not_raise(tmp_path, value):
+    assert _parse_both(tmp_path, f"\n[t]\nx = {value}\n") == _REFUSED
+
+
+@requires_tomllib
+def test_manifest_over_the_size_limit_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(toml_manifests, "MAX_READ_BYTES", 60)
+    assert _parse_both(tmp_path, "") == _ACCEPTED
+    assert _parse_both(tmp_path, "#" * 60) == _REFUSED
+
+
+@requires_tomllib
+def test_byte_order_mark_is_accepted(tmp_path):
+    assert _parse_both(tmp_path, "﻿", first=True) == _ACCEPTED
+
+
+@requires_tomllib
+def test_hostile_manifest_does_not_cost_the_rest_of_the_map(tmp_path):
+    nested = "x = " + "[" * 5000 + "]" * 5000 + "\n"
+    for name, text in {
+        "a/Cargo.toml": nested,
+        "b/pyproject.toml": nested,
+        "c/Cargo.toml": _DEPENDENCIES["Cargo.toml"],
+    }.items():
+        (tmp_path / name).parent.mkdir()
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    (tmp_path / "a" / "src").mkdir()
+    (tmp_path / "a" / "src" / "main.rs").write_text("", encoding="utf-8")
+
+    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+
+    assert {m["path"]: m["declared_dependencies"] for m in detail["manifests"]} == {
+        "a/Cargo.toml": [],
+        "b/pyproject.toml": [],
+        "c/Cargo.toml": ["serde"],
+    }
+    assert [entry["path"] for entry in detail["entrypoints"]] == ["a/src/main.rs"]

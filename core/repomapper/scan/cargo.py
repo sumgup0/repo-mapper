@@ -20,7 +20,7 @@ from collections.abc import Iterator
 from fnmatch import fnmatchcase
 from typing import Any, Optional
 
-from . import toml_manifests
+from .toml_manifests import parse_toml
 
 MANIFEST_NAME = "Cargo.toml"
 
@@ -34,19 +34,6 @@ _STANDALONE = "standalone package"
 
 # Manifest path -> parsed TOML, or None when it could not be parsed.
 Manifests = dict[str, Optional[dict[str, Any]]]
-
-
-def _parse(text: str) -> dict[str, Any] | None:
-    # Looked up on the module at call time so there is one place that decides
-    # whether a TOML parser is available.
-    tomllib = toml_manifests.tomllib
-    if tomllib is None:
-        return None
-    try:
-        data: dict[str, Any] = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
-        return None
-    return data
 
 
 def _table(data: dict[str, Any], key: str) -> dict[str, Any]:
@@ -208,7 +195,7 @@ def find_cargo_binaries(files: list[str], manifest_texts: dict[str, str]) -> lis
     rust_files = sorted(
         path for path in file_set if path.endswith("src/main.rs") or ("src/bin/" in path and path.endswith(".rs"))
     )
-    manifests: Manifests = {path: _parse(text) for path, text in manifest_texts.items()}
+    manifests: Manifests = {path: parse_toml(text) for path, text in manifest_texts.items()}
     found: dict[str, dict[str, Any]] = {}
 
     for manifest_path in sorted(manifests):
