@@ -51,14 +51,8 @@ Manifests = dict[str, Optional[dict[str, Any]]]
 
 
 def _parse(text: str) -> dict[str, Any] | None:
-    # Looked up on the module at call time so there is one place that decides
-    # whether a TOML parser is available.
-    tomllib = toml_manifests.tomllib
-    if tomllib is None:
-        return None
-    try:
-        data: dict[str, Any] = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+    data = toml_manifests.parse_toml(text)
+    if data is None:
         return None
     project = data.get("project")
     if "package" not in data and isinstance(project, dict) and project.get("edition", "2015") in _PRE_2024_EDITIONS:
@@ -87,7 +81,7 @@ def read_manifests(root: Path, files: list[str]) -> Manifests:
         # A cut-off manifest can still parse, and would then claim that the
         # package has only the dependencies that happened to fit.
         if len(raw) <= MAX_READ_BYTES:
-            manifests[relpath] = _parse(raw.decode("utf-8-sig", "replace"))
+            manifests[relpath] = _parse(raw.decode("utf-8", "replace"))
     return manifests
 
 
