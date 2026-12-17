@@ -14,7 +14,9 @@ example. Read that file first; this one only states what differs.
 
 - An entrypoint of kind `server` in `repo-map.json`.
 - A web framework in `manifests[].declared_dependencies` (FastAPI, Flask,
-  Django, Express, Rails, Spring, Gin, Axum, ...).
+  Django, Express, Rails, Spring, Gin, Axum, ...). A pruned map drops that field:
+  read the files at `manifests[].path` instead. See "`truncation_applied` and the
+  conditional shapes" in `core/reference/repo-map-schema.md`.
 - A `routes/`, `handlers/`, `controllers/`, `endpoints/`, or `api/` directory.
 - Middleware, request/response schema, or serializer modules.
 

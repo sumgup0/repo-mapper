@@ -313,7 +313,7 @@ in the row rather than dropping it.
 - Count and percentage of files read versus total scanned.
 - Per-section provenance: cited / inferred / assumed.
 - The list of unresolved import edges, reported separately from `third_party`
-  and `external` ones.
+  and `external` ones. A pruned map has only their count.
 - Low-confidence and fallback flags.
 - Stubs and TODOs surfaced.
 - Untrusted-data handling: injection attempts ignored, with counts.

@@ -71,7 +71,7 @@ type without its evidence is fabrication in picture form.
 | Type | Unlocks only when | Evidence to look for in `repo-map.json` |
 |---|---|---|
 | `flowchart` | Always available - the floor type. | `files`, `modules`, `import_edges`, `packages` |
-| `sequenceDiagram` | A call chain of **2 or more hops** actually exists. | chained `import_edges` with `resolution: resolved`; entrypoint to handler to service |
+| `sequenceDiagram` | A call chain of **2 or more hops** actually exists. | chained `import_edges` with `resolution: resolved` (not in a pruned map: confirm each hop in the source files); entrypoint to handler to service |
 | `erDiagram` | Real data models or migrations exist. | ORM model files, `migrations/` directory, schema DDL |
 | `stateDiagram-v2` | A real state field or enum exists. | a status/state column, an enum class, a set of literal state strings |
 | `mindmap` | A domain evidence ledger exists. | `README`, `docs/**`, ADRs - the `why:` corpus |
@@ -177,6 +177,12 @@ flowchart LR
 only. Dashed arrows (`-.->`) for low-confidence ones. An edge you cannot trace in
 `import_edges[]` is not drawn at all - it goes into the Known limitations
 footnote.
+
+In a pruned map (`truncation_applied: true`) the edges are module pairs with no
+confidence. Draw those pairs dashed, leave out `(external)` and pairs whose two
+modules are the same, and say that confidence is not available. See
+"`truncation_applied` and the conditional shapes" in
+`core/reference/repo-map-schema.md`.
 
 A package diagram is the one other source of arrows: `packages[].depends_on` is
 parsed evidence, so its edges are solid. Label nodes with the manifest path, title

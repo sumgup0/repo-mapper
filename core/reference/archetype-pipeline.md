@@ -272,7 +272,9 @@ high-confidence edges solid, low-confidence dashed, everything else absent and
 footnoted. State the counts inline, by resolution, so the reader knows how
 complete the picture is - `resolved`, `external`, `third_party` and
 `unresolved` are four different statements, and only the last one means "this
-repository imports something nobody can account for".
+repository imports something nobody can account for". For a pruned map, take the
+counts from `summary.edge_counts` and draw as the flowchart pattern in
+`core/reference/diagram-cookbook.md` says.
 
 ### Configuration (MIDDLE)
 
@@ -284,7 +286,8 @@ Everything from `stubs[]` plus anything found by the stub heuristics
 (`NotImplementedError`, bare `raise`, `TODO`/`FIXME`, hardcoded returns,
 `mock`/`fake` in non-test paths). A reader deciding whether to depend on this
 system needs this section more than any other, and it is the section a generated
-guide is most tempted to omit.
+guide is most tempted to omit. A pruned map may have emptied `stubs[]`: check
+`summary.stub_count` before writing that there are none.
 
 ### Run locally (ANCHOR)
 
