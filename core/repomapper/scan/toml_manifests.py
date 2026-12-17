@@ -23,6 +23,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .fsutil import MAX_READ_BYTES
 from .manifests import strip_dependency_name
 
 try:
@@ -32,9 +33,67 @@ except ImportError:  # Python < 3.11: no stdlib TOML parser available.
 
 _FALLBACK_WARNING = "TOML parsed without tomllib (best-effort)"
 
+# Most parts a dotted key or table header may have. tomllib needs memory in
+# proportion to the square of this: an 8 KB key took 65 MB, and a 400 KB one
+# reached 48 GB before it was stopped (2026-12-17). Up to 32 parts, memory grows
+# only with the size of the file. Real manifests use fewer than ten.
+MAX_KEY_PARTS = 32
+
+# Splits TOML into what matters for counting key parts. Every alternative also
+# matches when its closing quote is missing, so that no text is ever scanned
+# twice: this runs on hostile input and has to stay linear.
+_KEY_TOKEN_RE = re.compile(
+    r"""
+      (?P<skip> \#[^\n]*
+              | \"{3} (?:[^\\]|\\.)*? (?: \"{3,5} | \\?\Z )
+              | '{3} .*? (?: '{3,5} | \Z ) )
+    | (?P<part> [A-Za-z0-9_-]+
+              | \" (?:[^"\\\n]|\\.)* \"?
+              | ' [^'\n]* '? )
+    | (?P<space> [ \t]+ )
+    | (?P<dot> \. )
+    """,
+    re.VERBOSE | re.DOTALL,
+)
+
 # Packages that show up as dependency-table keys but are not real
 # dependencies (they describe the interpreter itself).
 _NON_DEPENDENCY_KEYS = frozenset({"python"})
+
+
+def _has_oversized_key(text: str) -> bool:
+    """Whether any dotted key has more than ``MAX_KEY_PARTS`` parts, without
+    parsing the TOML. Dots inside strings and comments do not count."""
+    parts, after_dot = 0, False
+    for token in _KEY_TOKEN_RE.finditer(text):
+        if token.lastgroup == "part":
+            parts = parts + 1 if after_dot else 1
+            after_dot = False
+            if parts > MAX_KEY_PARTS:
+                return True
+        elif token.lastgroup == "dot":
+            after_dot = parts > 0
+        elif token.lastgroup == "skip":
+            parts, after_dot = 0, False
+    return False
+
+
+def parse_toml(text: str) -> dict[str, Any] | None:
+    """Parse TOML from a scanned repository, or return ``None``.
+
+    The one place ``tomllib`` is called, because it is not hardened against
+    hostile input. ``None`` means there is no parser (Python below 3.11), the
+    text is malformed, or it is refused: too large, a key with too many parts,
+    nesting too deep, or an integer too long to convert.
+    """
+    if tomllib is None or len(text) > MAX_READ_BYTES or _has_oversized_key(text):
+        return None
+    try:
+        data: dict[str, Any] = tomllib.loads(text.removeprefix("\ufeff"))
+    # TOMLDecodeError is a ValueError, and so is an integer past the limit.
+    except (ValueError, RecursionError):
+        return None
+    return data
 
 
 def _empty_toml_result(relpath: str, ecosystem: str) -> dict[str, Any]:
@@ -95,9 +154,8 @@ def _names_from_grouped_arrays(groups: Any) -> list[str]:
 
 
 def _parse_pyproject_with_tomllib(text: str, relpath: str) -> dict[str, Any]:
-    try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+    data = parse_toml(text)
+    if data is None:
         result = _empty_toml_result(relpath, "pypi")
         result["warnings"] = ["pyproject.toml could not be parsed as TOML"]
         return result
@@ -137,9 +195,8 @@ def _parse_pyproject_with_tomllib(text: str, relpath: str) -> dict[str, Any]:
 
 
 def _parse_cargo_with_tomllib(text: str, relpath: str) -> dict[str, Any]:
-    try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+    data = parse_toml(text)
+    if data is None:
         result = _empty_toml_result(relpath, "cargo")
         result["warnings"] = ["Cargo.toml could not be parsed as TOML"]
         return result
