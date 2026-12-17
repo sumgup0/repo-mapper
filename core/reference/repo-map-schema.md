@@ -69,9 +69,10 @@ This one boolean changes the item shape of **two** arrays. It is the single most
 important field to read before parsing anything else.
 
 **Check `truncation_applied` first, then read the arrays assuming the matching
-shape.** Do not infer the shape from which keys happen to be present: the
-collapsed shapes' keys are strict subsets of the full shapes', so key-sniffing
-gives the wrong answer on a full-shaped item.
+shape.** Do not infer the shape from which keys happen to be present. For
+`manifests[]` the collapsed keys are a strict subset of the full ones, so a
+full-shaped item also passes a check for the collapsed keys. `import_edges[]`
+collapses to different keys, but an empty array has no keys to check.
 
 Both arrays collapse together, in truncation's first pruning step. A map is never
 written with one collapsed and the other full, however little was pruned.
@@ -118,6 +119,14 @@ while `path`, `lang`, `is_test`, `is_config`, and `is_entrypoint` are required.
 If that is still not enough, `detail.stubs[]` is emptied; `summary.stub_count`
 keeps the count. `pruning_notes[]` lists only what was actually dropped, so an
 array that was empty to begin with is never mentioned.
+
+### Dropped is not zero
+
+A pruned map no longer says which edges or manifests were low-confidence, what a
+manifest declares, or, once `stubs[]` is emptied, where the stubs are. Report
+these as not available in a pruned map, never as zero or none. Everything not
+named above survives, including `summary`, `packages[]` and `warnings[]`.
+Re-running the scan with a high enough `--max-tokens` recovers what was dropped.
 
 ### The ceiling is best-effort
 
@@ -261,7 +270,7 @@ declared dependencies and keep them apart from `import_edges[]`.
 
 **Cargo is the only ecosystem covered today.** An empty array does not mean a
 repository has no internal packages. For other ecosystems, use
-`manifests[].declared_dependencies`.
+`manifests[].declared_dependencies`, which a pruned map does not have.
 
 - `path` is the package's manifest, so it is always also in `files[]` and
   resolves in the oracle. Every `depends_on[].path` is another entry's `path`.
@@ -301,7 +310,7 @@ self-describing.
 `{path, line, marker}` for every detected stub or unfinished-code marker:
 `NotImplementedError`, bare `raise`, `TODO`/`FIXME`, hardcoded returns, and
 `mock`/`fake` in non-test paths. `summary.stub_count` is the same population,
-counted.
+counted. Pruning may empty this array, so check that count before reporting none.
 
 This array feeds the guide's Stubs, fallbacks, and experimental code section -
 the section a reader deciding whether to depend on the system needs most.
