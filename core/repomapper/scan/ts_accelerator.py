@@ -19,13 +19,16 @@ import re
 import subprocess
 import sys
 import threading
+import unicodedata
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
+from .secrets import redact
+
 # Lowest version accepted and lowest refused, as (major, minor). tree-sitter has
-# broken its Python API in minor releases, so only versions the test suite runs
-# against are used (R2).
+# broken its Python API in minor releases, so only the minor versions the test
+# suite runs against are used (R2).
 _TESTED_VERSIONS = {
     "tree-sitter": ((0, 26), (0, 28)),
     "tree-sitter-typescript": ((0, 23), (0, 24)),
@@ -36,6 +39,9 @@ _MAX_SPECIFIER_LENGTH = 200
 # Prefixes that runtimes and build tools use for modules. A specifier with any
 # other one is treated as a URL: a list of URL schemes to refuse would have to
 # know every spelling, such as https:user:password@host without slashes.
+# Letters that print as blank space, and the character invalid UTF-8 turns into.
+_INVISIBLE_LETTERS = frozenset("\u115f\u1160\u3164\uffa0\u2800\ufffd")
+
 _MODULE_SCHEMES = frozenset({"astro", "bun", "cloudflare", "deno", "jsr", "node", "npm", "virtual"})
 
 
@@ -62,18 +68,27 @@ def is_plain_specifier(specifier: str) -> bool:
     """R20. Whether a specifier looks like a path or a name and may go into the
     map. It is a string in the source, so it can hold any text.
 
-    ``isprintable`` is an allow-list: it also refuses invisible and text-reversing
-    characters, which could make one path look like another. A backslash starts an
-    escape, which could hide the rest from this check. A URL can carry credentials
-    or a whole program, so a colon is accepted only after a known module prefix.
+    Characters are allowed, not refused: printable ASCII except space, backslash,
+    quotes and angle brackets, and outside ASCII only letters and digits. That
+    keeps out escapes, markup, and invisible or text-reversing characters that
+    could make one path look like another. A URL can carry credentials or a whole
+    program, so a colon is accepted only after a known module prefix, and nothing
+    the secret scanner recognizes is let through.
     """
     scheme, colon, rest = specifier.partition(":")
     return (
         0 < len(specifier) <= _MAX_SPECIFIER_LENGTH
-        and specifier.isprintable()
-        and not any(text in specifier for text in (" ", "\\", "//"))
+        and all(map(_is_plain_character, specifier))
+        and "//" not in specifier
         and (not colon or (scheme in _MODULE_SCHEMES and ":" not in rest))
+        and not redact(specifier)[1]
     )
+
+
+def _is_plain_character(character: str) -> bool:
+    if character.isascii():
+        return character.isprintable() and character not in " \\'\"`<>"
+    return unicodedata.category(character)[0] in "LN" and character not in _INVISIBLE_LETTERS
 
 
 def _minor_version(text: Any) -> tuple[int, int] | None:

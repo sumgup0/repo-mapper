@@ -41,20 +41,39 @@ NODE_BUILTINS = frozenset({
 })
 # fmt: on
 
+# Subpaths Node accepts for its built-ins, from the same list. Any other subpath,
+# such as constants/routes, is an npm package or a folder of the same name.
+NODE_BUILTIN_SUBPATHS = frozenset(
+    [
+        "assert/strict", "dns/promises", "fs/promises", "inspector/promises", "path/posix", "path/win32",
+        "readline/promises", "stream/consumers", "stream/promises", "stream/web", "timers/promises", "util/types",
+    ]
+)  # fmt: skip
+
 # What npm accepts as a package name, with an optional scope. A bare specifier
 # that does not start with one can only be an alias set up in a build tool.
 _PACKAGE_NAME_RE = re.compile(r"(?:@[A-Za-z0-9-][A-Za-z0-9._-]*/)?[A-Za-z0-9-][A-Za-z0-9._-]*")
 
 # Limits on one package.json "imports" field. Real ones stay far below them, and
-# past them a hostile file could make every lookup slow or its result huge. An
-# entry over a limit is left unresolved.
+# past them a hostile file could make the scan slow or hold a lot of memory. A
+# field over the first two is not followed at all, and a warning says so; an
+# entry over the last two is left unresolved.
 _MAX_IMPORT_PATTERNS = 100
+_MAX_IMPORT_KEYS = 1000
 _MAX_IMPORT_BRANCHES = 20
 _MAX_IMPORT_TARGET_LENGTH = 200
 
 # Directory ("" for the repository root) -> its package.json, or None when that
 # file could not be read.
 Packages = dict[str, Optional[dict[str, Any]]]
+
+
+class _ImportTable(NamedTuple):
+    """One ``imports`` field, read once. Each entry keeps only the targets its
+    conditions lead to, empty when it cannot be followed."""
+
+    exact: dict[str, tuple[str, ...]]
+    patterns: tuple[tuple[str, str, tuple[str, ...]], ...]  # (before *, after *, targets), best first
 
 
 class Resolution(NamedTuple):
@@ -68,6 +87,8 @@ class Resolution(NamedTuple):
 
 class ResolveContext(NamedTuple):
     files: frozenset[str]
+    # Directory -> {"imports": _ImportTable or None, "oversized": bool}, or None
+    # when its package.json could not be read. Nothing else of it is kept.
     packages: Packages
     names: frozenset[str]
     declared: frozenset[str]
@@ -77,18 +98,43 @@ _UNRESOLVED = Resolution(None, "unresolved", "high")
 
 
 def build_context(files: list[str], packages: Packages) -> ResolveContext:
-    """Prepare what every lookup in one scan shares."""
+    """Prepare what every lookup in one scan shares, keeping only what resolution
+    needs of each ``package.json``: they can be megabytes each."""
     names: set[str] = set()
     declared: set[str] = set()
-    for data in packages.values():
+    tables: Packages = {}
+    for directory, data in packages.items():
         if data is None:
+            tables[directory] = None
             continue
         if isinstance(data.get("name"), str):
             names.add(data["name"])
         for key in ("dependencies", "devDependencies"):
             if isinstance(data.get(key), dict):
                 declared.update(data[key])
-    return ResolveContext(frozenset(files), packages, frozenset(names), frozenset(declared))
+        table = _index_imports(data.get("imports"))
+        tables[directory] = {"imports": table, "oversized": table is None and isinstance(data.get("imports"), dict)}
+    return ResolveContext(frozenset(files), tables, frozenset(names), frozenset(declared))
+
+
+def _index_imports(imports: Any) -> _ImportTable | None:
+    """Read an ``imports`` field once, so a lookup never walks all of it.
+    ``None`` when it is missing or over the limits."""
+    if not isinstance(imports, dict) or len(imports) > _MAX_IMPORT_KEYS:
+        return None
+    patterns = [key for key in imports if isinstance(key, str) and key.count("*") == 1]
+    if len(patterns) > _MAX_IMPORT_PATTERNS:
+        return None
+    # Node's order: the most text before the *, then the longest key.
+    patterns.sort(key=lambda key: (key.index("*"), len(key)), reverse=True)
+    exact = {
+        key: tuple(_import_targets(value)) for key, value in imports.items() if isinstance(key, str) and "*" not in key
+    }
+    ordered = []
+    for key in patterns:
+        before, after = key.split("*")
+        ordered.append((before, after, tuple(_import_targets(imports[key]))))
+    return _ImportTable(exact, tuple(ordered))
 
 
 def _join(directory: str, relative: str) -> str:
@@ -99,25 +145,42 @@ def _join(directory: str, relative: str) -> str:
 
 
 def _find_exact(path: str, files: frozenset[str]) -> str | None:
-    """Find the file a path names outright, preferring TypeScript sources."""
+    """Find the file a path names outright, preferring TypeScript sources. A path
+    without an extension names no file: TypeScript only adds extensions to it."""
     stem, extension = posixpath.splitext(path)
+    if not extension:
+        return None
     candidates = [stem + source for source in _SOURCE_EXTENSIONS.get(extension, ())]
     return next((candidate for candidate in [*candidates, path] if candidate in files), None)
 
 
-def _find_by_search(path: str, files: frozenset[str], *, directory_only: bool = False) -> str | None:
-    """Find a file by trying extensions, then the directory's index file."""
-    candidates = [] if directory_only else [path + extension for extension in _EXTENSIONS]
-    candidates += [posixpath.join(path, "index" + extension) for extension in _EXTENSIONS]
+def _find_with_extension(path: str, files: frozenset[str]) -> str | None:
+    return next((path + extension for extension in _EXTENSIONS if path + extension in files), None)
+
+
+def _find_index(path: str, files: frozenset[str]) -> str | None:
+    candidates = [posixpath.join(path, "index" + extension) for extension in _EXTENSIONS]
     return next((candidate for candidate in candidates if candidate in files), None)
+
+
+def _find_by_search(path: str, files: frozenset[str]) -> str | None:
+    """Find a file by trying extensions, then the directory's index file."""
+    return _find_with_extension(path, files) or _find_index(path, files)
 
 
 def _resolve_relative(from_path: str, specifier: str, context: ResolveContext) -> Resolution:
     """R11, R13. A miss is a finding about the repository, so it is confident."""
     path = _join(posixpath.dirname(from_path), specifier)
     names_directory = specifier.endswith(("/", "/.", "/..")) or specifier in (".", "..")
-    found = None if names_directory else _find_exact(path, context.files)
-    found = found or _find_by_search(path, context.files, directory_only=names_directory)
+    if not names_directory:
+        found = _find_exact(path, context.files) or _find_with_extension(path, context.files)
+        if found:
+            return Resolution(found, "resolved", "high")
+    if path in context.packages:
+        # TypeScript reads that package.json (types, main) before any index file.
+        # Following it is phase B, so this is a package of the repository.
+        return Resolution(None, "unresolved", "low", "workspace")
+    found = _find_index(path, context.files)
     return Resolution(found, "resolved", "high") if found else _UNRESOLVED
 
 
@@ -125,7 +188,7 @@ def _resolve_bare(specifier: str, context: ResolveContext) -> Resolution:
     """R12, R19. Say what kind of thing a package specifier names. None of them
     is followed to a file in this version."""
     package = "/".join(specifier.split("/", 2)[: 2 if specifier.startswith("@") else 1])
-    if specifier.startswith("node:") or package in NODE_BUILTINS:
+    if specifier.startswith("node:") or specifier in NODE_BUILTINS or specifier in NODE_BUILTIN_SUBPATHS:
         return Resolution(None, "external", "high")
     # Before the dependency check: a workspace package is usually declared as a
     # dependency too, but it is this repository's own code.
@@ -136,24 +199,16 @@ def _resolve_bare(specifier: str, context: ResolveContext) -> Resolution:
     return Resolution(None, "third_party", "high") if package in context.declared else _UNRESOLVED
 
 
-def _match_import_entry(specifier: str, imports: dict[str, Any]) -> tuple[Any, str]:
-    """Find the ``imports`` entry Node would use, as ``(target, text matched by
-    the *)``. An exact key wins, then the longest text before the ``*``."""
-    if specifier in imports and "*" not in specifier:
-        return imports[specifier], ""
-    patterns = [key for key in imports if key.count("*") == 1]
-    if len(patterns) > _MAX_IMPORT_PATTERNS:
-        return None, ""
-    best = ""
-    for key in patterns:
-        before, after = key.split("*")
-        matches = len(specifier) >= len(key) and specifier.startswith(before) and specifier.endswith(after)
-        if matches and (key.index("*"), len(key)) > (best.find("*"), len(best)):
-            best = key
-    if not best:
-        return None, ""
-    before, after = best.split("*")
-    return imports[best], specifier[len(before) : len(specifier) - len(after)]
+def _match_import_entry(specifier: str, table: _ImportTable) -> list[str]:
+    """The targets Node would use, with the matched text in place of each ``*``.
+    An exact key wins, and only a pattern substitutes."""
+    if specifier in table.exact:
+        return list(table.exact[specifier])
+    for before, after, targets in table.patterns:
+        if len(specifier) > len(before) + len(after) and specifier.startswith(before) and specifier.endswith(after):
+            matched = specifier[len(before) : len(specifier) - len(after)]
+            return [target.replace("*", matched) for target in targets]
+    return []
 
 
 def _import_targets(entry: Any) -> list[str]:
@@ -168,7 +223,7 @@ def _import_targets(entry: Any) -> list[str]:
         visited += 1
         if visited + len(pending) > _MAX_IMPORT_BRANCHES:
             return []
-        if isinstance(value, dict) and value:
+        if isinstance(value, dict) and value and len(value) <= _MAX_IMPORT_BRANCHES:
             pending.extend(value.values())
         elif isinstance(value, str) and len(value) <= _MAX_IMPORT_TARGET_LENGTH:
             targets.append(value)
@@ -200,14 +255,10 @@ def _resolve_package_import(from_path: str, specifier: str, context: ResolveCont
     directory = posixpath.dirname(from_path)
     while directory and directory not in context.packages:
         directory = posixpath.dirname(directory)
-    imports = (context.packages.get(directory) or {}).get("imports")
-    if not isinstance(imports, dict):
+    table = (context.packages.get(directory) or {}).get("imports")
+    if table is None:
         return _UNRESOLVED
-
-    entry, matched = _match_import_entry(specifier, imports)
-    results = {
-        _resolve_import_target(target.replace("*", matched), directory, context) for target in _import_targets(entry)
-    }
+    results = {_resolve_import_target(target, directory, context) for target in _match_import_entry(specifier, table)}
     if len(results) == 1:
         return results.pop()
     paths = {result.to_path for result in results}

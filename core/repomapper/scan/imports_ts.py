@@ -41,7 +41,10 @@ def extract_ts_edges(
     are sorted by ``(from_path, raw_specifier)``.
     """
     root_path = Path(root)
-    warnings = [_COMPONENT_WARNING] if any(path.endswith(_COMPONENT_SUFFIXES) for path in files) else []
+    lowered = [path.lower() for path in files]
+    warnings = [_COMPONENT_WARNING] if any(path.endswith(_COMPONENT_SUFFIXES) for path in lowered) else []
+    if any(path.endswith((".mts", ".cts")) for path in lowered):
+        warnings.append("imports in .mts and .cts files not extracted")
     sources = [path for path in files if detect_language(path) == "typescript"]
     if not sources:
         return [], warnings
@@ -51,6 +54,11 @@ def extract_ts_edges(
     manifests = [path for path in files if posixpath.basename(path) == "package.json"]
     packages = {posixpath.dirname(path): read_package_json(root_path, path) for path in manifests}
     context = build_context(files, packages)
+    del packages  # build_context keeps only what it needs; the rest can be large
+    for directory, table in sorted(context.packages.items()):
+        if table is not None and table["oversized"]:
+            manifest = posixpath.join(directory, "package.json")
+            warnings.append(f"{manifest}: imports field too large to follow; its # imports are left unresolved")
 
     edges: list[dict[str, Any]] = []
     reasons: Counter[str] = Counter()
@@ -60,7 +68,7 @@ def extract_ts_edges(
             warnings.append(f"{path}: could not be read, typescript imports not extracted")
             continue
         try:
-            found = accelerator.extract(source[:MAX_READ_BYTES], path.endswith(".tsx"))
+            found = accelerator.extract(source[:MAX_READ_BYTES], path.lower().endswith(".tsx"))
         except ExtractionFailed as failure:
             warnings.append(f"{path}: {failure}, imports not extracted")
             continue

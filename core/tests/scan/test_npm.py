@@ -34,6 +34,9 @@ def test_file_over_the_read_limit_is_refused(tmp_path, monkeypatch):
     (tmp_path / "over.json").write_text('{"a": 1000}', encoding="utf-8")
     assert npm.read_package_json(tmp_path, "fits.json") == {"a": 100}
     assert npm.read_package_json(tmp_path, "over.json") is None
+    # Cut at the limit, this one would still be a valid object.
+    (tmp_path / "padded.json").write_text('{"a": 1}' + " " * 4, encoding="utf-8")
+    assert npm.read_package_json(tmp_path, "padded.json") is None
 
 
 def test_missing_or_binary_file_is_refused(tmp_path):

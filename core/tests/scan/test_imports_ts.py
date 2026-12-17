@@ -4,6 +4,7 @@ run on every interpreter; ``test_ts_accelerator.py`` covers the real one."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -17,9 +18,10 @@ from repomapper.scan.ts_accelerator import Extraction, ExtractionFailed, TsAccel
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "build_repo_map.py"
 _GENERIC = "cross-language import resolution not implemented (python only, v1 scope)"
 _COMPONENTS = "imports inside single-file components (.svelte, .vue, .astro) not extracted"
-requires_tree_sitter = pytest.mark.skipif(
-    detect_ts_accelerator()[0] is None, reason="optional tree-sitter packages not installed"
-)
+_HAS_ACCELERATOR = detect_ts_accelerator()[0] is not None
+if not _HAS_ACCELERATOR and os.environ.get("REPO_MAPPER_REQUIRE_ACCELERATOR"):
+    raise RuntimeError("REPO_MAPPER_REQUIRE_ACCELERATOR is set, but the accelerator is unavailable")
+requires_tree_sitter = pytest.mark.skipif(not _HAS_ACCELERATOR, reason="optional tree-sitter packages not installed")
 
 
 def _fake_extract(source, is_tsx):
@@ -247,3 +249,60 @@ def test_two_scans_give_the_same_edges(tmp_path):
     first = _cli(tmp_path / "repo", tmp_path / "1.json")
     second = _cli(tmp_path / "repo", tmp_path / "2.json")
     assert first["detail"] == second["detail"]
+
+
+# --- Review findings, 2026-12-17 -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("imports", "count"),
+    [
+        ('"@acme/core"', "1 naming a package of this repository, 0 using a build-tool alias"),
+        ('"@/lib/x"', "0 naming a package of this repository, 1 using a build-tool alias"),
+    ],
+)
+def test_one_kind_alone_still_gives_the_warning(tmp_path, imports, count):
+    files = {"core/package.json": '{"name": "@acme/core"}', "a.ts": f"import {imports};"}
+    assert _detail(tmp_path, files)["warnings"] == [f"typescript imports not resolved in this version: {count}"]
+
+
+def test_only_files_named_package_json_are_read(tmp_path):
+    files = {"notpackage.json": '{"imports": {"#x": "./b.ts"}}', "a.ts": 'import "#x";', "b.ts": ""}
+    assert [edge["to_path"] for edge in _typescript(_detail(tmp_path, files))] == [None]
+
+
+def test_oversized_imports_field_is_named_in_a_warning(tmp_path):
+    imports = ", ".join(f'"#p{i}/*": "./x/*"' for i in range(101))
+    files = {"ui/package.json": f'{{"imports": {{{imports}}}}}', "ui/a.ts": 'import "#p1/y";'}
+    assert (
+        "ui/package.json: imports field too large to follow; its # imports are left unresolved"
+        in (_detail(tmp_path, files)["warnings"])
+    )
+
+
+def test_uppercase_tsx_extension_uses_the_tsx_grammar(tmp_path):
+    seen = {}
+
+    def extract(source, is_tsx):
+        seen[source] = is_tsx
+        return Extraction([], 0, False)
+
+    _detail(tmp_path, {"A.TSX": "1", "B.Ts": "2"}, TsAccelerator({}, extract))
+    assert seen == {b"1": True, b"2": False}
+
+
+@pytest.mark.parametrize("name", ["a.mts", "b.cts"])
+def test_module_typescript_files_are_stated_as_not_read(tmp_path, name):
+    """L3: .mts and .cts are not parsed in phase A, so say so."""
+    warnings = _detail(tmp_path, {name: 'import "./x";'})["warnings"]
+    assert "imports in .mts and .cts files not extracted" in warnings
+
+
+def test_broken_install_does_not_stop_a_scan(tmp_path):
+    """M1, end to end: a tree-sitter folder without metadata, as an interrupted
+    uninstall leaves it."""
+    (tmp_path / "site" / "tree_sitter-0.27.0.dist-info").mkdir(parents=True)
+    _write(tmp_path / "repo", {"a.py": "import os\n"})
+    args = [sys.executable, str(_SCRIPT), str(tmp_path / "repo"), "--plain-dir", "--out", str(tmp_path / "m.json")]
+    env = {**os.environ, "PYTHONPATH": str(tmp_path / "site")}
+    assert subprocess.run(args, capture_output=True, timeout=60, env=env).returncode == 0

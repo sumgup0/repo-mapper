@@ -3,6 +3,7 @@ specifiers from one file's bytes."""
 
 from __future__ import annotations
 
+import os
 import time
 from importlib.metadata import PackageNotFoundError
 
@@ -10,7 +11,11 @@ import pytest
 from repomapper.scan import ts_accelerator
 from repomapper.scan.ts_accelerator import detect_ts_accelerator
 
-_ACCELERATOR, _ = detect_ts_accelerator()
+_ACCELERATOR, _WHY_NOT = detect_ts_accelerator()
+# M6: CI legs that install the parser set this, so that a broken accelerator
+# fails there instead of skipping every test that needs it.
+if _ACCELERATOR is None and os.environ.get("REPO_MAPPER_REQUIRE_ACCELERATOR"):
+    raise RuntimeError(f"REPO_MAPPER_REQUIRE_ACCELERATOR is set, but the accelerator is unavailable: {_WHY_NOT}")
 requires_tree_sitter = pytest.mark.skipif(_ACCELERATOR is None, reason="optional tree-sitter packages not installed")
 
 
@@ -258,3 +263,100 @@ def test_files_that_crash_or_flood_the_parser_cost_only_themselves():
         assert outcomes[2] == ["./a"]
     finally:
         extract.close()
+
+
+# --- Review findings, 2026-12-17 -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [None, UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad"), OSError("gone")],
+    ids=["metadata without a version", "unreadable metadata", "half removed"],
+)
+def test_broken_install_is_reported_not_raised(monkeypatch, outcome):
+    """M1: a scan of any repository used to end with a traceback."""
+
+    def version(package):
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(ts_accelerator, "version", version)
+    assert detect_ts_accelerator() == (None, "not installed")
+
+
+@pytest.mark.parametrize(
+    "specifier",
+    [
+        "./x.js?key=AKIAIOSFODNN7EXAMPLE",
+        "cdn.example.com/x.js?t=ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+        "//cdn.example.com/x.js",
+        "./a\u3164b",
+        "./a\u115f",
+        "./a\uffa0",
+        "./a\u2800",
+        "./a\ufe0f",
+        "./a\U000e0101",
+        "./a\ufffd",
+        "./cafe\u0301",
+        "<img/src=x/onerror=alert(1)>",
+        "./a'b",
+        './a"b',
+        "./a`b",
+    ],
+    ids=[
+        "aws key",
+        "github token",
+        "protocol-relative",
+        "hangul filler",
+        "choseong filler",
+        "halfwidth filler",
+        "braille blank",
+        "variation selector",
+        "variation selector supplement",
+        "replacement character",
+        "combining accent",
+        "html",
+        "apostrophe",
+        "quote",
+        "backtick",
+    ],
+)
+def test_secrets_invisible_letters_and_markup_are_not_plain(specifier):
+    """M2, L4: none of these may reach the map."""
+    assert not ts_accelerator.is_plain_specifier(specifier)
+
+
+@pytest.mark.parametrize("scheme", ["astro", "bun", "cloudflare", "deno", "jsr", "node", "npm", "virtual"])
+def test_every_known_module_prefix_is_plain(scheme):
+    assert ts_accelerator.is_plain_specifier(f"{scheme}:x")
+
+
+@pytest.mark.parametrize(
+    "specifier", ["./[id]/page", "./(group)/x", "./a?raw", "@scope/pkg", "./\u00e9t\u00e9", "./\u65e5\u672c"]
+)
+def test_paths_people_write_stay_plain(specifier):
+    assert ts_accelerator.is_plain_specifier(specifier)
+
+
+@requires_tree_sitter
+@pytest.mark.parametrize(
+    "source",
+    ['import { x } from "./b1\n;\n', 'import "./ab', "import './ab\n", 'export * from "./ab\n'],
+    ids=["unclosed before newline", "cut at end of file", "single quote", "export"],
+)
+def test_string_that_was_never_closed_gives_no_specifier(source):
+    """M5: the parser closes it with an invisible quote, and cutting the quotes off
+    then removed the last real character, turning ./b1 into ./b."""
+    assert _extract(source).specifiers == []
+
+
+@requires_tree_sitter
+@pytest.mark.parametrize("source", ['import(/* c */ "./a")', 'import(\n  // c\n  "./a")'])
+def test_comment_before_a_dynamic_import_argument_is_skipped(source):
+    assert _extract(source).specifiers == ["./a"]
+
+
+@requires_tree_sitter
+def test_dynamic_import_without_arguments_gives_nothing():
+    assert _extract("import();").specifiers == []

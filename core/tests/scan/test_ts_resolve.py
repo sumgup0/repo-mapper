@@ -198,3 +198,104 @@ def test_imports_fields_at_the_limits_are_followed():
     branches = {"#d": {str(i): "./d.ts" for i in range(19)}}
     assert _imports("#p99/a.ts", patterns, ["ui/x/a.ts"]) == ("ui/x/a.ts", "resolved", "high")
     assert _imports("#d", branches, ["ui/d.ts"]) == ("ui/d.ts", "resolved", "high")
+
+
+# --- Review findings, 2026-12-17 -------------------------------------------------
+
+
+def test_extensionless_path_is_not_taken_over_a_typescript_file():
+    """L1: TypeScript does not resolve to a file without an extension."""
+    assert _resolve("./tool", ["src/tool", "src/tool.ts"]) == ("src/tool.ts", "resolved", "high")
+    assert _resolve("./tool", ["src/tool"]) == (None, "unresolved", "high")
+
+
+@pytest.mark.parametrize("specifier", ["./b/.", "./b/.."])
+def test_specifier_ending_in_a_dot_segment_names_a_directory(specifier):
+    files = ["src/b.ts", "src/b/index.ts", "src/index.ts"]
+    expected = "src/b/index.ts" if specifier.endswith("/.") else "src/index.ts"
+    assert _resolve(specifier, files) == (expected, "resolved", "high")
+
+
+def test_directory_with_its_own_package_json_is_not_guessed_through():
+    """L1: TypeScript reads that package.json first, which this version does not."""
+    context = build_context(["src/a.ts", "lib/index.ts", "lib/src/main.ts"], {"lib": {"types": "src/main.ts"}})
+    assert resolve_specifier("src/a.ts", "../lib", context) == (None, "unresolved", "low", "workspace")
+
+
+def test_exact_imports_key_keeps_a_star_in_its_target():
+    """L1: only a pattern key substitutes; Node looks for a file named a*.ts."""
+    assert _imports("#x", {"#x": "./a*.ts"}, ["ui/a.ts"]) == _UNRESOLVED
+    assert _imports("#x", {"#x": "./a*.ts"}, ["ui/a*.ts"]) == ("ui/a*.ts", "resolved", "high")
+
+
+@pytest.mark.parametrize(
+    ("imports", "found"),
+    [
+        ({"#a/*.js": "./x/*.js", "#a/*": "./y/*"}, "ui/x/b.js"),
+        ({"#a/*": "./y/*", "#a/*.js": "./x/*.js"}, "ui/x/b.js"),
+    ],
+)
+def test_equal_prefixes_go_to_the_longer_pattern(imports, found):
+    assert _imports("#a/b.js", imports, ["ui/x/b.js", "ui/y/b.js"]) == (found, "resolved", "high")
+
+
+@pytest.mark.parametrize("target", ["./a//*", "./a/./*", "./a/*/"])
+def test_imports_target_with_an_empty_or_dot_segment_is_refused(target):
+    assert _imports("#p/x.ts", {"#p/*": target}, ["ui/a/x.ts"]) == _UNRESOLVED
+
+
+def test_condition_branches_reaching_one_file_with_different_certainty_are_low():
+    imports = {"#d": {"import": "./d.js", "default": "./d"}}
+    assert _imports("#d", imports, ["ui/d.ts"]) == ("ui/d.ts", "resolved", "low")
+
+
+@pytest.mark.parametrize("specifier", ["constants/routes", "events/bus", "process/browser", "punycode/", "url/x"])
+def test_only_real_builtin_subpaths_are_external(specifier):
+    """L2: Node has a fixed list of them; the rest are npm packages or folders."""
+    assert _bare(specifier).resolution == "unresolved"
+
+
+@pytest.mark.parametrize("specifier", ["fs/promises", "path/posix", "util/types", "stream/web", "worker_threads"])
+def test_listed_builtin_subpaths_are_external(specifier):
+    assert _bare(specifier) == (None, "external", "high", "")
+
+
+class _CountingDict(dict):
+    reads = 0
+
+    def __iter__(self):
+        type(self).reads += 1
+        return super().__iter__()
+
+    def keys(self):
+        type(self).reads += 1
+        return super().keys()
+
+    def items(self):
+        type(self).reads += 1
+        return super().items()
+
+
+def test_imports_field_is_indexed_once_not_per_lookup():
+    """M3: each # lookup used to walk every key, so n keys and n imports took
+    time growing with n squared."""
+    imports = _CountingDict({f"#k{i}/*": "./x/*" for i in range(50)})
+    imports.update({f"#e{i}": "./x.ts" for i in range(5000)})
+    context = build_context(["ui/a.ts", "ui/x.ts"], {"ui": {"imports": imports}})
+    _CountingDict.reads = 0
+    for i in range(2000):
+        resolve_specifier("ui/a.ts", f"#e{i}", context)
+        resolve_specifier("ui/a.ts", f"#k{i % 50}/y", context)
+    assert _CountingDict.reads == 0
+
+
+def test_context_keeps_only_what_resolution_needs():
+    """M4: a package.json can be megabytes; the context should not hold it."""
+    context = build_context(["a.ts"], {"": {"name": "a", "scripts": {"x": "y" * 1000}, "dependencies": {"z": "1"}}})
+    assert set(context.packages[""]) <= {"imports", "oversized"}
+    assert "scripts" not in repr(context)
+
+
+def test_oversized_imports_field_is_flagged_for_a_warning():
+    context = build_context(["ui/a.ts"], {"ui": {"imports": {f"#p{i}/*": "./x/*" for i in range(101)}}})
+    assert context.packages["ui"]["oversized"] is True

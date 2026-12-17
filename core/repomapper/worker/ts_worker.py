@@ -69,9 +69,14 @@ def _specifier_of(node: Any) -> str | None:
 
 
 def _string_value(node: Any) -> str | None:
-    if node is None or node.type != "string":
+    """The text of a string literal, or ``None`` if the source never closed it.
+    The parser then adds an invisible closing quote, so the text ends in a real
+    character and cutting off two quotes would shorten the path."""
+    if node is None or node.type != "string" or node.has_error:
         return None
     text: str = node.text.decode("utf-8", "replace")
+    if len(text) < 2 or text[0] != text[-1] or text[0] not in "'\"":
+        return None
     return text[1:-1]
 
 
