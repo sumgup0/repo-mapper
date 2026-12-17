@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import subprocess
 
-from repomapper.scan.assemble import build_map
+from repomapper.scan.assemble import build_map, estimate_tokens, prune
 from repomapper.scan.validate import validate
 
 
@@ -131,6 +131,35 @@ def test_truncated_real_map_has_no_errors(tmp_path):
 
     errors = validate(repo_map)
     assert errors == []
+
+
+def test_map_is_valid_wherever_pruning_stops(tmp_path):
+    """Pruning stops as soon as the estimate fits, so every stopping point is
+    a map the CLI can write. max_tokens=1 (above) only ever reaches the last
+    one: a 2026-12-17 scan that stopped after the first step produced a map
+    that failed its own validation."""
+    repo_map = _full_map(tmp_path, max_tokens=10_000_000)
+    detail, summary = repo_map["detail"], repo_map["summary"]
+    assert detail["import_edges"] and detail["stubs"] and detail["manifests"]
+
+    # Walk the ceiling down to just under each result's own size, which forces
+    # exactly one more step each time without naming the steps here.
+    errors_by_stop = {}
+    size = estimate_tokens({"summary": summary, "detail": detail})
+    while True:
+        ceiling = size - 1
+        pruned, applied, notes = prune(detail, summary, ceiling)
+        assert applied is True
+        size = estimate_tokens({"summary": summary, "detail": pruned})
+        if size > ceiling:
+            break  # every step has run and nothing is left to prune
+        errors_by_stop[tuple(notes)] = validate(
+            {**repo_map, "detail": pruned, "truncation_applied": applied, "pruning_notes": notes}
+        )
+
+    # One stop per step: 1 note, then 2, ... up to the full list.
+    assert [len(notes) for notes in errors_by_stop] == list(range(1, len(notes) + 1))
+    assert {stop: errors for stop, errors in errors_by_stop.items() if errors} == {}
 
 
 # --- Both truncation states are checked against the WRONG shape too --------

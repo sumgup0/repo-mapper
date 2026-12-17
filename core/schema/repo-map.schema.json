@@ -94,7 +94,7 @@
               "is_entrypoint": { "type": "boolean" }
             },
             "additionalProperties": true,
-            "$comment": "size_bytes/loc are optional here (not in 'required') because truncation's first pruning step drops them from every files[] entry -- see truncation_applied above."
+            "$comment": "size_bytes/loc are optional here (not in 'required') because truncation may drop them from every files[] entry -- see pruning_notes above."
           }
         },
         "languages": {

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import subprocess
 
-from repomapper.scan.assemble import build_map, prune
+from repomapper.scan.assemble import build_detail, build_map, estimate_tokens, prune, summarize
 
 
 def _run_git(args, cwd):
@@ -92,6 +92,29 @@ def test_pruning_is_deterministic(tmp_path):
     first = build_map(root, "HEAD", max_tokens=50)
     second = build_map(root, "HEAD", max_tokens=50)
     assert first == second
+
+
+def test_slightly_oversized_map_loses_only_edge_and_manifest_detail(tmp_path):
+    """truncation_applied=True promises that both arrays are collapsed, so that
+    loss is unavoidable once anything is pruned. If it is enough on its own,
+    loc/size_bytes and stubs must survive."""
+    root = _mkrepo(tmp_path)
+    dependencies = ", ".join(f'"dep-{i}": "^1.0.0"' for i in range(30))
+    (root / "package.json").write_text(f'{{"dependencies": {{{dependencies}}}}}', encoding="utf-8")
+    (root / "pkg" / "todo.py").write_text("# TODO: finish this\n", encoding="utf-8")
+    _run_git(["add", "package.json", "pkg/todo.py"], root)
+    detail = build_detail(root, "HEAD")
+    summary = summarize(detail)
+    full_size = estimate_tokens({"summary": summary, "detail": detail})
+
+    pruned, truncation_applied, pruning_notes = prune(detail, summary, max_tokens=full_size - 1)
+
+    assert truncation_applied is True
+    assert len(pruning_notes) == 1
+    assert pruned["import_edges"] == [{"from_module": "pkg", "to_module": "(external)", "count": 8}]
+    assert pruned["manifests"] == [{"path": "package.json", "ecosystem": "npm"}]
+    assert pruned["files"] == detail["files"]
+    assert pruned["stubs"] == detail["stubs"] != []
 
 
 def test_prune_never_touches_summary_directly():
