@@ -23,7 +23,7 @@ Anything the scan could not establish is left out of the map and named in its
 (`--max-tokens`); `pruning_notes` records what was dropped.
 
 The scanned repository is treated as untrusted input: nothing in it is executed,
-and hostile manifests or TypeScript files cannot stop a scan.
+and hostile manifests or source files cannot stop a scan.
 
 ## Usage
 
