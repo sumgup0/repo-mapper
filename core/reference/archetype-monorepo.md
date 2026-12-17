@@ -10,10 +10,11 @@ for the structural rules and citation discipline. Read that file first; this one
 states only what differs.
 
 The defining constraint of this archetype: **inter-package edges are the thing a
-reader most wants and the thing v1 can least verify.** Only Python edges resolve;
-every other language's cross-package specifiers are not extracted at all (absent
-from `import_edges[]`, with a run-level warning). Everything below is shaped by
-that fact.
+reader most wants and the thing v1 can least verify.** Only Python imports
+resolve; every other language's cross-package specifiers are not extracted at all
+(absent from `import_edges[]`, with a run-level warning). Cargo workspaces are the
+exception at package level: `packages[]` holds their declared dependency graph.
+Everything below is shaped by that fact.
 
 ---
 
@@ -81,8 +82,12 @@ manifests - that is parsed evidence and reliable, unlike import resolution.
 
 **Dependency direction and layering (MIDDLE).** Which packages may depend on
 which. Declared dependencies give a real, citable edge set even where import
-edges do not resolve, so this section is buildable from `manifests[]` alone.
-State explicitly which edges came from manifests versus from resolved imports -
+edges do not resolve, so this section is buildable without them. For Cargo, draw
+it from `packages[].depends_on`, which is already resolved to manifests and
+survives truncation; show `dev` and `build` edges apart from `normal` ones or
+leave them out, and say which. For other ecosystems, use
+`manifests[].declared_dependencies`, which is gone when `truncation_applied` is
+`true`. State explicitly which edges came from manifests versus from resolved imports -
 they are different strengths of evidence and a reader should be able to tell.
 
 **Per-package sections (MIDDLE).** One `##` per significant package. Inside it,

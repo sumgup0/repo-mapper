@@ -273,6 +273,9 @@ that are real mistakes, and report the rest as advisories.
   gets file tree, parsed manifests, and entrypoints - its cross-file edges are
   **not extracted at all** (they are absent from `import_edges[]`, not reported
   as `unresolved`), and a run-level warning says so. Never guessed.
+- Dependencies **between packages** are a separate, weaker claim than imports.
+  `packages[]` records them for Cargo only, from parsed manifests. Draw them as
+  declared dependencies, never as imports.
 - An edge with no file target is not one thing. `external` is stdlib,
   `third_party` is a package the repository declares in its own manifests, and
   `unresolved` means **nothing accounts for it**. Report them separately: a

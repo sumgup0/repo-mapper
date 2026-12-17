@@ -22,7 +22,7 @@ Nine required top-level fields.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | string | Version of the schema this map was produced against, e.g. `"1.0"`. |
+| `schema_version` | string | Version of the schema this map was produced against, e.g. `"1.1"`. Version 1.1 added `detail.packages`; older maps lack that key. |
 | `repo_root` | string | Absolute, resolved path to the scanned repository root. |
 | `git_ref` | string | The ref this scan represents - **see the caveat below.** |
 | `generated_at` | string | ISO-8601 UTC timestamp stamped at scan time. |
@@ -56,10 +56,10 @@ The map is layered so a large repository never enters context whole.
 this repository, roughly".
 
 **`detail`** is what you pull per-section, one array at a time. It always carries
-all twelve of its keys - `files`, `languages`, `entrypoints`, `manifests`,
-`config_files`, `tests`, `import_edges`, `modules`, `stubs`,
+all thirteen of its keys - `files`, `languages`, `entrypoints`, `manifests`,
+`config_files`, `tests`, `import_edges`, `packages`, `modules`, `stubs`,
 `secrets_redacted`, `ignored_paths`, `warnings` - but their contents may have
-been pruned.
+been pruned. `packages` is never pruned.
 
 ---
 
@@ -241,6 +241,49 @@ It will **not** appear in `detail.modules[]`. A consumer cross-referencing
 absent by design and must not treat it as a dangling reference. It is also
 soft-allowlisted by the oracle, so naming it in a guide or a diagram draws at
 most an advisory.
+
+### `packages[]`
+
+The declared dependency graph between packages of this repository:
+
+```json
+{
+  "path": "crates/app/Cargo.toml",
+  "name": "app",
+  "ecosystem": "cargo",
+  "depends_on": [{ "path": "crates/core/Cargo.toml", "kind": "normal" }]
+}
+```
+
+**These are not import edges.** They say that one manifest declares a dependency
+on another package here, not that any source file uses it. Present them as
+declared dependencies and keep them apart from `import_edges[]`.
+
+**Cargo is the only ecosystem covered today.** An empty array does not mean a
+repository has no internal packages. For other ecosystems, use
+`manifests[].declared_dependencies`.
+
+- `path` is the package's manifest, so it is always also in `files[]` and
+  resolves in the oracle. Every `depends_on[].path` is another entry's `path`.
+- `kind` is `normal`, `build` or `dev`. A package declared under several kinds
+  is listed once, under the first of those. Only `normal` describes what the
+  shipped code depends on.
+- Optional and target-specific dependencies are included without a marker.
+
+An edge is recorded only for a `path` dependency, declared directly or inherited
+from `[workspace.dependencies]`, that leads to a scanned package of the expected
+name. A dependency declared by version alone is not an edge, even if a package of
+that name is in the repository: Cargo would fetch it from the registry, unless a
+`[patch]` or `[replace]` table redirects it. Those tables are not followed, and a
+warning says when one points at a local package.
+
+Check `warnings[]` before calling the graph complete. It names every manifest that
+could not be read and every package with a dependency that could not be confirmed.
+On Python below 3.11 the array is empty and a warning says so.
+
+The shape does not depend on `truncation_applied`, and the array is never pruned.
+It costs roughly 14 tokens per dependency, so a workspace with thousands of
+internal dependencies can exceed `--max-tokens` on its own.
 
 ### `modules[]`
 

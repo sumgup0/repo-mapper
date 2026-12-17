@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import pytest
 from repomapper.scan import toml_manifests
+from repomapper.scan.cargo import find_cargo_binaries
 from repomapper.scan.entrypoints import find_entrypoints
 
 # [[bin]] tables and workspace membership can only be read by a real TOML
@@ -138,6 +139,19 @@ def test_evidence_separates_workspace_members_from_standalone_packages(tmp_path)
 
 
 @requires_tomllib
+def test_explicit_member_inside_an_excluded_directory_is_a_member(tmp_path):
+    found = _scan(
+        tmp_path,
+        {
+            "Cargo.toml": '[workspace]\nmembers = ["vendored/kept"]\nexclude = ["vendored"]\n',
+            "vendored/kept/Cargo.toml": _PACKAGE.format(name="kept"),
+            "vendored/kept/src/main.rs": "",
+        },
+    )
+    assert found == {"vendored/kept/src/main.rs": 'Cargo binary "kept" (default location, workspace member)'}
+
+
+@requires_tomllib
 def test_package_can_name_a_workspace_root_outside_its_parents(tmp_path):
     found = _scan(
         tmp_path,
@@ -247,3 +261,159 @@ def test_main_rs_without_a_cargo_manifest_is_not_an_entrypoint(tmp_path):
 )
 def test_manifest_with_wrongly_typed_values_does_not_raise(tmp_path, manifest):
     _scan(tmp_path, {"Cargo.toml": manifest, "src/main.rs": "", "src/bin/a.rs": ""})
+
+
+@requires_tomllib
+def test_default_location_is_dropped_when_a_bin_table_takes_its_name(tmp_path):
+    """Cargo discards a discovered target whose name or path is already
+    declared, so a leftover src/main.rs is not a second binary."""
+    found = _scan(
+        tmp_path,
+        {
+            "Cargo.toml": _PACKAGE.format(name="app") + '[[bin]]\nname = "app"\npath = "src/app.rs"\n',
+            "src/app.rs": "",
+            "src/main.rs": "",
+            "src/bin/extra.rs": "",
+        },
+    )
+    assert sorted(found) == ["src/app.rs", "src/bin/extra.rs"]
+
+
+@requires_tomllib
+def test_bin_table_whose_default_location_is_ambiguous_is_not_reported(tmp_path):
+    """Cargo refuses to choose between the two files."""
+    files = {
+        "Cargo.toml": _PACKAGE.format(name="app") + '[[bin]]\nname = "tool"\n',
+        "src/bin/tool.rs": "",
+        "src/bin/tool/main.rs": "",
+    }
+    assert _scan(tmp_path, files) == {}
+
+
+@requires_tomllib
+def test_hidden_files_in_src_bin_are_not_binaries(tmp_path):
+    files = {
+        "Cargo.toml": _PACKAGE.format(name="app"),
+        "src/bin/.hidden.rs": "",
+        "src/bin/.cache/main.rs": "",
+    }
+    assert _scan(tmp_path, files) == {}
+
+
+@requires_tomllib
+def test_old_project_table_counts_as_a_package(tmp_path):
+    """The spelling Cargo accepted before the 2024 edition."""
+    files = {"Cargo.toml": '[project]\nname = "app"\nedition = "2018"\n', "src/main.rs": ""}
+    assert _scan(tmp_path, files) == {"src/main.rs": 'Cargo binary "app" (default location, standalone package)'}
+
+
+@requires_tomllib
+@pytest.mark.parametrize(
+    "rest",
+    [
+        "version.workspace = true\n",
+        "[dependencies]\nserde.workspace = true\n",
+        "[target.'cfg(unix)'.dependencies]\nserde = { workspace = true }\n",
+        "[lints]\nworkspace = true\n",
+    ],
+)
+def test_package_that_inherits_is_not_called_standalone(tmp_path, rest):
+    """It must be in a workspace, even when the scan does not reach the root."""
+    files = {"Cargo.toml": _PACKAGE.format(name="app") + rest, "src/main.rs": ""}
+    assert _scan(tmp_path, files) == {"src/main.rs": 'Cargo binary "app" (default location)'}
+
+
+@requires_tomllib
+def test_parent_package_pointer_decides_the_workspace(tmp_path):
+    """Cargo follows `package.workspace` found in a parent manifest, instead of
+    walking past it to a workspace further up."""
+    found = _scan(
+        tmp_path,
+        {
+            "Cargo.toml": '[workspace]\nmembers = ["a/sub"]\n',
+            "w/Cargo.toml": '[workspace]\nmembers = ["../a"]\n',
+            "a/Cargo.toml": _PACKAGE.format(name="a") + 'workspace = "../w"\n',
+            "a/sub/Cargo.toml": _PACKAGE.format(name="sub"),
+            "a/sub/src/main.rs": "",
+        },
+    )
+    assert found == {"a/sub/src/main.rs": 'Cargo binary "sub" (default location)'}
+
+
+@requires_tomllib
+@pytest.mark.parametrize("parent", ["[workspace\n", '[package]\nname = "mid"\nworkspace = "../elsewhere"\n'])
+def test_workspace_above_an_unsettled_parent_is_not_claimed(tmp_path, parent):
+    """The nearer manifest might govern the package, so the farther workspace
+    cannot be assumed to."""
+    found = _scan(
+        tmp_path,
+        {
+            "Cargo.toml": '[workspace]\nmembers = ["mid/app"]\n',
+            "mid/Cargo.toml": parent,
+            "elsewhere/Cargo.toml": _PACKAGE.format(name="elsewhere"),
+            "mid/app/Cargo.toml": _PACKAGE.format(name="app"),
+            "mid/app/src/main.rs": "",
+        },
+    )
+    assert found == {"mid/app/src/main.rs": 'Cargo binary "app" (default location)'}
+
+
+@requires_tomllib
+@pytest.mark.parametrize("directory", ["", "deep/down/"])
+def test_detached_package_with_nothing_below_it_is_standalone(tmp_path, directory):
+    files = {f"{directory}Cargo.toml": _PACKAGE.format(name="app") + "[workspace]\n", f"{directory}src/main.rs": ""}
+    assert _scan(tmp_path, files) == {
+        f"{directory}src/main.rs": 'Cargo binary "app" (default location, standalone package)'
+    }
+
+
+@requires_tomllib
+def test_workspace_table_without_members_leaves_nested_packages_unsettled(tmp_path):
+    """Path dependencies below the root join its workspace automatically."""
+    found = _scan(
+        tmp_path,
+        {
+            "Cargo.toml": _PACKAGE.format(name="app") + "[workspace]\n",
+            "src/main.rs": "",
+            "libs/one/Cargo.toml": _PACKAGE.format(name="one"),
+        },
+    )
+    assert found == {"src/main.rs": 'Cargo binary "app" (default location)'}
+
+
+@requires_tomllib
+def test_names_with_letters_outside_ascii_are_quoted(tmp_path):
+    files = {"Cargo.toml": _PACKAGE.format(name="café"), "src/main.rs": ""}
+    assert _scan(tmp_path, files) == {"src/main.rs": 'Cargo binary "café" (default location, standalone package)'}
+
+
+@requires_tomllib
+@pytest.mark.parametrize("name", ["9lives", "-x", "a" * 65, "a b", "a\\u001b[0m", ""])
+def test_names_cargo_would_reject_are_not_quoted(tmp_path, name):
+    files = {"Cargo.toml": f'[package]\nname = "{name}"\nedition = "2021"\n', "src/main.rs": ""}
+    assert _scan(tmp_path, files) == {"src/main.rs": "Cargo binary (default location, standalone package)"}
+
+
+def test_wildcard_members_past_the_limit_leave_membership_unstated():
+    members = [f"a{i:05}/*" for i in range(1000)] + ["z/*"]
+    manifests = {"Cargo.toml": {"workspace": {"members": members}}, "z/app/Cargo.toml": {"package": {"name": "app"}}}
+    (entry,) = find_cargo_binaries(["z/app/src/main.rs"], manifests)
+    assert entry["evidence"] == 'Cargo binary "app" (default location)'
+
+
+def test_large_workspace_is_indexed_once_rather_than_per_package():
+    """Counted work instead of timing: each members entry is normalized once,
+    however many packages are looked up against it."""
+    members = _CountingList(f"crates/p{i}" for i in range(500))
+    manifests = {"Cargo.toml": {"workspace": {"members": members}}}
+    manifests.update({f"crates/p{i}/Cargo.toml": {"package": {"name": f"p{i}"}} for i in range(500)})
+    find_cargo_binaries([f"crates/p{i}/src/main.rs" for i in range(500)], manifests)
+    assert members.reads <= 2
+
+
+class _CountingList(list):
+    reads = 0
+
+    def __iter__(self):
+        self.reads += 1
+        return super().__iter__()
