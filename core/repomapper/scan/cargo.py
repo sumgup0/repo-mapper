@@ -5,9 +5,8 @@ reads manifests with the stdlib TOML parser only. The only files opened are
 scanned ``Cargo.toml`` files, so a ``path`` in a manifest can only ever match
 something that was already scanned.
 
-Where a manifest could not be parsed (``tomllib`` is missing below Python 3.11,
-or the file is malformed), its ``[[bin]]`` tables and dependencies are
-unreadable. Only Cargo's default binary locations are then reported, with
+Where a manifest could not be parsed (malformed, or refused as hostile), its
+``[[bin]]`` tables and dependencies are unreadable. Only Cargo's default binary locations are then reported, with
 evidence saying the manifest was not parsed, and no dependency edge is drawn
 from or to it. What is missing is stated rather than guessed.
 """
@@ -18,7 +17,7 @@ import posixpath
 from collections.abc import Iterator
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Any, NamedTuple, Optional
+from typing import Any, NamedTuple
 
 from . import toml_manifests
 from .fsutil import MAX_READ_BYTES, is_binary
@@ -47,7 +46,7 @@ _DEPENDENCY_TABLES = (("dependencies", "normal"), ("build-dependencies", "build"
 _KIND_ORDER = tuple(kind for _, kind in _DEPENDENCY_TABLES)
 
 # Manifest path -> parsed TOML, or None when it could not be parsed.
-Manifests = dict[str, Optional[dict[str, Any]]]
+Manifests = dict[str, dict[str, Any] | None]
 
 
 def _parse(text: str) -> dict[str, Any] | None:
@@ -392,8 +391,6 @@ def find_cargo_packages(manifests: Manifests) -> tuple[list[dict[str, Any]], lis
     """
     if not manifests:
         return [], []
-    if toml_manifests.tomllib is None:
-        return [], ["Cargo package graph not extracted: reading Cargo.toml requires Python 3.11+"]
 
     packages: list[dict[str, Any]] = []
     warnings: list[str] = []

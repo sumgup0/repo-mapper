@@ -1,14 +1,15 @@
 """Python source from a scanned repository is untrusted, and the parser is
 recursive. Measured on 2026-12-17: a 100,000-long chain such as ``a+a+...``
-overflowed the C stack of Python 3.9 (the process died), and raised an uncaught
-RecursionError on 3.12 and 3.14. Prefix chains such as ``not not ...`` raised
-MemoryError on both."""
+raised RecursionError on 3.12 and 3.14 that nothing caught, and prefix chains
+such as ``not not ...`` raised MemoryError. (On 3.9 they killed the process,
+which is why 3.12 is now the floor.)"""
 
 from __future__ import annotations
 
 import json
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -26,8 +27,14 @@ _CHAINS = {
     "lambda": lambda n: "x = " + "lambda: " * n + "1\n",
     "ternary": lambda n: "x = " + "a if b else " * n + "a\n",
     "power": lambda n: "x = " + "2**" * n + "2\n",
+    # Found by a security review of an earlier fix, a token check that these
+    # slipped past.
+    "subscript with commas": lambda n: "x = a" + "[0,0]" * n + "\n",
+    "call with commas": lambda n: "x = f" + "(a,b)" * n + "\n",
+    "f-string": lambda n: 'x = f"{' + "a+" * n + 'a}"\n',
+    "elif": lambda n: "if a:\n    pass\n" + "elif a:\n    pass\n" * n,
 }
-_TOO_DEEP = "{}: expression nested too deeply to parse safely, imports not extracted"
+_FAILED = "{}: could not be parsed, imports not extracted"
 
 
 def _edges(tmp_path, files):
@@ -38,11 +45,11 @@ def _edges(tmp_path, files):
 
 
 def test_hostile_files_cost_only_themselves_in_a_whole_scan(tmp_path):
-    """In a child process: on Python 3.9 a regression kills the interpreter."""
+    """In a child process, so that a regression cannot take pytest down too."""
     repo = tmp_path / "repo"
     repo.mkdir()
     for kind, make in _CHAINS.items():
-        (repo / f"{kind}.py").write_text(make(200_000), encoding="utf-8")
+        (repo / f"{kind}.py").write_text(make(100_000), encoding="utf-8")
     (repo / "good.py").write_text("import os\n", encoding="utf-8")
     out = tmp_path / "map.json"
     args = [sys.executable, str(_SCRIPT), str(repo), "--plain-dir", "--out", str(out)]
@@ -50,24 +57,15 @@ def test_hostile_files_cost_only_themselves_in_a_whole_scan(tmp_path):
     assert result.returncode == 0, result.stderr[-500:]
     detail = json.loads(out.read_text(encoding="utf-8"))["detail"]
     assert [(edge["from_path"], edge["raw_specifier"]) for edge in detail["import_edges"]] == [("good.py", "os")]
-    assert sorted(detail["warnings"]) == sorted(_TOO_DEEP.format(f"{kind}.py") for kind in _CHAINS)
+    assert sorted(detail["warnings"]) == sorted(_FAILED.format(f"{kind}.py") for kind in _CHAINS)
 
 
 @pytest.mark.parametrize("kind", sorted(_CHAINS))
-def test_chain_over_the_limit_is_refused_before_parsing(tmp_path, kind, monkeypatch):
-    def never(*args, **kwargs):
-        raise AssertionError("the parser must not see this file")
-
-    monkeypatch.setattr(imports_py, "_parse_python", never)
-    source = _CHAINS[kind](imports_py.MAX_CHAIN_LENGTH + 1)
-    assert _edges(tmp_path, {"deep.py": source}) == ([], [_TOO_DEEP.format("deep.py")])
-
-
-@pytest.mark.parametrize("kind", sorted(_CHAINS))
-def test_chain_at_the_limit_is_parsed_and_walked(tmp_path, kind):
-    """The tree is then about as deep as the chain, so walking it recursively
-    would overflow Python's recursion limit."""
-    source = "def f():\n    import os\n    " + _CHAINS[kind](imports_py.MAX_CHAIN_LENGTH)
+def test_deep_tree_that_does_parse_is_walked_without_recursion(tmp_path, kind):
+    """2,000 levels parse on every supported Python (measured 2026-12-17 on
+    3.12, 3.13 and 3.14), and a recursive walk needs at least a frame a level,
+    past the default recursion limit of 1,000."""
+    source = "def f():\n    import os\n" + textwrap.indent(_CHAINS[kind](2000), "    ")
     edges, warnings = _edges(tmp_path, {"ok.py": source})
     assert warnings == []
     assert [edge["raw_specifier"] for edge in edges] == ["os"]

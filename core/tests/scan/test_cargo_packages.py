@@ -13,14 +13,9 @@ import sys
 from pathlib import Path
 
 import pytest
-from repomapper.scan import cargo, toml_manifests
+from repomapper.scan import cargo
 from repomapper.scan.assemble import build_detail, prune, summarize
 from repomapper.scan.validate import validate
-
-requires_tomllib = pytest.mark.skipif(
-    toml_manifests.tomllib is None,
-    reason="the Cargo package graph requires stdlib tomllib (3.11+)",
-)
 
 _UNRESOLVED = "{}: a Cargo path dependency does not lead to a scanned package of that name; no edge recorded"
 _NO_WORKSPACE = "{}: inherits Cargo dependencies that its workspace manifest does not settle; edges may be missing"
@@ -28,7 +23,6 @@ _UNREADABLE = "{}: could not be read as TOML; left out of the Cargo package grap
 _NO_NAME = "{}: no valid Cargo package name; left out of the package graph"
 _NOT_FOLLOWED = "{}: a Cargo dependency is declared in a way that is not followed here; no edge recorded"
 _PATCHED = "{}: [patch] or [replace] points Cargo at local packages, which is not followed; edges may be missing"
-_NO_PARSER = "Cargo package graph not extracted: reading Cargo.toml requires Python 3.11+"
 
 
 def _detail(tmp_path, manifests):
@@ -52,7 +46,6 @@ def _edges(detail):
     }
 
 
-@requires_tomllib
 def test_path_dependency_becomes_an_edge_between_manifests(tmp_path):
     detail = _detail(
         tmp_path,
@@ -72,7 +65,6 @@ def test_path_dependency_becomes_an_edge_between_manifests(tmp_path):
     ]
 
 
-@requires_tomllib
 def test_workspace_inherited_paths_resolve_from_the_workspace_root(tmp_path):
     detail = _detail(
         tmp_path,
@@ -87,14 +79,12 @@ def test_workspace_inherited_paths_resolve_from_the_workspace_root(tmp_path):
     assert not any("Cargo" in warning for warning in detail["warnings"])
 
 
-@requires_tomllib
 def test_only_workspace_true_inherits(tmp_path):
     root = '[workspace]\nmembers = ["*"]\n[workspace.dependencies]\ncore = { path = "core" }\n'
     app = _package("app", '[dependencies]\ncore = { workspace = "yes" }\n')
     assert _edges(_detail(tmp_path, {".": root, "app": app, "core": _package("core")}))["app"] == {}
 
 
-@requires_tomllib
 def test_renamed_dependency_is_matched_by_its_real_package_name(tmp_path):
     detail = _detail(
         tmp_path,
@@ -112,7 +102,6 @@ def test_renamed_dependency_is_matched_by_its_real_package_name(tmp_path):
     assert _edges(detail)["app"] == {"acme-one": "normal", "acme-two": "normal"}
 
 
-@requires_tomllib
 def test_every_dependency_table_counts_and_the_strongest_kind_wins(tmp_path):
     detail = _detail(
         tmp_path,
@@ -130,14 +119,12 @@ def test_every_dependency_table_counts_and_the_strongest_kind_wins(tmp_path):
     assert _edges(detail)["app"] == {"a": "normal", "b": "build", "c": "dev", "d": "normal"}
 
 
-@requires_tomllib
 def test_package_depending_on_itself_is_not_an_edge(tmp_path):
     """Cargo allows this in dev-dependencies, to turn on features for tests."""
     detail = _detail(tmp_path, {"app": _package("app", '[dev-dependencies]\napp = { path = "." }\n')})
     assert _edges(detail) == {"app": {}}
 
 
-@requires_tomllib
 def test_registry_dependency_sharing_a_local_name_is_not_an_edge(tmp_path):
     """Without a path, Cargo takes the crate from the registry, even when the
     repository contains a package of that name."""
@@ -145,7 +132,6 @@ def test_registry_dependency_sharing_a_local_name_is_not_an_edge(tmp_path):
     assert _edges(detail)["app"] == {}
 
 
-@requires_tomllib
 @pytest.mark.parametrize("path", ["../missing", "../../outside", "/abs"])
 def test_path_that_leaves_the_scan_warns_instead_of_drawing_an_edge(tmp_path, path):
     detail = _detail(tmp_path, {"app": _package("app", f'[dependencies]\ncore = {{ path = "{path}" }}\n')})
@@ -153,7 +139,6 @@ def test_path_that_leaves_the_scan_warns_instead_of_drawing_an_edge(tmp_path, pa
     assert _UNRESOLVED.format("app/Cargo.toml") in detail["warnings"]
 
 
-@requires_tomllib
 def test_path_to_a_package_with_another_name_is_not_an_edge(tmp_path):
     detail = _detail(
         tmp_path,
@@ -163,7 +148,6 @@ def test_path_to_a_package_with_another_name_is_not_an_edge(tmp_path):
     assert _UNRESOLVED.format("app/Cargo.toml") in detail["warnings"]
 
 
-@requires_tomllib
 @pytest.mark.parametrize("root", [None, "[workspace\n", "[workspace]\nmembers = ['app']\n"])
 def test_unsettled_workspace_inheritance_is_stated(tmp_path, root):
     manifests = {"app": _package("app", "[dependencies]\ncore.workspace = true\n"), "core": _package("core")}
@@ -174,25 +158,13 @@ def test_unsettled_workspace_inheritance_is_stated(tmp_path, root):
     assert _NO_WORKSPACE.format("app/Cargo.toml") in detail["warnings"]
 
 
-def test_without_a_toml_parser_there_is_no_graph_and_a_warning(tmp_path, monkeypatch):
-    monkeypatch.setattr(toml_manifests, "tomllib", None)
-    detail = _detail(
-        tmp_path,
-        {"app": _package("app", '[dependencies]\ncore = { path = "../core" }\n'), "core": _package("core")},
-    )
-    assert detail["packages"] == []
-    assert _NO_PARSER in detail["warnings"]
-
-
-def test_repository_without_cargo_has_no_packages_and_no_warning(tmp_path, monkeypatch):
-    monkeypatch.setattr(toml_manifests, "tomllib", None)
+def test_repository_without_cargo_has_no_packages_and_no_warning(tmp_path):
     (tmp_path / "a.py").write_text("", encoding="utf-8")
     detail = build_detail(tmp_path, "HEAD", plain_dir=True)
     assert detail["packages"] == []
     assert not any("Cargo" in warning for warning in detail["warnings"])
 
 
-@requires_tomllib
 def test_package_names_cargo_would_reject_are_left_out(tmp_path):
     """A name is free text from the scanned repository until it is checked."""
     detail = _detail(
@@ -207,7 +179,6 @@ def test_package_names_cargo_would_reject_are_left_out(tmp_path):
     assert not any("ignore previous" in warning for warning in detail["warnings"])
 
 
-@requires_tomllib
 @pytest.mark.parametrize(
     "rest",
     [
@@ -225,7 +196,6 @@ def test_wrongly_typed_dependency_tables_do_not_raise(tmp_path, rest):
 _USES_CORE = '[dependencies]\ncore = { path = "../core" }\n'
 
 
-@requires_tomllib
 def test_unreadable_manifest_is_named_in_a_warning(tmp_path):
     """Two of them, because one shared message without a path would hide how
     much of the graph is missing."""
@@ -235,7 +205,6 @@ def test_unreadable_manifest_is_named_in_a_warning(tmp_path):
     assert _UNREADABLE.format("two/Cargo.toml") in detail["warnings"]
 
 
-@requires_tomllib
 def test_manifest_larger_than_the_read_limit_is_unreadable_not_cut_short(tmp_path, monkeypatch):
     """Parsing only the beginning would list a package with no dependencies."""
     text = _package("app", "# padding\n" + _USES_CORE)
@@ -246,20 +215,17 @@ def test_manifest_larger_than_the_read_limit_is_unreadable_not_cut_short(tmp_pat
     assert _UNREADABLE.format("app/Cargo.toml") in detail["warnings"]
 
 
-@requires_tomllib
 def test_manifest_of_exactly_the_read_limit_is_read(tmp_path, monkeypatch):
     text = _package("app")
     monkeypatch.setattr(cargo, "MAX_READ_BYTES", len(text))
     assert _edges(_detail(tmp_path, {"app": text})) == {"app": {}}
 
 
-@requires_tomllib
 def test_byte_order_mark_does_not_hide_a_package(tmp_path):
     app = b"\xef\xbb\xbf" + _package("app", _USES_CORE).encode("utf-8")
     assert _edges(_detail(tmp_path, {"app": app, "core": _package("core")}))["app"] == {"core": "normal"}
 
 
-@requires_tomllib
 @pytest.mark.parametrize(
     ("edition", "expected"), [("2018", {"app": {"core": "normal"}, "core": {}}), ("2024", {"core": {}})]
 )
@@ -268,7 +234,6 @@ def test_old_project_table_is_a_package_before_the_2024_edition(tmp_path, editio
     assert _edges(_detail(tmp_path, {"app": app, "core": _package("core")})) == expected
 
 
-@requires_tomllib
 @pytest.mark.parametrize(
     "table",
     ['[patch.crates-io]\ncore = { path = "core" }\n', '[replace]\n"core:1.0.0" = { path = "core" }\n'],
@@ -280,13 +245,11 @@ def test_local_overrides_are_stated_because_they_are_not_followed(tmp_path, tabl
     assert _PATCHED.format("Cargo.toml") in detail["warnings"]
 
 
-@requires_tomllib
 def test_override_that_stays_remote_is_not_reported(tmp_path):
     root = _package("app", '[patch.crates-io]\ncore = { git = "https://example.com/core" }\n')
     assert _PATCHED.format("Cargo.toml") not in _detail(tmp_path, {".": root})["warnings"]
 
 
-@requires_tomllib
 @pytest.mark.parametrize("kind", ["dev", "build"])
 def test_underscore_table_counts_only_when_the_dashed_one_is_absent(tmp_path, kind):
     """Cargo ignores `dev_dependencies` when `dev-dependencies` exists."""
@@ -302,7 +265,6 @@ def test_underscore_table_counts_only_when_the_dashed_one_is_absent(tmp_path, ki
     assert _edges(detail) == {"alone": {"core": kind}, "both": {}, "core": {}}
 
 
-@requires_tomllib
 @pytest.mark.parametrize("edition", ['edition = "2024"', "edition.workspace = true"])
 def test_underscore_table_is_not_read_in_the_2024_edition(tmp_path, edition):
     app = f'[package]\nname = "app"\n{edition}\n[dev_dependencies]\ncore = {{ path = "../core" }}\n'
@@ -310,7 +272,6 @@ def test_underscore_table_is_not_read_in_the_2024_edition(tmp_path, edition):
     assert _edges(_detail(tmp_path, {".": root, "app": app, "core": _package("core")}))["app"] == {}
 
 
-@requires_tomllib
 @pytest.mark.parametrize(
     "spec",
     [
@@ -327,7 +288,6 @@ def test_declaration_cargo_rejects_or_reads_differently_is_not_an_edge(tmp_path,
     assert _NOT_FOLLOWED.format("app/Cargo.toml") in detail["warnings"]
 
 
-@requires_tomllib
 def test_inheritance_follows_the_workspace_a_parent_package_points_to(tmp_path):
     """Both workspaces define `core`. Only the one named by the parent counts."""
     shared = '[workspace.dependencies]\ncore = { path = "core" }\n'
@@ -346,7 +306,6 @@ def test_inheritance_follows_the_workspace_a_parent_package_points_to(tmp_path):
     assert edges["sub"] == [{"path": "w/core/Cargo.toml", "kind": "normal"}]
 
 
-@requires_tomllib
 def test_inheritance_stops_at_a_parent_manifest_that_cannot_be_read(tmp_path):
     """The unreadable one might be the real root, so a workspace above it must
     not supply the dependency."""
@@ -363,7 +322,6 @@ def test_inheritance_stops_at_a_parent_manifest_that_cannot_be_read(tmp_path):
     assert _NO_WORKSPACE.format("mid/app/Cargo.toml") in detail["warnings"]
 
 
-@requires_tomllib
 def test_dependencies_are_listed_in_path_order(tmp_path):
     names = ["zeta", "alpha", "mid"]
     uses = "[dependencies]\n" + "".join(f'{name} = {{ path = "../{name}" }}\n' for name in names)
@@ -387,7 +345,6 @@ def test_cli_writes_the_schema_version_that_has_packages(tmp_path):
     assert written["detail"]["packages"] == []
 
 
-@requires_tomllib
 def test_package_graph_survives_pruning(tmp_path):
     detail = _detail(
         tmp_path,

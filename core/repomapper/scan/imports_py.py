@@ -15,11 +15,9 @@ Under-drawing is always preferred to asserting a false dependency.
 from __future__ import annotations
 
 import ast
-import io
 import os
 import re
 import sys
-import tokenize
 from pathlib import Path, PurePosixPath
 from typing import Any, Union
 
@@ -30,89 +28,14 @@ StrPath = Union[str, "os.PathLike[str]"]
 
 # --- Hostile source ------------------------------------------------------------
 #
-# A scanned repository is untrusted and Python's parser is recursive. Measured
-# 2026-12-17 on chains 100,000 long such as ``a+a+...``, ``a.b.b...``,
-# ``f()()...`` and ``a[0][0]...``: Python 3.9 overflowed the C stack and the
-# process died, which no ``except`` can catch; 3.12 and 3.14 raised
-# RecursionError. Prefix chains such as ``not not ...`` raised MemoryError on
-# both. 10,000 still parsed on 3.9.
-#
-# So a cheap token pass refuses any expression chained more than this deep
-# before it reaches the parser. It is ten times below the depth 3.9 survived and
-# far beyond hand-written code, and gives the same answer on every version.
-MAX_CHAIN_LENGTH = 1000
-
-# Tokens that chain an expression one level deeper: operators, attribute dots,
-# opening brackets of calls and subscripts, and these keywords. A conditional
-# expression adds one level per "if". Separators end a chain. Closing brackets,
-# colons and assignments add no level, and deep bracket nesting is refused by
-# the tokenizer itself.
-_CHAINING_KEYWORDS = frozenset({"not", "lambda", "if", "await"})
-_CHAIN_BREAKS = frozenset({",", ";"})
-_NOT_CHAINING = frozenset(
-    {")", "]", "}", ":", "=", ":=", "->", "+=", "-=", "*=", "/=", "//=", "%=", "**=", "@=", "&=", "|=", "^=",
-     ">>=", "<<="}
-)  # fmt: skip
+# A scanned repository is untrusted and Python's parser is recursive. From 3.12,
+# the floor, it guards its own stack: measured 2026-12-17, chains 100,000 long
+# such as ``a+a+...`` or ``f(a,b)(a,b)...`` raised RecursionError, and prefix
+# chains such as ``not not ...`` raised MemoryError, and both are caught below.
+# On 3.9 the same input overflowed the C stack and killed the process, which is
+# why 3.12 is the floor (design decision D8).
 
 _parse_python = ast.parse  # module-level, so tests can replace it
-
-
-def _chains_too_deep(source: str) -> bool:
-    """Whether any expression chains more than ``MAX_CHAIN_LENGTH`` deep.
-
-    One linear pass with the standard tokenizer, never the parser. Raises
-    whatever the tokenizer raises on text that is not valid Python.
-    """
-    length = 0
-    for token in tokenize.generate_tokens(io.StringIO(source).readline):
-        if token.type == tokenize.NEWLINE or token.string in _CHAIN_BREAKS:
-            length = 0
-        elif (token.type == tokenize.OP and token.string not in _NOT_CHAINING) or (
-            token.type == tokenize.NAME and token.string in _CHAINING_KEYWORDS
-        ):
-            length += 1
-            if length > MAX_CHAIN_LENGTH:
-                return True
-    return False
-
-
-# ``sys.stdlib_module_names`` is only available on Python 3.10+. On 3.9 we
-# fall back to a hand-maintained, non-exhaustive-but-reasonable set of common
-# top-level stdlib module names (per task brief), so "import os" still
-# classifies as "external" rather than "unresolved" on the floor Python
-# version this tool supports (design D8: stdlib-only, >=3.9).
-# fmt: off
-_STDLIB_FALLBACK: frozenset = frozenset(
-    {
-        "os", "sys", "re", "json", "io", "typing", "pathlib", "subprocess",
-        "collections", "itertools", "functools", "math", "random", "datetime",
-        "time", "logging", "argparse", "unittest", "abc", "enum", "dataclasses",
-        "contextlib", "threading", "multiprocessing", "socket", "http",
-        "urllib", "xml", "sqlite3", "hashlib", "base64", "textwrap", "shutil",
-        "tempfile", "glob", "csv", "configparser", "warnings", "traceback",
-        "copy", "pickle", "struct", "string", "ast", "inspect", "importlib",
-        "dis", "gc", "weakref", "operator", "queue", "heapq", "bisect",
-        "array", "decimal", "fractions", "statistics", "uuid", "secrets",
-        "platform", "getpass", "ctypes",
-        # Expanded post-M3-review (still non-exhaustive-but-reasonable; a miss
-        # here degrades to "unresolved", never a false "resolved" — see
-        # _classify_unresolved_or_external / _resolve_from_import_name).
-        "asyncio", "concurrent", "email", "gzip", "zipfile", "tarfile",
-        "signal", "shlex", "ipaddress", "difflib", "hmac", "ssl",
-        "mimetypes", "pdb", "sched", "selectors", "bz2", "lzma", "zlib",
-        "codecs", "locale", "gettext", "calendar", "zoneinfo", "numbers",
-        "cmath", "graphlib", "reprlib", "pprint", "types", "copyreg",
-        "atexit", "faulthandler", "tracemalloc", "site", "sysconfig",
-        "venv", "runpy", "trace", "timeit", "doctest", "pkgutil",
-        "modulefinder", "zipapp", "wave", "colorsys", "fnmatch",
-        "linecache", "tokenize", "keyword", "token", "symtable",
-        "py_compile", "compileall", "webbrowser", "cgi", "wsgiref",
-        "xmlrpc", "ftplib", "poplib", "imaplib", "smtplib", "telnetlib",
-        "uu", "quopri", "html", "unicodedata", "stringprep", "readline",
-        "curses", "mmap", "resource", "syslog", "posix",
-    }
-)
-# fmt: on
 
 
 # Languages that count as "source" for the v1-scope warning below: real
@@ -147,15 +70,8 @@ _CROSS_LANGUAGE_SCOPE_WARNING = "cross-language import resolution not implemente
 
 
 def _stdlib_module_names() -> frozenset:
-    """Return the set of top-level stdlib module names for this interpreter.
-
-    Uses ``sys.stdlib_module_names`` (3.10+) when available; falls back to a
-    hand-maintained approximate set on 3.9 (see ``_STDLIB_FALLBACK``).
-    """
-    names = getattr(sys, "stdlib_module_names", None)
-    if names is not None:
-        return frozenset(names)
-    return _STDLIB_FALLBACK
+    """Top-level standard-library module names, for classifying ``external``."""
+    return frozenset(sys.stdlib_module_names)
 
 
 def _dotted_module_name(relpath: str) -> str:
@@ -508,7 +424,7 @@ class _EdgeCollector:
     """Walks one module's AST, emitting one edge dict per imported name.
 
     Iterative, through ``ast.walk``: a recursive visitor overflows Python's
-    recursion limit on a tree as deep as ``MAX_CHAIN_LENGTH`` allows.
+    recursion limit on a tree that is deep but still parses.
     """
 
     def __init__(
@@ -679,22 +595,13 @@ def extract_edges(
         if source is None:
             continue  # binary or unreadable; nothing to parse
         try:
-            too_deep = _chains_too_deep(source)
-        except (tokenize.TokenError, SyntaxError):
-            # Not valid Python; the parser would refuse it too.
-            warnings.append(f"{relpath}: syntax error, imports not extracted")
-            continue
-        if too_deep:
-            warnings.append(f"{relpath}: expression nested too deeply to parse safely, imports not extracted")
-            continue
-        try:
             tree = _parse_python(source, filename=relpath)
         except SyntaxError:
             warnings.append(f"{relpath}: syntax error, imports not extracted")
             continue
         except (ValueError, RecursionError, MemoryError):
-            # Null bytes past the binary check (ValueError before 3.12), and the
-            # parser's own depth limits on shapes the chain check does not see.
+            # The parser's own depth limits (see "Hostile source" above). ValueError
+            # is kept because it is what ast.parse documents for bad input.
             warnings.append(f"{relpath}: could not be parsed, imports not extracted")
             continue
         collector = _EdgeCollector(relpath, module_map, stdlib_names, third_party_names)
