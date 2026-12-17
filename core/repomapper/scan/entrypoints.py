@@ -2,9 +2,9 @@
 
 Finds files that plausibly serve as a program's entrypoint and records why:
 a Python ``__main__`` guard, an npm ``bin``/``scripts.start`` declaration, a
-Dockerfile ``CMD``/``ENTRYPOINT``, or — as a last resort — a well-known
-filename convention (``main.py``, ``app.py``, etc.) with no content evidence
-at all.
+Cargo binary target (see ``cargo.py``), a Dockerfile ``CMD``/``ENTRYPOINT``,
+or — as a last resort — a well-known filename convention (``main.py``,
+``app.py``, etc.) with no content evidence at all.
 
 This is deliberately a *text/regex* heuristic layer, not the AST-based import
 analysis reserved for Milestone 3: the goal here is "does this file look like
@@ -28,6 +28,7 @@ import re
 from pathlib import Path
 from typing import Any, Union
 
+from .cargo import MANIFEST_NAME, find_cargo_binaries
 from .fsutil import MAX_READ_BYTES, is_binary
 from .manifests import parse_manifest
 
@@ -166,7 +167,8 @@ def find_entrypoints(root: StrPath, files: list[str]) -> list[dict[str, Any]]:
     Each result is ``{"path", "kind", "evidence"}`` with ``kind`` one of
     ``"main"``, ``"cli"``, ``"server"``. Content-based heuristics (Python
     ``__main__`` guard, ``package.json`` ``bin``/``scripts.start``,
-    Dockerfile ``CMD``/``ENTRYPOINT``) are checked first; a well-known
+    Dockerfile ``CMD``/``ENTRYPOINT``, Cargo binary targets) are checked
+    first; a well-known
     filename (see ``_FILENAME_KIND``) is only used as a fallback when no
     content evidence was found for that path, so a file is never reported
     twice and content evidence always wins when both apply. Results are
@@ -183,6 +185,12 @@ def find_entrypoints(root: StrPath, files: list[str]) -> list[dict[str, Any]]:
         )
         if entry:
             by_path[relpath] = entry
+
+    # Cargo targets need every manifest at once: a package's workspace is
+    # declared in another file.
+    cargo_texts = {path: _read_text_guarded(root_path, path) for path in files if Path(path).name == MANIFEST_NAME}
+    for entry in find_cargo_binaries(files, cargo_texts):
+        by_path.setdefault(entry["path"], entry)
 
     for relpath in files:
         if relpath in by_path:

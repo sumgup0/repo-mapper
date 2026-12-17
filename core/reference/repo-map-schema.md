@@ -146,6 +146,22 @@ as an unfulfilled promise.
 `evidence` is a short string naming why the file was classified as an entrypoint.
 Quote it rather than paraphrasing when a guide explains the classification.
 
+What is detected: Python `__main__` guards, `package.json` `bin` and
+`scripts.start`, Dockerfile `CMD`/`ENTRYPOINT`, Cargo binary targets, and a few
+conventional filenames as a last resort. Entrypoints of other languages are not
+detected, so an empty array does not mean a repository has none.
+
+Cargo binaries are always `main`, because Cargo does not say whether a binary is
+a command-line tool or a server. Use the evidence to tell them apart:
+
+- `[[bin]]` or `default location` is how the target was declared.
+- `workspace member` or `standalone package` says whether its package belongs to
+  a Cargo workspace. Neither appears when the manifests do not settle it.
+- `cargo-fuzz target` is a fuzzing harness, not a program users run.
+- `manifest not parsed` means only Cargo's default locations could be checked,
+  because the manifest is malformed or the scan ran on Python below 3.11.
+  Binaries at custom paths may be missing.
+
 ### `manifests[]`
 
 Parsed dependency manifests. **Parsed, therefore reliable** - this is the
