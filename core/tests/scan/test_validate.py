@@ -143,7 +143,7 @@ def test_map_is_valid_wherever_pruning_stops(tmp_path):
     assert detail["import_edges"] and detail["stubs"] and detail["manifests"]
 
     # Walk the ceiling down to just under each result's own size, which forces
-    # exactly one more step each time without naming the steps here.
+    # pruning to its next stop each time without naming the steps here.
     errors_by_stop = {}
     size = estimate_tokens({"summary": summary, "detail": detail})
     while True:
@@ -157,8 +157,10 @@ def test_map_is_valid_wherever_pruning_stops(tmp_path):
             {**repo_map, "detail": pruned, "truncation_applied": applied, "pruning_notes": notes}
         )
 
-    # One stop per step: 1 note, then 2, ... up to the full list.
-    assert [len(notes) for notes in errors_by_stop] == list(range(1, len(notes) + 1))
+    # The walk saw several stops and reached the last one: ``notes`` now comes
+    # from a run in which every step was applied.
+    assert len(errors_by_stop) > 1
+    assert list(errors_by_stop)[-1] == tuple(notes)
     assert {stop: errors for stop, errors in errors_by_stop.items() if errors} == {}
 
 

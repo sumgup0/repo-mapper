@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import subprocess
 
+import pytest
 from repomapper.scan.assemble import build_detail, build_map, estimate_tokens, prune, summarize
 
 
@@ -50,7 +51,7 @@ def test_tiny_max_tokens_triggers_truncation(tmp_path):
         assert isinstance(note, str)
 
 
-def test_tiny_max_tokens_drops_per_file_minutiae_first(tmp_path):
+def test_tiny_max_tokens_drops_per_file_minutiae(tmp_path):
     root = _mkrepo(tmp_path)
     result = build_map(root, "HEAD", max_tokens=50)
 
@@ -110,11 +111,58 @@ def test_slightly_oversized_map_loses_only_edge_and_manifest_detail(tmp_path):
     pruned, truncation_applied, pruning_notes = prune(detail, summary, max_tokens=full_size - 1)
 
     assert truncation_applied is True
-    assert len(pruning_notes) == 1
+    assert pruning_notes == [
+        "collapsed import_edges[] to per-module edge counts",
+        "collapsed manifests[] to path+ecosystem only",
+    ]
     assert pruned["import_edges"] == [{"from_module": "pkg", "to_module": "(external)", "count": 8}]
     assert pruned["manifests"] == [{"path": "package.json", "ecosystem": "npm"}]
     assert pruned["files"] == detail["files"]
     assert pruned["stubs"] == detail["stubs"] != []
+
+
+def test_loc_and_size_bytes_are_dropped_before_stubs(tmp_path):
+    root = _mkrepo(tmp_path)
+    (root / "pkg" / "todo.py").write_text("# TODO: finish this\n", encoding="utf-8")
+    _run_git(["add", "pkg/todo.py"], root)
+    detail = build_detail(root, "HEAD")
+    summary = summarize(detail)
+
+    # Each ceiling sits just under the previous result, forcing one more step.
+    kept = []
+    size = estimate_tokens({"summary": summary, "detail": detail})
+    for _ in range(3):
+        pruned, _applied, _notes = prune(detail, summary, max_tokens=size - 1)
+        size = estimate_tokens({"summary": summary, "detail": pruned})
+        kept.append(("loc" in pruned["files"][0], "size_bytes" in pruned["files"][0], pruned["stubs"] != []))
+
+    assert kept == [(True, True, True), (False, False, True), (False, False, False)]
+
+
+@pytest.mark.parametrize(
+    ("extra_files", "expected_notes"),
+    [
+        ({}, ["dropped files[].loc and files[].size_bytes"]),
+        (
+            {"package.json": '{"dependencies": {"left-pad": "^1.0.0"}}'},
+            ["collapsed manifests[] to path+ecosystem only"],
+        ),
+    ],
+    ids=["no edges, no manifests", "no edges"],
+)
+def test_pruning_notes_list_only_what_was_actually_pruned(tmp_path, extra_files, expected_notes):
+    """Guides quote pruning_notes[] verbatim, so a note about an array that was
+    empty all along would put a false statement in the trust contract."""
+    for name, content in {"a.c": "int a;\n", "b.c": "int b;\n", **extra_files}.items():
+        (tmp_path / name).write_text(content, encoding="utf-8")
+    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    summary = summarize(detail)
+    full_size = estimate_tokens({"summary": summary, "detail": detail})
+
+    _pruned, truncation_applied, pruning_notes = prune(detail, summary, max_tokens=full_size - 1)
+
+    assert truncation_applied is True
+    assert pruning_notes == expected_notes
 
 
 def test_prune_never_touches_summary_directly():
@@ -177,10 +225,9 @@ def test_prune_never_touches_summary_directly():
     assert summary == original_summary
 
 
-def test_prune_collapses_edges_when_still_over_budget_after_dropping_minutiae():
-    """When dropping loc/size_bytes alone is not enough, import_edges[]
-    detail collapses into per-module counts (the second priority-order
-    step documented in prune's docstring)."""
+def test_prune_collapses_edges_when_over_budget():
+    """import_edges[] detail collapses into per-module counts once the map is
+    over budget."""
     detail = {
         "files": [
             {
@@ -223,8 +270,7 @@ def test_prune_collapses_edges_when_still_over_budget_after_dropping_minutiae():
         "edge_counts": {"resolved": 30},
         "stub_count": 0,
     }
-    # A tiny budget that survives loc/size_bytes removal but still needs the
-    # edges collapsed.
+    # A budget so small that every step runs, the edge collapse included.
     pruned_detail, truncation_applied, _pruning_notes = prune(detail, summary, max_tokens=5)
     assert truncation_applied is True
     # import_edges[] should no longer be the full per-edge list.

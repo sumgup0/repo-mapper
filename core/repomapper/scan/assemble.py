@@ -435,9 +435,10 @@ def summarize(detail: dict[str, Any]) -> dict[str, Any]:
 # together before anything optional is dropped. They used to be separate,
 # later steps; stopping before the last one then produced a map that failed
 # its own validation (found 2026-12-17 on a 123k-token map at the default
-# ceiling). The remaining steps go least-informative-loss first. A step
-# that has nothing left to prune (e.g. already-collapsed edges) is simply
-# skipped, not retried. This is a fixed,
+# ceiling). The remaining steps go least-informative-loss first. A
+# transform that finds nothing to prune (e.g. no import edges) leaves no
+# note, so ``pruning_notes`` never names an array that was empty all along.
+# This is a fixed,
 # hard-coded sequence rather than a size-proportional/adaptive one, since
 # the task calls for "deterministic": the same detail + the same
 # max_tokens must always drop exactly the same things, and a fixed
@@ -524,26 +525,18 @@ def _collapse_manifest_dependencies(detail: dict[str, Any]) -> dict[str, Any]:
     return pruned
 
 
-def _collapse_truncation_conditional_arrays(detail: dict[str, Any]) -> dict[str, Any]:
-    """Return a copy of ``detail`` with both arrays that ``truncation_applied`` governs collapsed.
-
-    One step rather than two, so pruning can never stop with only one of
-    them in the shape the flag promises.
-    """
-    return _collapse_manifest_dependencies(_collapse_edges_to_module_counts(detail))
-
-
-# Each step: (note describing what it drops, the transform function). Tried
-# in this fixed order; a step only runs if the previous state is still over
-# budget. The first step must leave a map that is valid with
+# Each step is a group of (note describing what it drops, the transform
+# function) pairs. Steps run in this fixed order, and only while the previous
+# state is still over budget. The budget is checked between steps, never inside
+# one: the first step must leave a map that is valid with
 # truncation_applied=True, because pruning may stop right after it.
 _PRUNE_STEPS = [
-    (
-        "collapsed import_edges[] to per-module edge counts and manifests[] to path+ecosystem only",
-        _collapse_truncation_conditional_arrays,
-    ),
-    ("dropped files[].loc and files[].size_bytes", _prune_file_minutiae),
-    ("dropped stubs[] detail (count retained in summary.stub_count)", _drop_stubs),
+    [
+        ("collapsed import_edges[] to per-module edge counts", _collapse_edges_to_module_counts),
+        ("collapsed manifests[] to path+ecosystem only", _collapse_manifest_dependencies),
+    ],
+    [("dropped files[].loc and files[].size_bytes", _prune_file_minutiae)],
+    [("dropped stubs[] detail (count retained in summary.stub_count)", _drop_stubs)],
 ]
 
 
@@ -576,9 +569,10 @@ def prune(detail: dict[str, Any], summary: dict[str, Any], max_tokens: int) -> t
     the reason for a small discrepancy, not a bug.
 
     Args:
-        detail: The full detail-tier dict, as returned by ``build_detail``
-            (or a prior call to ``prune`` -- the return value's first
-            element is itself a valid ``detail`` dict).
+        detail: The full detail-tier dict, as returned by ``build_detail``.
+            Not the output of a prior ``prune`` call: the edge collapse
+            needs full-shaped edges and raises ``KeyError`` on collapsed
+            ones.
         summary: The summary-tier dict, as returned by ``summarize``. Read
             only, for sizing; never touched.
         max_tokens: The token ceiling to prune under, per
@@ -588,9 +582,9 @@ def prune(detail: dict[str, Any], summary: dict[str, Any], max_tokens: int) -> t
         ``(pruned_detail, truncation_applied, pruning_notes)`` --
         ``pruned_detail`` is ``detail`` unchanged (the exact same object)
         when nothing needed pruning; ``truncation_applied`` is ``True`` iff
-        at least one step ran; ``pruning_notes`` lists, in the order they
-        were applied, a human-readable description of what each applied
-        step dropped (``[]`` when nothing was pruned).
+        at least one step ran; ``pruning_notes`` lists, in the order it
+        happened, a human-readable description of everything that was
+        actually dropped (``[]`` when nothing was pruned).
     """
     current = detail
     notes: list[str] = []
@@ -598,9 +592,12 @@ def prune(detail: dict[str, Any], summary: dict[str, Any], max_tokens: int) -> t
     if estimate_tokens({"summary": summary, "detail": current}) <= max_tokens:
         return current, False, []
 
-    for note, transform in _PRUNE_STEPS:
-        current = transform(current)
-        notes.append(note)
+    for step in _PRUNE_STEPS:
+        for note, transform in step:
+            pruned = transform(current)
+            if pruned != current:
+                notes.append(note)
+            current = pruned
         if estimate_tokens({"summary": summary, "detail": current}) <= max_tokens:
             break
 

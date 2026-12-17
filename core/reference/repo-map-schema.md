@@ -116,7 +116,8 @@ If collapsing those two arrays is not enough, `size_bytes` and `loc` are dropped
 from every `detail.files[]` entry. That is why they are optional in the schema
 while `path`, `lang`, `is_test`, `is_config`, and `is_entrypoint` are required.
 If that is still not enough, `detail.stubs[]` is emptied; `summary.stub_count`
-keeps the count. `pruning_notes[]` records which of these steps ran.
+keeps the count. `pruning_notes[]` lists only what was actually dropped, so an
+array that was empty to begin with is never mentioned.
 
 ### The ceiling is best-effort
 
