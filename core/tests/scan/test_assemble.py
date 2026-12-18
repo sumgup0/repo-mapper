@@ -259,3 +259,21 @@ def test_collapse_leaves_warnings_about_the_whole_run_alone():
     run_level = "imports in .mts and .cts files not extracted"
     unknown_path = "not/scanned.py: syntax error, imports not extracted"
     assert _collapse_repeated_warnings([run_level, unknown_path], files) == [run_level, unknown_path]
+
+
+def test_collapse_takes_the_longest_path_a_warning_starts_with():
+    # "x" is also a scanned file, so cutting at the first ": " would read the
+    # rest of the longer name as the message.
+    long = "x: " + "9" * 5000 + " d/Cargo.toml"
+    warning = f"{long}: could not be read as TOML; left out of the Cargo package graph"
+    assert _collapse_repeated_warnings([warning], ["x", long]) == [warning]
+
+
+def test_a_message_that_starts_with_a_huge_number_is_not_read_as_a_count():
+    # Python refuses int() on more than 4300 digits.
+    files = [f"f{index:02}.py" for index in range(21)]
+    warnings = [f"{path}: {'9' * 5000} imports left out" for path in files]
+    assert _collapse_repeated_warnings(warnings, files) == [
+        f"18 more files: {'9' * 5000} imports left out",
+        *sorted(warnings)[:3],
+    ]

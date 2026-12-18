@@ -136,19 +136,32 @@ def _dedupe_sorted(items: list[str]) -> list[str]:
 # shared by at most _COLLAPSE_ABOVE files keeps a line per file, as before.
 _COLLAPSE_ABOVE = 20
 _COLLAPSE_EXAMPLES = 3
+# The scanner's own messages contain at most one ": ", so a per-file warning's
+# path is found within two lookups from the right. Searching further would cost
+# time growing with the square of a hostile path's length: from the left, 10,000
+# paths of 4 KB made of ": " took 8.9 seconds (2026-12-17).
+_SPLIT_TRIES = 4
+# A leading number longer than this is not read as a count: int() refuses more
+# than 4300 digits, and no count the scanner writes comes near this many.
+_COUNT_DIGITS = 18
 
 
 def _split_path(warning: str, paths: set[str]) -> tuple[str, str] | None:
-    """``(path, message)`` when ``warning`` starts with a scanned path and ``": "``.
+    """``(path, message)`` for the longest scanned path ``warning`` starts with.
 
-    The prefix is looked up rather than cut at the first ``": "``, because a
-    scanned repository chooses its own file names.
+    The path must be followed by ``": "``. It is looked up rather than cut at
+    a ``": "``, because a scanned repository chooses its own file names, and
+    the search runs from the right, because the message after the path is the
+    scanner's own text. Gives up after ``_SPLIT_TRIES`` lookups.
     """
-    start = 0
-    while (index := warning.find(": ", start)) != -1:
+    end = len(warning)
+    for _ in range(_SPLIT_TRIES):
+        index = warning.rfind(": ", 0, end)
+        if index == -1:
+            return None
         if warning[:index] in paths:
             return warning[:index], warning[index + 2 :]
-        start = index + 1
+        end = index
     return None
 
 
@@ -173,7 +186,7 @@ def _collapse_repeated_warnings(warnings: list[str], files: list[str]) -> list[s
             continue
         path, message = split
         head, _, rest = message.partition(" ")
-        counted = head.isascii() and head.isdigit() and bool(rest)
+        counted = head.isascii() and head.isdigit() and len(head) <= _COUNT_DIGITS and bool(rest)
         key = (True, rest) if counted else (False, message)
         groups.setdefault(key, []).append((path, int(head) if counted else 0, warning))
 
