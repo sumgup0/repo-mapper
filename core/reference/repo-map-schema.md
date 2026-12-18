@@ -22,7 +22,7 @@ Nine required top-level fields.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | string | Version of the schema this map was produced against, e.g. `"1.1"`. Version 1.1 added `detail.packages`; older maps lack that key. |
+| `schema_version` | string | Version of the schema this map was produced against, e.g. `"1.2"`. Version 1.1 added `detail.packages`; older maps lack that key. Version 1.2 made each `modules[]` entry `{name, file_count}` instead of `{name, files}`. |
 | `repo_root` | string | Absolute, resolved path to the scanned repository root. |
 | `git_ref` | string | The ref this scan represents - **see the caveat below.** |
 | `generated_at` | string | ISO-8601 UTC timestamp stamped at scan time. |
@@ -350,9 +350,11 @@ internal dependencies can exceed `--max-tokens` on its own.
 
 ### `modules[]`
 
-`{name, files}` - top-level module/package groupings of `files[]`. These are
-coarse first-path-segment buckets (`core`, `docs`, `.` for the root), **not**
-Python dotted module names. They resolve as oracle references but say very
+`{name, file_count}` - top-level module/package groupings of `files[]`. These
+are coarse first-path-segment buckets (`core`, `docs`, `.` for the root), **not**
+Python dotted module names. To list a module's files, filter `files[]` by first
+path segment; maps older than schema 1.2 carried `{name, files}` instead, which
+repeated every path in both tiers. They resolve as oracle references but say very
 little; use them for grouping labels, not for claims.
 
 Note the correlation: `modules[]` and `import_edges[]` shapes are linked through

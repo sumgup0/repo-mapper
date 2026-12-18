@@ -243,14 +243,15 @@
         },
         "modules": {
           "type": "array",
-          "description": "Top-level module/package groupings of files[]. Consumers: check truncation_applied before assuming import_edges[]'s item shape (see that property) -- the two arrays' shapes are correlated by that one flag, not independently discoverable from either array alone.",
+          "description": "Top-level module/package groupings of files[], one {name, file_count} per first path segment. Consumers: check truncation_applied before assuming import_edges[]'s item shape (see that property) -- the two arrays' shapes are correlated by that one flag, not independently discoverable from either array alone.",
           "items": {
             "type": "object",
-            "required": ["name", "files"],
+            "required": ["name", "file_count"],
             "properties": {
               "name": { "type": "string" },
-              "files": { "type": "array", "items": { "type": "string" } }
-            }
+              "file_count": { "type": "integer", "minimum": 1 }
+            },
+            "$comment": "Schema 1.2 replaced each module's files list with file_count: files[] already lists every path, and a file's module is its first path segment. Maps older than 1.2 carry {name, files} instead."
           }
         },
         "stubs": {
