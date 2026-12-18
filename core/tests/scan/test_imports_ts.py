@@ -389,3 +389,24 @@ def test_edges_past_the_per_file_limit_are_left_out_and_counted(tmp_path):
     detail = _detail(tmp_path, {"a.ts": source, "b.ts": "", "c.ts": ""})
     assert [edge["raw_specifier"] for edge in _typescript(detail)] == ["./b"] * MAX_EDGES_PER_FILE
     assert f"a.ts: 2 imports left out, over the limit of {MAX_EDGES_PER_FILE} per file" in detail["warnings"]
+
+
+def test_counts_in_collapsed_warnings_are_added_up(tmp_path):
+    files = {f"f{index:02}.ts": 'import "https://a";\nimport "https://b";\n' for index in range(24)}
+    detail = _detail(tmp_path, files)
+    left_out = "typescript import(s) left out because the specifier is not a plain path or name"
+    assert detail["warnings"] == [
+        f"21 more files: 42 {left_out}",
+        f"f00.ts: 2 {left_out}",
+        f"f01.ts: 2 {left_out}",
+        f"f02.ts: 2 {left_out}",
+    ]
+
+
+def test_files_skipped_after_parser_failures_are_collapsed_too(tmp_path):
+    def extract(source, is_tsx):
+        raise ExtractionFailed("skipped after 3 failures of the typescript parser")
+
+    detail = _detail(tmp_path, {f"f{index:02}.ts": "" for index in range(30)}, TsAccelerator({}, extract))
+    message = "skipped after 3 failures of the typescript parser, imports not extracted"
+    assert detail["warnings"] == [f"27 more files: {message}", *(f"f0{index}.ts: {message}" for index in range(3))]

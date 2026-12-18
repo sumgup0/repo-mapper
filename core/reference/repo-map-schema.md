@@ -391,3 +391,19 @@ Free-text degradation notes, folded from every scanner module's own warnings
 channel into one flat, sorted, deduplicated list. Every entry must surface in the
 guide's Known limitations and trust contract - this array is the scanner telling
 you exactly where it under-delivered.
+
+Most entries name one file: `<path>: <message>`. When more than 20 files share a
+message, only the first 3 by path keep their own line, and one more line counts
+the rest:
+
+```
+23 more files: syntax error, imports not extracted
+broken00.py: syntax error, imports not extracted
+broken01.py: syntax error, imports not extracted
+broken02.py: syntax error, imports not extracted
+```
+
+A message that starts with a count, such as `2 typescript import(s) left out
+...`, is grouped whatever the count, and the line for the rest gives their total.
+The other paths are not listed anywhere in the map. The count line sorts with the
+rest, so it need not sit next to its examples.

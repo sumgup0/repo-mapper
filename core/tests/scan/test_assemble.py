@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import subprocess
 
-from repomapper.scan.assemble import build_detail
+from repomapper.scan.assemble import _collapse_repeated_warnings, build_detail
 
 
 def _run_git(args, cwd):
@@ -216,3 +216,46 @@ def test_build_detail_plain_dir_false_is_the_default(tmp_path):
     (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
     with pytest.raises(GitInventoryError):
         build_detail(tmp_path, "HEAD")
+
+
+def _broken_python_files(root, count):
+    for index in range(count):
+        (root / f"broken{index:02}.py").write_text("x = (\n", encoding="utf-8")
+
+
+def test_up_to_twenty_files_with_the_same_warning_are_each_named(tmp_path):
+    _broken_python_files(tmp_path, 20)
+    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    assert detail["warnings"] == [f"broken{index:02}.py: syntax error, imports not extracted" for index in range(20)]
+
+
+def test_past_twenty_files_with_the_same_warning_three_are_named_and_the_rest_counted(tmp_path):
+    _broken_python_files(tmp_path, 25)
+    (tmp_path / "other.py").write_text("x = (\n", encoding="utf-8")
+    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    assert detail["warnings"] == [
+        "23 more files: syntax error, imports not extracted",
+        "broken00.py: syntax error, imports not extracted",
+        "broken01.py: syntax error, imports not extracted",
+        "broken02.py: syntax error, imports not extracted",
+    ]
+
+
+def test_collapse_finds_the_path_even_when_it_contains_a_colon():
+    # A scanned repository names its own files; Windows cannot create these,
+    # so the helper is called directly.
+    files = [f"a: {index:02}.py" for index in range(21)]
+    warnings = [f"{path}: syntax error, imports not extracted" for path in files]
+    assert _collapse_repeated_warnings(warnings, files) == [
+        "18 more files: syntax error, imports not extracted",
+        "a: 00.py: syntax error, imports not extracted",
+        "a: 01.py: syntax error, imports not extracted",
+        "a: 02.py: syntax error, imports not extracted",
+    ]
+
+
+def test_collapse_leaves_warnings_about_the_whole_run_alone():
+    files = [f"f{index:02}.py" for index in range(30)]
+    run_level = "imports in .mts and .cts files not extracted"
+    unknown_path = "not/scanned.py: syntax error, imports not extracted"
+    assert _collapse_repeated_warnings([run_level, unknown_path], files) == [run_level, unknown_path]
