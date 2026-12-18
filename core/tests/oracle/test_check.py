@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from repomapper.oracle.identifiers import check
 from repomapper.scan.assemble import build_detail
 
@@ -432,3 +433,96 @@ def test_fabricated_sequence_participant_is_a_hard_failure():
     assert not report.ok
     assert any("'pkg/ghost.py'" in failure for failure in report.hard_failures)
     assert not any("'pkg/real.py'" in failure for failure in report.hard_failures)
+
+
+# --- TypeScript-era noise in the soft channel (trial findings T11/T25) ------
+#
+# A trial guide for a TypeScript monorepo drew 863 advisories (2026-12-18).
+# About a quarter named things the map already records: directories, declared
+# dependencies, npm scripts, env keys, file basenames and Node built-ins.
+
+
+def _rich_map(**detail):
+    base = {
+        "files": [{"path": "packages/db/src/app.ts"}, {"path": "apps/web/page.tsx"}],
+        "modules": [{"name": "packages", "file_count": 1}, {"name": "apps", "file_count": 1}],
+        "ignored_paths": [],
+        "manifests": [
+            {
+                "path": "packages/db/package.json",
+                "ecosystem": "npm",
+                "declared_dependencies": ["zod", "@acme/core"],
+                "scripts": {"typecheck": "tsc --noEmit", "db:migrate": "x"},
+            }
+        ],
+        "config_files": [{"path": ".env.example", "kind": "env", "keys": ["IB_PORT"]}],
+        "packages": [{"path": "crates/app/Cargo.toml", "name": "app_core", "ecosystem": "cargo", "depends_on": []}],
+    }
+    base.update(detail)
+    return {"detail": base}
+
+
+def _prose_flags(md, **detail):
+    return check(_rich_map(**detail), md).soft_flags
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "packages/db",
+        "packages/db/",
+        "packages/db/src",
+        "zod",
+        "@acme/core",
+        "typecheck",
+        "db:migrate",
+        "IB_PORT",
+        "app.ts",
+        "page.tsx",
+        "node:crypto",
+        "fs",
+        "fs/promises",
+        "app_core",
+    ],
+)
+def test_prose_token_the_map_records_is_not_flagged(token):
+    assert _prose_flags(f"See `{token}` here.") == []
+
+
+@pytest.mark.parametrize("token", ["packages/d", "packages/ghost", "ghost.ts", "left-pad", "build", "NOPE_KEY", "pkg"])
+def test_prose_token_the_map_does_not_record_is_still_flagged(token):
+    assert len(_prose_flags(f"See `{token}` here.")) == 1
+
+
+def test_collapsed_manifests_resolve_no_dependency_names():
+    collapsed = [{"path": "packages/db/package.json", "ecosystem": "npm"}]
+    assert len(_prose_flags("See `zod`.", manifests=collapsed)) == 1
+
+
+def test_malformed_optional_sections_are_ignored_not_fatal():
+    flags = _prose_flags("See `zod` and `IB_PORT`.", manifests="x", config_files=[None, {"keys": 3}], packages=None)
+    assert len(flags) == 2
+
+
+def test_diagram_node_naming_a_real_directory_passes_the_hard_gate():
+    report = check(_rich_map(), "```mermaid\nflowchart TD\n  A[packages/db] --> B[apps/web]\n```\n")
+    assert report.ok
+    assert report.soft_flags == []
+
+
+def test_diagram_node_naming_a_missing_directory_still_fails():
+    report = check(_rich_map(), "```mermaid\nflowchart TD\n  A[packages/ghost]\n```\n")
+    assert not report.ok
+
+
+def test_citing_a_directory_still_fails_the_hard_gate():
+    """A citation is evidence for a claim, so it must name a file or module."""
+    report = check(_rich_map(), "<!-- src: packages/db -->\n```mermaid\nflowchart TD\n  A[packages/db]\n```\n")
+    assert not report.ok
+    assert any("'packages/db'" in failure for failure in report.hard_failures)
+
+
+def test_dependency_name_never_satisfies_the_hard_gate():
+    report = check(_rich_map(), "```mermaid\nflowchart TD\n  A[@acme/core] --> B[packages/db]\n```\n")
+    assert not report.ok
+    assert any("'@acme/core'" in failure for failure in report.hard_failures)

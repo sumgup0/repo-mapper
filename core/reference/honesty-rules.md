@@ -242,6 +242,9 @@ module/directory bucket names. Prefer them in this order when writing:
    types in an `import` statement. File paths are still less ambiguous.
 3. **Coarse module names** (`core`, `docs`, or `.` for the root bucket) resolve
    as well, but say very little. Use them for grouping labels, not for claims.
+4. **Directories** (`packages/db`) resolve as **diagram nodes** when a scanned
+   file sits under them, so a monorepo diagram can draw one node per package.
+   They never resolve as citations: a citation is evidence, so it names a file.
 
 **Do not cite a symbol inside a file.** The resolution sets contain files and
 modules, not functions, classes, or methods. `repomapper.scan.inventory.walk` is
@@ -255,6 +258,13 @@ node. Cite the file, and name the symbol in prose backticks:
 Prose backticks are the **soft channel**: an unresolved back-ticked token becomes
 an advisory, never a failure. That is what makes them the right place for symbol
 names, CLI flags, domain concepts, and config keys.
+
+Besides files and modules, a prose token draws no advisory when it names
+something else the map records: a directory, a declared dependency, an npm
+script, a key from a config example file, the basename of a scanned file, a
+Cargo package name, or a Node built-in. None of these satisfy a citation or a
+diagram node except directories as nodes. TypeScript symbols are not recorded
+yet, so `GenericParser` or `handleAlert` still draw an advisory.
 
 **Soft flags are advisory and a non-zero count is normal.** A guide that
 back-ticks `--max-tokens`, `pytest`, or `Payment Gateway` will produce soft

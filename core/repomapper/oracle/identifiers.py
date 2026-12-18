@@ -94,6 +94,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from repomapper.scan.imports_py import build_module_map
+from repomapper.scan.ts_resolve import NODE_BUILTIN_SUBPATHS, NODE_BUILTINS
 
 # --- Citations: <!-- src: ... --> / <!-- why: ... --> ----------------------
 #
@@ -605,6 +606,58 @@ def _is_bare_word(ref: str) -> bool:
     return "/" not in ref and "." not in ref
 
 
+# --- Names the map records besides files and modules (T11/T25, 2026-12-18) --
+#
+# A trial guide for a TypeScript monorepo drew 863 advisories, burying the
+# few that mattered. About a quarter named something the map already records:
+# a directory, a declared dependency, an npm script, an env key from an
+# example file, a file's basename, or a Node built-in. These quiet the PROSE
+# channel only. The hard channel gains directories alone, and only for
+# diagram nodes: a node naming a real directory (``packages/db``) claims
+# nothing false, while a citation is evidence and must name a file or module.
+# Dependency, script and env names never satisfy the hard gate -- a declared
+# dependency is not this repository's code.
+
+
+def _directories(file_paths: set[str]) -> set[str]:
+    """Every directory that holds a scanned file, at any depth."""
+    directories: set[str] = set()
+    for path in file_paths:
+        parts = path.split("/")
+        directories.update("/".join(parts[:depth]) for depth in range(1, len(parts)))
+    return directories
+
+
+def _strings(value: Any) -> set[str]:
+    return {item for item in value if isinstance(item, str)} if isinstance(value, list | dict) else set()
+
+
+def _recorded_names(detail: dict[str, Any], file_paths: set[str]) -> set[str]:
+    """Names the map records that a prose token may legitimately be.
+
+    Every section is read defensively: validate() gates maps arriving through
+    the CLI, but a direct caller may hand over a hand-built dict, and a
+    collapsed manifest simply has no dependency or script names to offer.
+    """
+    names = set(NODE_BUILTINS) | set(NODE_BUILTIN_SUBPATHS)
+    names.update(path.rsplit("/", 1)[-1] for path in file_paths)
+    for section, keys in (("manifests", ("declared_dependencies", "scripts")), ("config_files", ("keys",))):
+        records = detail.get(section)
+        for record in records if isinstance(records, list) else []:
+            if isinstance(record, dict):
+                for key in keys:
+                    names |= _strings(record.get(key))
+    packages = detail.get("packages")
+    for record in packages if isinstance(packages, list) else []:
+        if isinstance(record, dict) and isinstance(record.get("name"), str):
+            names.add(record["name"])
+    return names
+
+
+def _names_a_directory(ref: str, directories: set[str]) -> bool:
+    return ref.removesuffix("/") in directories
+
+
 @dataclass
 class Report:
     """Result of validating one guide's claims against a scanned repo-map.json.
@@ -627,6 +680,8 @@ def check(repo_map: dict[str, Any], md: str) -> Report:
     ``extract_claims(md).hard``:
 
     - resolves against any of the three sets -> fine, no report entry.
+    - else names a directory holding a scanned file and is not a citation ->
+      fine (a diagram node per package; see ``_directories``).
     - else matches ``_KNOWN_TOOL_TOKENS`` -> ``soft_flags`` (advisory: this
       tool's own sentinel or artifact names are real, meaningful things to
       write in a guide, but are not and never can be part of the scanned
@@ -648,7 +703,8 @@ def check(repo_map: dict[str, Any], md: str) -> Report:
     Every item in ``extract_claims(md).prose_backticks`` that does not
     resolve against any of the three sets is added to ``soft_flags`` (never
     ``hard_failures`` -- prose backticks are never hard-classified,
-    regardless of ``ignored_paths``).
+    regardless of ``ignored_paths``). A prose token that names a directory or
+    another name the map records (``_recorded_names``) is not flagged.
 
     Returns a :class:`Report` with ``ok`` set from ``hard_failures`` alone.
     """
@@ -656,6 +712,7 @@ def check(repo_map: dict[str, Any], md: str) -> Report:
     file_paths = {f["path"] for f in detail["files"]}
     module_map = build_module_map([f["path"] for f in detail["files"]])
     module_names = {m["name"] for m in detail["modules"]}
+    directories = _directories(file_paths)
 
     # A non-list ignored_paths (e.g. a bare string) would be frozenset()-ed
     # into a set of CHARACTERS downstream, silently downgrading any hard
@@ -678,6 +735,8 @@ def check(repo_map: dict[str, Any], md: str) -> Report:
 
     for ref in claims.hard:
         if _resolve_ref(ref, file_paths, module_map, module_names):
+            continue
+        if ref not in cited and _names_a_directory(ref, directories):
             continue
         if ref in _KNOWN_TOOL_TOKENS:
             soft_flags.append(f"advisory: '{ref}' is a tool artifact or sentinel, not part of the scanned set.")
@@ -702,8 +761,11 @@ def check(repo_map: dict[str, Any], md: str) -> Report:
             f"module, or import-graph symbol -- likely fabricated."
         )
 
+    recorded = _recorded_names(detail, file_paths)
     for token in claims.prose_backticks:
         if _resolve_ref(token, file_paths, module_map, module_names):
+            continue
+        if token in recorded or _names_a_directory(token, directories) or token.startswith("node:"):
             continue
         soft_flags.append(
             f"advisory: prose token '{token}' does not match any scanned file, module, or import-graph symbol."
