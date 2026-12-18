@@ -328,3 +328,116 @@ def test_pattern_needs_text_where_its_star_is():
 def test_imports_target_that_climbs_is_invalid_not_an_alias():
     """L4: Node requires ./ at the start of a local target."""
     assert _imports("#x", {"#x": "../x.ts"}, ["x.ts"]) == _UNRESOLVED
+
+
+# --- R14: a workspace package's own name leads to its entry file -------------
+#
+# Approved 2026-12-18 after a trial on a TypeScript workspace monorepo left 307
+# imports of the workspace's own packages unresolved, so its guide had almost
+# no cross-package graph.
+
+
+def _workspace(specifier, manifest, files, *, directory="packages/core", extra=None):
+    packages = {directory: {"name": "@acme/core", **manifest}, **(extra or {})}
+    context = build_context(["apps/web/a.ts", *files], packages)
+    return resolve_specifier("apps/web/a.ts", specifier, context)
+
+
+@pytest.mark.parametrize(
+    ("manifest", "files", "expected"),
+    [
+        ({"main": "./src/index.ts"}, ["packages/core/src/index.ts"], "packages/core/src/index.ts"),
+        ({"main": "src/index.ts"}, ["packages/core/src/index.ts"], "packages/core/src/index.ts"),
+        (
+            {"types": "./src/index.ts", "main": "./src/other.ts"},
+            ["packages/core/src/index.ts"],
+            "packages/core/src/index.ts",
+        ),
+        ({"module": "./src/esm.ts", "main": "./src/cjs.ts"}, ["packages/core/src/esm.ts"], "packages/core/src/esm.ts"),
+        (
+            {"main": "./lib/index.js"},
+            ["packages/core/lib/index.ts", "packages/core/lib/index.js"],
+            "packages/core/lib/index.ts",
+        ),
+        (
+            {"exports": "./src/index.ts", "main": "./src/old.ts"},
+            ["packages/core/src/index.ts"],
+            "packages/core/src/index.ts",
+        ),
+        ({"exports": {".": "./src/index.ts"}}, ["packages/core/src/index.ts"], "packages/core/src/index.ts"),
+        (
+            {"exports": {".": {"types": "./src/index.ts", "import": "./src/index.js"}}},
+            ["packages/core/src/index.ts"],
+            "packages/core/src/index.ts",
+        ),
+        (
+            {"exports": {".": {"import": "./src/i.ts", "default": "./src/d.ts"}}},
+            ["packages/core/src/i.ts"],
+            "packages/core/src/i.ts",
+        ),
+        ({"exports": {"default": "./src/index.ts"}}, ["packages/core/src/index.ts"], "packages/core/src/index.ts"),
+    ],
+)
+def test_workspace_package_name_resolves_to_its_entry_file(manifest, files, expected):
+    assert _workspace("@acme/core", manifest, files) == (expected, "resolved", "high", "")
+
+
+def test_workspace_entry_found_only_by_searching_is_low_confidence():
+    """Node takes main as written; bundlers and TypeScript go on to search."""
+    found = _workspace("@acme/core", {"main": "./src/index"}, ["packages/core/src/index.ts"])
+    assert found == ("packages/core/src/index.ts", "resolved", "low", "")
+
+
+@pytest.mark.parametrize(
+    ("manifest", "files"),
+    [
+        # The entry is build output that was not scanned. Its source is not
+        # guessed: nothing says src/index.ts is what dist/index.js was built from.
+        ({"main": "./dist/index.js", "types": "./dist/index.d.ts"}, ["packages/core/src/index.ts"]),
+        ({"exports": {".": {"types": "./dist/index.d.ts"}}, "main": "./src/index.ts"}, ["packages/core/src/index.ts"]),
+        # exports without "." makes the bare name unimportable in Node.
+        ({"exports": {"./auth": "./src/auth.ts"}, "main": "./src/index.ts"}, ["packages/core/src/index.ts"]),
+        # A condition holding another conditions object depends on the environment.
+        ({"exports": {".": {"types": {"x": "./src/index.ts"}}}}, ["packages/core/src/index.ts"]),
+        ({}, ["packages/core/index.ts"]),
+        ({"main": 3}, ["packages/core/src/index.ts"]),
+        ({"main": "../other/index.ts"}, ["packages/other/index.ts"]),
+        ({"main": "./node_modules/x/index.ts"}, ["packages/core/node_modules/x/index.ts"]),
+        ({"main": "/abs/index.ts"}, ["abs/index.ts"]),
+        ({"main": "./"}, ["packages/core/index.ts"]),
+        ({"main": "./" + "a" * 300 + ".ts"}, ["packages/core/" + "a" * 300 + ".ts"]),
+    ],
+)
+def test_workspace_entry_that_names_no_scanned_source_stays_unresolved(manifest, files):
+    assert _workspace("@acme/core", manifest, files) == (None, "unresolved", "low", "workspace")
+
+
+def test_workspace_subpath_is_not_resolved():
+    """R14: subpath exports stay unresolved in this version."""
+    found = _workspace(
+        "@acme/core/auth", {"main": "./src/index.ts"}, ["packages/core/src/index.ts", "packages/core/auth.ts"]
+    )
+    assert found == (None, "unresolved", "low", "workspace")
+
+
+def test_two_packages_with_one_name_are_not_resolved():
+    extra = {"packages/copy": {"name": "@acme/core", "main": "./src/index.ts"}}
+    files = ["packages/core/src/index.ts", "packages/copy/src/index.ts"]
+    assert _workspace("@acme/core", {"main": "./src/index.ts"}, files, extra=extra) == (
+        None,
+        "unresolved",
+        "low",
+        "workspace",
+    )
+
+
+def test_workspace_package_at_the_repository_root_resolves():
+    found = _workspace("@acme/core", {"main": "./src/index.ts"}, ["src/index.ts"], directory="")
+    assert found == ("src/index.ts", "resolved", "high", "")
+
+
+@pytest.mark.parametrize("specifier", ["npm:@acme/core", "npm:@acme/core@1.2.0"])
+def test_npm_prefixed_workspace_name_is_not_followed_to_the_local_package(specifier):
+    """npm:name names the registry package, so the workspace copy may not be it."""
+    found = _workspace(specifier, {"main": "./src/index.ts"}, ["packages/core/src/index.ts"])
+    assert found == (None, "unresolved", "low", "workspace")

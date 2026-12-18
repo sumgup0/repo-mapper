@@ -22,7 +22,7 @@ Nine required top-level fields.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | string | Version of the schema this map was produced against, e.g. `"1.1"`. Version 1.1 added `detail.packages`; older maps lack that key. |
+| `schema_version` | string | Version of the schema this map was produced against, e.g. `"1.2"`. Version 1.1 added `detail.packages`; older maps lack that key. Version 1.2 made each `modules[]` entry `{name, file_count}` instead of `{name, files}`. |
 | `repo_root` | string | Absolute, resolved path to the scanned repository root. |
 | `git_ref` | string | The ref this scan represents - **see the caveat below.** |
 | `generated_at` | string | ISO-8601 UTC timestamp stamped at scan time. |
@@ -260,8 +260,17 @@ order; TypeScript keeps them in source order.
   `#name` edge with `low` confidence was found by adding an extension, which a
   bundler does and Node does not. Relative imports may cross from one package to
   another.
+- An import of one of this repository's own packages by its bare name follows
+  that package's `exports["."]` (a string, or its first `types`, `import` or
+  `default` condition), else its first `types`, `module` or `main`, to a scanned
+  file. It is `resolved` with `high` confidence when the entry names the file
+  outright or through the `.js`-to-`.ts` mapping, and `low` when only an added
+  extension or `index` file finds it. An entry pointing at build output that was
+  not scanned (`./dist/index.js`) is not traced back to its source.
 - `unresolved` with `low` confidence is **not** the alarming kind. It is an import
-  of one of this repository's own packages, or of a build-tool alias such as
+  of one of this repository's own packages that could not be followed that way (a
+  subpath such as `@acme/core/auth`, an entry that is not a scanned file, `exports`
+  without `"."`, or a name two packages share), or of a build-tool alias such as
   `@/lib/x`, which this version does not follow. One warning counts both. Report
   them as a limit of the scan, apart from the `unresolved` ones with `high`
   confidence. `summary.edge_counts` adds the two together, so in a pruned map take
@@ -350,9 +359,11 @@ internal dependencies can exceed `--max-tokens` on its own.
 
 ### `modules[]`
 
-`{name, files}` - top-level module/package groupings of `files[]`. These are
-coarse first-path-segment buckets (`core`, `docs`, `.` for the root), **not**
-Python dotted module names. They resolve as oracle references but say very
+`{name, file_count}` - top-level module/package groupings of `files[]`. These
+are coarse first-path-segment buckets (`core`, `docs`, `.` for the root), **not**
+Python dotted module names. To list a module's files, filter `files[]` by first
+path segment; maps older than schema 1.2 carried `{name, files}` instead, which
+repeated every path in both tiers. They resolve as oracle references but say very
 little; use them for grouping labels, not for claims.
 
 Note the correlation: `modules[]` and `import_edges[]` shapes are linked through

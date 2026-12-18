@@ -85,6 +85,7 @@ class PackageSummary(NamedTuple):
     declared: frozenset[str]
     imports: _ImportTable | None
     oversized: bool
+    entry: str | None = None  # R14: the target its bare name leads to, as written
 
 
 # Directory ("" for the repository root) -> its package.json, parsed or
@@ -108,6 +109,8 @@ class ResolveContext(NamedTuple):
     packages: dict[str, PackageSummary | None]
     names: frozenset[str]
     declared: frozenset[str]
+    # Package name -> every directory whose package.json has that name (R14).
+    owners: dict[str, tuple[str, ...]]
 
 
 _UNRESOLVED = Resolution(None, "unresolved", "high")
@@ -129,6 +132,7 @@ def summarize_package(data: dict[str, Any] | PackageSummary | None) -> PackageSu
         declared=frozenset(name for names in declared for name in names if isinstance(name, str)),
         imports=table,
         oversized=table is None and isinstance(data.get("imports"), dict),
+        entry=_package_entry(data),
     )
 
 
@@ -138,7 +142,41 @@ def build_context(files: list[str], packages: Packages) -> ResolveContext:
     tables = {directory: summarize_package(data) for directory, data in packages.items()}
     names = frozenset(table.name for table in tables.values() if table is not None and table.name)
     declared = frozenset().union(*(table.declared for table in tables.values() if table is not None))
-    return ResolveContext(frozenset(files), tables, names, declared)
+    owners: dict[str, list[str]] = {}
+    for directory, table in sorted(tables.items()):
+        if table is not None and table.name:
+            owners.setdefault(table.name, []).append(directory)
+    return ResolveContext(
+        frozenset(files), tables, names, declared, {name: tuple(dirs) for name, dirs in owners.items()}
+    )
+
+
+# R14's order inside a conditions object for ".": what TypeScript reads first,
+# then what an ES module import uses, then the fallback.
+_ENTRY_CONDITIONS = ("types", "import", "default")
+_LEGACY_ENTRY_FIELDS = ("types", "module", "main")
+
+
+def _package_entry(data: dict[str, Any]) -> str | None:
+    """R14. The target a package's bare name leads to, or ``None`` when there is
+    none this version follows: ``exports["."]`` (a string, or the first of its
+    ``types``/``import``/``default`` conditions), else the first of ``types``,
+    ``module``, ``main``. ``exports`` without ``"."`` is ``None``: Node then
+    refuses the bare name, so falling back to ``main`` would draw an import that
+    cannot happen."""
+    exports = data.get("exports")
+    if exports is not None:
+        root = exports
+        if isinstance(exports, dict) and any(isinstance(key, str) and key.startswith(".") for key in exports):
+            root = exports.get(".")
+        if isinstance(root, dict):
+            root = next((root[key] for key in _ENTRY_CONDITIONS if key in root), None)
+        entry = root
+    else:
+        entry = next((data[key] for key in _LEGACY_ENTRY_FIELDS if key in data), None)
+    if not isinstance(entry, str) or len(entry) > _MAX_IMPORT_TARGET_LENGTH:
+        return None
+    return entry
 
 
 def _index_imports(imports: Any) -> _ImportTable | None:
@@ -208,9 +246,10 @@ def _resolve_relative(from_path: str, specifier: str, context: ResolveContext) -
     return Resolution(found, "resolved", "high") if found else _UNRESOLVED
 
 
-def _resolve_bare(specifier: str, context: ResolveContext) -> Resolution:
-    """R12, R19. Say what kind of thing a package specifier names. None of them
-    is followed to a file in this version."""
+def _resolve_bare(specifier: str, context: ResolveContext, *, follow_workspace: bool = True) -> Resolution:
+    """R12, R14, R19. Say what kind of thing a package specifier names. Only a
+    workspace package's bare name is followed to a file, and not when
+    ``follow_workspace`` is off."""
     scheme, colon, rest = specifier.partition(":")
     if colon and scheme in _RUNTIME_SCHEMES:
         return Resolution(None, "external", "high")
@@ -219,7 +258,8 @@ def _resolve_bare(specifier: str, context: ResolveContext) -> Resolution:
         # scoped name starts with @, so the version is after the second @.
         scope = "@" if rest.startswith("@") else ""
         name = scope + rest[len(scope) :].split("@")[0]
-        return _resolve_bare(name, context) if name.strip("@") else _UNRESOLVED
+        # The registry package may differ from the workspace copy of that name.
+        return _resolve_bare(name, context, follow_workspace=False) if name.strip("@") else _UNRESOLVED
     if colon and scheme == "jsr":
         return _UNRESOLVED  # a registry package.json cannot declare
     package = "/".join(specifier.split("/", 2)[: 2 if specifier.startswith("@") else 1])
@@ -228,10 +268,36 @@ def _resolve_bare(specifier: str, context: ResolveContext) -> Resolution:
     # Before the dependency check: a workspace package is usually declared as a
     # dependency too, but it is this repository's own code.
     if package in context.names:
-        return Resolution(None, "unresolved", "low", "workspace")
+        if specifier == package and follow_workspace:
+            return _resolve_workspace_entry(package, context)
+        return Resolution(None, "unresolved", "low", "workspace")  # subpaths: not in R14
     if not _PACKAGE_NAME_RE.fullmatch(package):
         return Resolution(None, "unresolved", "low", "alias")
     return Resolution(None, "third_party", "high") if package in context.declared else _UNRESOLVED
+
+
+def _resolve_workspace_entry(name: str, context: ResolveContext) -> Resolution:
+    """R14. Follow a workspace package's entry to a scanned file. Anything less
+    certain stays ``unresolved``/``low`` with the ``workspace`` reason, so the
+    run-level warning still counts it."""
+    unresolved = Resolution(None, "unresolved", "low", "workspace")
+    owners = context.owners.get(name, ())
+    if len(owners) != 1:
+        return unresolved  # two packages share the name, so which one is meant is unknown
+    package = context.packages.get(owners[0])
+    entry = package.entry if package is not None else None
+    if entry is None or entry.startswith(("/", "../")) or (entry.startswith(".") and not entry.startswith("./")):
+        return unresolved
+    relative = entry[2:] if entry.startswith("./") else entry
+    # The same segments R18 refuses, which also keeps the path in the package.
+    if not {"", ".", "..", "node_modules"}.isdisjoint(relative.split("/")):
+        return unresolved
+    path = _join(owners[0], relative)
+    found = _find_exact(path, context.files)
+    if found:
+        return Resolution(found, "resolved", "high")
+    found = _find_by_search(path, context.files)
+    return Resolution(found, "resolved", "low") if found else unresolved
 
 
 def _match_import_entry(specifier: str, table: _ImportTable) -> list[str]:

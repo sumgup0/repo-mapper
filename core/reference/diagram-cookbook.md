@@ -215,7 +215,12 @@ sequenceDiagram
 
 **What to encode.** Participants are the hard claims; use bare paths or dotted
 symbols for the ones that are real modules, and a descriptive alias (`as Client`)
-for actors outside the repository. Message text is scanned - `submit job` is
+for actors outside the repository. The oracle checks what a reader sees: the alias
+text of `participant A as pkg/api.py`, the name of a bare `participant pkg/api.py`,
+and any undeclared name a message uses (Mermaid creates that participant on first
+use). A path or dotted alias that does not resolve fails the build; a one-word
+alias such as `Client` draws an advisory, and a multi-word alias such as
+`HTTP client` is never checked. Message text is scanned - `submit job` is
 multi-word prose and never enters the checked set, whereas `enqueue(payload)`
 would contribute the bare word `payload` as an advisory-only token.
 

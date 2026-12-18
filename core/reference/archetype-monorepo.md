@@ -12,8 +12,9 @@ states only what differs.
 The defining constraint of this archetype: **inter-package edges are the thing a
 reader most wants and the thing v1 can least verify.** Only Python imports
 resolve across packages by name. TypeScript imports, when extracted at all, resolve
-only by relative path; one that names another package of the repository is
-recorded as `unresolved` with `low` confidence. Every other language's specifiers are not
+by relative path, and by a package's bare name when that package's entry is a
+scanned source file; a subpath, an entry pointing at unscanned build output, or a
+`tsconfig` alias is recorded as `unresolved` with `low` confidence. Every other language's specifiers are not
 extracted (absent from `import_edges[]`, with a run-level warning). Cargo workspaces are the
 exception at package level: `packages[]` holds their declared dependency graph.
 Everything below is shaped by that fact.
@@ -105,8 +106,8 @@ important and must name, explicitly:
 
 - Which languages had no import resolution at all (everything except Python, and
   TypeScript when `tool_versions` has `tree_sitter`).
-- Path aliases, workspace protocol specifiers, and barrel re-exports that were
-  never resolved.
+- Path aliases, workspace imports (subpaths, or packages whose entry is
+  unscanned build output), and barrel re-exports that were never resolved.
 - Any package whose internal structure was not read.
 
 The remaining anchors behave exactly as in the pipeline archetype.

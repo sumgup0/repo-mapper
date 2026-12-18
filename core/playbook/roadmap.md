@@ -167,6 +167,7 @@ oversights:
   guarantee the whole anti-hallucination stack rests on - for arrows nobody can
   trust. Multi-language resolution arrives
   through the optional-accelerator seam or not at all. TypeScript uses it for
-  relative and `#name` imports; following workspace packages and `tsconfig`
-  aliases is the deferred second half (phase B in
-  `docs/brainstorms/2026-08-18-ts-import-accelerator-requirements.md`).
+  relative and `#name` imports, and for a workspace package's bare name when its
+  entry is a scanned file (phase B's R14, 2026-12-18). Workspace subpaths and
+  `tsconfig` aliases (R15) are still deferred; see
+  `docs/brainstorms/2026-08-18-ts-import-accelerator-requirements.md`.

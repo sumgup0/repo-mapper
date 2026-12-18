@@ -41,7 +41,9 @@ Three extraction channels, each answering a different question:
   that isn't real is the failure mode this project prevents). Only
   bracketed/quoted node *label* content is inspected, not bare node ids or
   Mermaid's own syntax keywords -- see ``_MERMAID_LABEL_RE`` and
-  ``_MERMAID_KEYWORDS``.
+  ``_MERMAID_KEYWORDS``. In a ``sequenceDiagram`` the displayed participant
+  names are inspected too, since they carry no brackets -- see
+  ``_extract_sequence_participants``.
 - ``prose_backticks``: every back-ticked `` `token` `` appearing in ordinary
   prose, outside of citations and mermaid fences. These are informal,
   frequently non-referential (a prose author might backtick a concept name,
@@ -390,7 +392,82 @@ def _extract_mermaid_refs(mermaid_bodies: list[str]) -> list[str]:
                 continue
             if _looks_like_file_ref(label) or _looks_like_symbol_ref(label):
                 refs.append(label)
+        if _diagram_type(fence_body) == "sequencediagram":
+            for name in _extract_sequence_participants(fence_body):
+                if name and (_looks_like_file_ref(name) or _looks_like_symbol_ref(name)):
+                    refs.append(name)
     return refs
+
+
+# --- sequenceDiagram participants (trial finding T21, 2026-12-18) ----------
+#
+# A participant line has no brackets or quotes, so _MERMAID_LABEL_RE never
+# sees it: before this, a guide could name a nonexistent file as a
+# participant and pass with no flag, while the same path as a flowchart node
+# hard-failed. The cookbook calls participants "the hard claims".
+#
+# What is displayed is what is claimed, so the extracted token is the one a
+# reader sees: the alias text for "participant ID as TEXT", the name itself
+# for a bare "participant NAME", and the name itself for a participant that
+# is never declared but used in a message (Mermaid 11 creates it on first
+# use). Declared ids are plumbing, like flowchart node ids, and are skipped.
+# The usual _looks_like_file_ref/_looks_like_symbol_ref filter then applies,
+# so "as Gmail mailbox" never enters the checked set and "as Operator" is a
+# bare word that check() files as advisory.
+#
+# Mermaid 11.16 (core/assets/MERMAID_VERSION) is the grammar mirrored here:
+# "participant"/"actor", optionally after "create", and an optional
+# "@{...}" metadata block after the name. Arrows are its ten message
+# arrows, optionally followed by a "+"/"-" activation marker. A name that
+# itself contains an arrow-shaped run (e.g. "a-xb") splits where Mermaid's
+# own lexer would also misread it.
+_PARTICIPANT_RE = re.compile(r"^\s*(?:create\s+)?(?:participant|actor)\s+(.+?)\s*$")
+_PARTICIPANT_ALIAS_RE = re.compile(r"^(.+?)\s+as\s+(.+)$")
+_PARTICIPANT_METADATA_RE = re.compile(r"@\{.*\}$")
+_SEQUENCE_ARROW = r"(?:<<-->>|<<->>|-->>|->>|-->|->|--x|-x|--\)|-\))"
+_SEQUENCE_MESSAGE_RE = re.compile(r"^\s*(.+?)\s*" + _SEQUENCE_ARROW + r"\s*[+-]?\s*([^:]+?)\s*:")
+
+
+def _diagram_type(fence_body: str) -> str:
+    """Return the lowercased first keyword of a mermaid body, past frontmatter and comments."""
+    lines = fence_body.split("\n")
+    index = 0
+    if lines and lines[0].strip() == "---":
+        index = 1
+        while index < len(lines) and lines[index].strip() != "---":
+            index += 1
+        index += 1
+    for line in lines[index:]:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("%%"):
+            continue
+        return stripped.split()[0].lower()
+    return ""
+
+
+def _extract_sequence_participants(fence_body: str) -> list[str]:
+    """Return the displayed name of every participant in a sequenceDiagram body."""
+    declared_ids: set[str] = set()
+    displayed: list[str] = []
+    for line in fence_body.split("\n"):
+        declaration = _PARTICIPANT_RE.match(line)
+        if declaration:
+            spec = declaration.group(1)
+            alias = _PARTICIPANT_ALIAS_RE.match(spec)
+            if alias:
+                declared_ids.add(_PARTICIPANT_METADATA_RE.sub("", alias.group(1)).strip())
+                displayed.append(alias.group(2).strip().strip('"'))
+            else:
+                name = _PARTICIPANT_METADATA_RE.sub("", spec).strip()
+                declared_ids.add(name)
+                displayed.append(name)
+            continue
+        message = _SEQUENCE_MESSAGE_RE.match(line)
+        if message:
+            for name in (message.group(1).strip(), message.group(2).strip()):
+                if name not in declared_ids:
+                    displayed.append(name)
+    return displayed
 
 
 def _extract_prose_backticks(outside_text: str) -> list[str]:

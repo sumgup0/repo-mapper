@@ -130,6 +130,24 @@ def test_own_packages_and_aliases_are_counted_in_one_warning(tmp_path):
     ]
 
 
+def test_workspace_package_with_a_scanned_entry_becomes_a_resolved_edge(tmp_path):
+    """R14 (2026-12-18). Only the import it cannot follow is left in the warning."""
+    files = {
+        "packages/core/package.json": '{"name": "@acme/core", "main": "./src/index.ts"}',
+        "packages/core/src/index.ts": "",
+        "packages/api/a.ts": 'import "@acme/core"; import "@acme/core/sub";',
+    }
+    detail = _detail(tmp_path, files)
+    edges = {edge["raw_specifier"]: edge for edge in _typescript(detail)}
+    assert edges["@acme/core"]["to_path"] == "packages/core/src/index.ts"
+    assert (edges["@acme/core"]["resolution"], edges["@acme/core"]["confidence"]) == ("resolved", "high")
+    assert (edges["@acme/core/sub"]["resolution"], edges["@acme/core/sub"]["confidence"]) == ("unresolved", "low")
+    assert detail["warnings"] == [
+        "typescript imports not resolved in this version: 1 naming a package of this repository, "
+        "0 using a build-tool alias"
+    ]
+
+
 def test_parse_errors_and_left_out_imports_are_stated_per_file(tmp_path):
     files = {"a.ts": 'import "./b"; SYNTAX ERROR', "b.ts": 'import "https://user:hunter2@example.com/x.js";'}
     detail = _detail(tmp_path, files)

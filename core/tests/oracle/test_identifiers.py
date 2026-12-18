@@ -258,3 +258,93 @@ def test_mermaid_opener_inside_a_python_fence_is_neither_rendered_nor_scanned():
     # text of the already-open fence, not a new fence.
     md = "```python\n```mermaid\n" + _MERMAID_BODY + "\n```\n```\n"
     assert _renderer_and_oracle_agree(md) is False
+
+
+# --- sequenceDiagram participants (trial finding T21, 2026-12-18) ----------
+#
+# A participant line carries no brackets or quotes, so the label regex never
+# saw it: a guide could name a nonexistent file as a participant and pass
+# with no flag, while the same path in a flowchart hard-failed. The cookbook
+# calls participants "the hard claims", so they are extracted here.
+
+
+def _seq(*lines: str) -> str:
+    return "```mermaid\nsequenceDiagram\n" + "\n".join(lines) + "\n```\n"
+
+
+def test_sequence_participant_alias_label_is_extracted_as_a_mermaid_ref():
+    c = extract_claims(_seq("  participant A as pkg/ghost.py", "  participant B as pkg/b.py", "  A->>B: call"))
+    assert "pkg/ghost.py" in c.mermaid_refs
+    assert "pkg/ghost.py" in c.hard
+
+
+def test_sequence_participant_alias_id_is_plumbing_not_a_claim():
+    c = extract_claims(_seq("  participant API as pkg/api.py", "  participant W as pkg/w.py", "  API->>W: go"))
+    assert "API" not in c.mermaid_refs
+    assert "W" not in c.mermaid_refs
+
+
+def test_bare_sequence_participant_is_extracted_as_a_mermaid_ref():
+    c = extract_claims(_seq("  participant pkg/ghost.py", "  participant pkg.worker"))
+    assert "pkg/ghost.py" in c.mermaid_refs
+    assert "pkg.worker" in c.mermaid_refs
+
+
+def test_sequence_actor_and_create_participant_are_extracted():
+    c = extract_claims(_seq("  actor U as pkg/user.py", "  create participant N as pkg/new.py", "  U->>N: make"))
+    assert "pkg/user.py" in c.mermaid_refs
+    assert "pkg/new.py" in c.mermaid_refs
+
+
+def test_multi_word_sequence_alias_never_enters_the_checked_set():
+    c = extract_claims(_seq("  participant GM as Gmail mailbox", "  participant OP as Operator", "  GM->>OP: mail"))
+    assert "Gmail mailbox" not in c.mermaid_refs
+    # A one-word alias is symbol-shaped, exactly like a one-word flowchart
+    # label: extracted, and check() files it as advisory if unresolved.
+    assert "Operator" in c.mermaid_refs
+
+
+def test_undeclared_sequence_participant_named_in_a_message_is_extracted():
+    # Mermaid creates a participant for any undeclared name a message uses
+    # and displays the name itself, so it is the same claim as a bare
+    # participant line.
+    c = extract_claims(_seq("  participant C as Client", "  C->>pkg/ghost.py: call", "  pkg/ghost.py-->>C: done"))
+    assert "pkg/ghost.py" in c.mermaid_refs
+    assert "C" not in c.mermaid_refs
+
+
+def test_sequence_message_with_activation_marker_extracts_the_target_name():
+    c = extract_claims(_seq("  pkg/a.py->>+pkg/b.py: call", "  pkg/b.py-->>-pkg/a.py: done"))
+    assert "pkg/a.py" in c.mermaid_refs
+    assert "pkg/b.py" in c.mermaid_refs
+
+
+def test_sequence_participant_with_metadata_block_extracts_the_bare_name():
+    c = extract_claims(_seq('  participant pkg/db.py@{ "type": "database" }'))
+    assert "pkg/db.py" in c.mermaid_refs
+    assert 'pkg/db.py@{ "type": "database" }' not in c.mermaid_refs
+
+
+def test_sequence_notes_and_blocks_contribute_no_participant_refs():
+    c = extract_claims(
+        _seq(
+            "  participant A as Alpha side",
+            "  participant B as Beta side",
+            "  Note over A,B: handshake",
+            "  loop every minute",
+            "  A->>B: ping",
+            "  end",
+        )
+    )
+    assert c.mermaid_refs == []
+
+
+def test_sequence_diagram_after_frontmatter_and_comments_is_still_recognized():
+    md = "```mermaid\n---\ntitle: Flow\n---\n%% a comment\nsequenceDiagram\n  participant A as pkg/ghost.py\n```\n"
+    c = extract_claims(md)
+    assert "pkg/ghost.py" in c.mermaid_refs
+
+
+def test_participant_shaped_line_in_a_flowchart_is_not_a_participant():
+    c = extract_claims("```mermaid\nflowchart TD\n  participant pkg/ghost.py\n```\n")
+    assert "pkg/ghost.py" not in c.mermaid_refs

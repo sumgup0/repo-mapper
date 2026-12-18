@@ -1,7 +1,7 @@
 ---
 date: 2026-08-18
 topic: ts-import-accelerator
-status: decided 2026-08-19 - phase A approved for planning; phase B deferred; amended 2026-12-17
+status: decided 2026-08-19 - phase A approved for planning; phase B deferred; amended 2026-12-17; R14 approved 2026-12-18
 ---
 
 # TypeScript import edges via an optional tree-sitter accelerator
@@ -17,6 +17,19 @@ from resolution (pure stdlib, against the scanned file list), so the resolver is
 the reusable seam and tree-sitter is only the specifier source.
 
 ---
+
+## Amendment, 2026-12-18
+
+- **R14 approved on its own.** An end-to-end trial on the acceptance workspace
+  left 307 imports of its own packages unresolved, so the guide had almost no
+  cross-package graph. R14 is implemented; R15 stays deferred. Rulings made while
+  implementing it: `exports` present without a `"."` key leads nowhere (Node
+  refuses the bare name, so `main` is not used as a fallback); the order inside a
+  `"."` conditions object is `types`, `import`, `default`; a `main` written
+  without `./` is relative to the package; an entry found only by adding an
+  extension or `index` is `resolved`/`low`, as in R18; a name two scanned
+  packages share is not resolved; an entry naming unscanned build output is not
+  traced to its source.
 
 ## Amendments, 2026-12-17
 

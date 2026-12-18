@@ -260,13 +260,18 @@ def _module_name_for(relpath: str) -> str:
 def _build_modules(files: list[str]) -> list[dict[str, Any]]:
     """Group ``files`` into top-level module buckets (see ``_module_name_for``).
 
-    Returns ``[{"name": module_name, "files": [sorted paths]}, ...]`` sorted
-    by module name, each file list itself sorted.
+    Returns ``[{"name": module_name, "file_count": n}, ...]`` sorted by module
+    name. The paths themselves are not repeated: ``files[]`` already lists
+    every one, and a file's module is its first path segment. Until schema
+    1.2 each bucket listed its paths, and on a 4,259-file monorepo that cost
+    about 101k tokens in each tier, most of the default budget for the
+    summary alone (trial, 2026-12-18).
     """
-    buckets: dict[str, list[str]] = {}
+    counts: dict[str, int] = {}
     for relpath in files:
-        buckets.setdefault(_module_name_for(relpath), []).append(relpath)
-    return [{"name": name, "files": sorted(buckets[name])} for name in sorted(buckets)]
+        name = _module_name_for(relpath)
+        counts[name] = counts.get(name, 0) + 1
+    return [{"name": name, "file_count": counts[name]} for name in sorted(counts)]
 
 
 def _is_config_path(relpath: str, config_file_paths: Any) -> bool:
@@ -487,7 +492,7 @@ def summarize(detail: dict[str, Any]) -> dict[str, Any]:
     language/LOC counts, edge counts, stub count"):
 
     - ``modules``: the same ``modules[]`` grouping ``build_detail`` computed
-      (module name + its file list) -- an agent can see the repo's
+      (module name + its file count) -- an agent can see the repo's
       top-level subsystems without loading ``files[]``.
     - ``entrypoints``: ``detail["entrypoints"]`` unchanged -- already compact
       (``{path, kind, evidence}`` per entry, no per-file minutiae to strip).

@@ -172,9 +172,20 @@ def test_build_detail_modules_grouped_and_nonempty(tmp_path):
     detail = build_detail(root, "HEAD")
     assert len(detail["modules"]) > 0
     for module in detail["modules"]:
-        assert "name" in module
-        assert "files" in module
-        assert isinstance(module["files"], list)
+        assert set(module) == {"name", "file_count"}
+        assert isinstance(module["file_count"], int)
+
+
+def test_build_detail_modules_count_files_without_repeating_their_paths(tmp_path):
+    """Trial on a 4,259-file monorepo (2026-12-18): listing every path in
+    modules[] repeated files[] in both tiers, about 101k tokens each, so the
+    summary tier alone used most of the default budget."""
+    root = _mkrepo(tmp_path)
+    detail = build_detail(root, "HEAD")
+    by_name = {module["name"]: module["file_count"] for module in detail["modules"]}
+    assert sum(by_name.values()) == len(detail["files"])
+    assert by_name["pkg"] == sum(1 for f in detail["files"] if f["path"].startswith("pkg/"))
+    assert [module["name"] for module in detail["modules"]] == sorted(by_name)
 
 
 def test_build_detail_lists_are_sorted_deterministically(tmp_path):
