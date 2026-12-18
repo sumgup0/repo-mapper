@@ -66,7 +66,10 @@ _NON_PYTHON_SOURCE_LANGUAGES = frozenset(
 # contains non-Python source (see _NON_PYTHON_SOURCE_LANGUAGES): those files
 # are never processed for import edges at all in v1 (C4 -- Python-only
 # resolved graph), so this makes the omission explicit rather than silent.
-_CROSS_LANGUAGE_SCOPE_WARNING = "cross-language import resolution not implemented (python only, v1 scope)"
+_CROSS_LANGUAGE_SCOPE_WARNING = (
+    "cross-language import resolution not implemented: import edges come only from Python, "
+    "and from TypeScript when its optional parser runs"
+)
 
 
 def _stdlib_module_names() -> frozenset:
