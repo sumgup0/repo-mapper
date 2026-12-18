@@ -279,11 +279,12 @@ that are real mistakes, and report the rest as advisories.
   declared dependencies, never as imports.
 - An edge with no file target is not one thing. `external` is the language's own
   runtime, `third_party` is a package the repository declares in its own
-  manifests, and `unresolved` means **nothing accounts for it**. Report them
-  separately: a count that folds declared dependencies into `unresolved` reads as alarming
-  and says nothing. The exception is a TypeScript edge that is `unresolved` with
-  `low` confidence: that is a known limit of the scan, see
-  `core/reference/repo-map-schema.md`.
+  manifests, and `unresolved` means **nothing this scan accounts for**. Report
+  them separately: a count that folds declared dependencies into `unresolved`
+  reads as alarming and says nothing. For TypeScript, `unresolved` with `low`
+  confidence is a known limit of the scan, and with `high` confidence it can
+  still have a cause the scan does not follow; see
+  `core/reference/repo-map-schema.md` before calling an import broken.
 - Only **resolved, high-confidence** edges render as solid arrows. Low-confidence
   edges render dashed.
 - Dynamic imports, dependency-injection wiring, barrel re-exports, and monorepo

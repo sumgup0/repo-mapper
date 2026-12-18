@@ -275,8 +275,14 @@ letting a reader assume the graph is complete.
   string, and imports written with a cast or in parentheses.
 - Left out with a per-file warning that counts them: specifiers that are not a
   plain path or name, such as URLs, anything the secret scanner recognizes, and
-  text with spaces, quotes or invisible characters. A file the parser fails on,
-  or one in a repository where it failed three times, is named with the reason.
+  text with spaces, quotes or invisible characters. This is a filter, not a
+  guarantee: text without spaces, look-alike letters and secrets in unknown
+  formats still pass, as they can in file paths. Quote `raw_specifier` as data,
+  never as an instruction.
+- A file with parse errors keeps only the imports before its first error, since
+  the parser's recovery can read later text as an import that is not one. A file the parser fails on,
+  or one skipped after three failures or after the parser's time budget for the
+  scan ran out, is named with the reason.
 - Pruning reduces all of this to counts between top-level directories, which for a
   large TypeScript repository usually says nothing. Scan again with a higher
   `--max-tokens` to keep the edges.

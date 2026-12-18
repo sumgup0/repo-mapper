@@ -84,9 +84,9 @@ outside the tested range, tell the user before Gate A and give them the choice.
 Say nothing when it was turned off with `--no-accelerators` or is not used on
 this platform. State it plainly: installing
 `"tree-sitter>=0.26,<0.28" "tree-sitter-typescript>=0.23,<0.24"` into the Python
-that runs the scan adds TypeScript import edges on the next scan. It needs Python
-Windows or Linux, other versions are ignored with a warning,
-and it covers `.ts` and `.tsx` files only. Do not install it yourself, and go on without it if they
+that runs the scan adds TypeScript import edges on the next scan. It works on
+Windows and Linux, not macOS; other versions are ignored with a warning; and it
+covers `.ts` and `.tsx` files only. Do not install it yourself, and go on without it if they
 decline.
 
 ---

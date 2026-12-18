@@ -22,7 +22,7 @@ select = ["B", "C4", "E", "F", "I", "RUF", "SIM", "UP"]
 # point: it catches APIs newer than the oldest Python the plugin supports.
 [tool.mypy]
 # Optional at run time and absent from most development environments.
-# ts_accelerator.py is the only module that imports them.
+# core/repomapper/worker/ts_worker.py is the only module that imports them.
 [[tool.mypy.overrides]]
 module = ["tree_sitter", "tree_sitter_typescript"]
 ignore_missing_imports = true

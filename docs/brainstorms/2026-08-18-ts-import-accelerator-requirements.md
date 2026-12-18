@@ -226,7 +226,10 @@ declined, and a real parser removes it.
   space, a backslash or any character that is not printable, contains `//`, or
   has a colon anywhere but after a known module prefix such as `node:` or
   `virtual:`, contains anything the secret scanner recognizes, or uses quotes,
-  angle brackets or characters outside ASCII other than letters and digits. The file gets one warning with the number left out, and the warning does
+  angle brackets or characters outside ASCII other than letters and digits.
+  Accepted limit (owner, 2026-12-17): text without spaces, look-alike letters and
+  secrets in formats the scanner does not know still pass, as they can in file
+  paths. The file gets one warning with the number left out, and the warning does
   not quote them. This limits R8's "exactly as written".
 - R13. Case matters: the file list is exact-case and a specifier that differs
   only in case is `unresolved` (it would fail on a case-sensitive host anyway).

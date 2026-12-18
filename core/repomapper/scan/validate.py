@@ -342,9 +342,9 @@ def _validate_truncation_conditional_array(
       required-subset check, NOT exact-match.** ``parse_manifest()``'s real
       output legitimately carries extra keys beyond the four "full" keys on
       degraded manifests: a malformed ``package.json``/``pom.xml`` sets
-      ``warnings``; the ``tomllib``-absent TOML fallback sets both
-      ``confidence: "low"`` and ``warnings`` (see ``manifests.py``,
-      ``toml_manifests.py``). An earlier version of this function used
+      ``warnings``; maps from before 2026-12-17 may also carry both
+      ``confidence: "low"`` and ``warnings`` from a TOML fallback for Python
+      without ``tomllib``, since removed (see ``manifests.py``). An earlier version of this function used
       exact-match on BOTH sides and was verified, by direct reproduction, to
       wrongly REJECT any map containing such a manifest with
       ``truncation_applied=False`` -- i.e. it broke the CLI for any repo
