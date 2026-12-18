@@ -148,6 +148,11 @@ advisory.
 `dist`, ...) draw an advisory rather than a failure - the scanner deliberately
 never walked there.
 
+**7. A slashed label naming a real directory passes** (`A[packages/db]`) when a
+scanned file sits under it, so a monorepo can draw one node per package. A
+directory never satisfies a citation, and a dependency name (`@acme/core`) is
+not a directory: draw the package's directory instead.
+
 **Summary of what breaks a build:** an unresolved citation (any shape), or an
 unresolved **dotted or slashed** diagram label. Everything else in the diagram
 channel is advisory.
