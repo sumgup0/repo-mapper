@@ -260,8 +260,17 @@ order; TypeScript keeps them in source order.
   `#name` edge with `low` confidence was found by adding an extension, which a
   bundler does and Node does not. Relative imports may cross from one package to
   another.
+- An import of one of this repository's own packages by its bare name follows
+  that package's `exports["."]` (a string, or its first `types`, `import` or
+  `default` condition), else its first `types`, `module` or `main`, to a scanned
+  file. It is `resolved` with `high` confidence when the entry names the file
+  outright or through the `.js`-to-`.ts` mapping, and `low` when only an added
+  extension or `index` file finds it. An entry pointing at build output that was
+  not scanned (`./dist/index.js`) is not traced back to its source.
 - `unresolved` with `low` confidence is **not** the alarming kind. It is an import
-  of one of this repository's own packages, or of a build-tool alias such as
+  of one of this repository's own packages that could not be followed that way (a
+  subpath such as `@acme/core/auth`, an entry that is not a scanned file, `exports`
+  without `"."`, or a name two packages share), or of a build-tool alias such as
   `@/lib/x`, which this version does not follow. One warning counts both. Report
   them as a limit of the scan, apart from the `unresolved` ones with `high`
   confidence. `summary.edge_counts` adds the two together, so in a pruned map take
