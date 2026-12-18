@@ -16,7 +16,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from .fsutil import MAX_READ_BYTES, StrPath, is_binary
+from .fsutil import MAX_EDGES_PER_FILE, MAX_READ_BYTES, StrPath, edges_left_out_warning, is_binary
 from .languages import detect_language
 from .npm import read_package_json
 from .ts_accelerator import ExtractionFailed, TsAccelerator
@@ -38,7 +38,8 @@ def extract_ts_edges(
         unavailable: Why there is no accelerator. Used only in the warning.
 
     Edges have the same shape as Python ones, one per import statement (R8), and
-    are sorted by ``(from_path, raw_specifier)``.
+    are sorted by ``(from_path, raw_specifier)``. A file keeps at most
+    ``MAX_EDGES_PER_FILE`` of them; a warning counts the rest.
     """
     root_path = Path(root)
     lowered = [path.lower() for path in files]
@@ -79,7 +80,9 @@ def extract_ts_edges(
                 f"{path}: {found.left_out} typescript import(s) left out because the specifier "
                 "is not a plain path or name"
             )
-        for specifier in found.specifiers:
+        if len(found.specifiers) > MAX_EDGES_PER_FILE:
+            warnings.append(edges_left_out_warning(path, len(found.specifiers) - MAX_EDGES_PER_FILE))
+        for specifier in found.specifiers[:MAX_EDGES_PER_FILE]:
             target = resolve_specifier(path, specifier, context)
             reasons[target.reason] += 1
             edges.append(

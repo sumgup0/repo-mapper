@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from repomapper.scan.assemble import build_detail, build_map
+from repomapper.scan.fsutil import MAX_EDGES_PER_FILE
 from repomapper.scan.imports_ts import extract_ts_edges
 from repomapper.scan.ts_accelerator import Extraction, ExtractionFailed, TsAccelerator, detect_ts_accelerator
 
@@ -381,3 +382,10 @@ def test_package_json_cannot_pass_itself_off_as_a_summary(tmp_path, key):
     once marked a summary let one line of JSON stop the scan."""
     files = {"package.json": f'{{"{key}": true, "name": "x"}}', "a.ts": 'import "./b";', "b.ts": ""}
     assert [edge["to_path"] for edge in _typescript(_detail(tmp_path, files))] == ["b.ts"]
+
+
+def test_edges_past_the_per_file_limit_are_left_out_and_counted(tmp_path):
+    source = 'import "./b";\n' * MAX_EDGES_PER_FILE + 'import "./c";\n' * 2
+    detail = _detail(tmp_path, {"a.ts": source, "b.ts": "", "c.ts": ""})
+    assert [edge["raw_specifier"] for edge in _typescript(detail)] == ["./b"] * MAX_EDGES_PER_FILE
+    assert f"a.ts: 2 imports left out, over the limit of {MAX_EDGES_PER_FILE} per file" in detail["warnings"]

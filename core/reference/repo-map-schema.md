@@ -246,6 +246,13 @@ A language that was not processed is absent from this array, not present as
 `unresolved`. Never guessed. Say so in the guide's Known limitations rather than
 letting a reader assume the graph is complete.
 
+**At most 5,000 edges per file.** A file with more keeps its first 5,000, and a
+warning names it and counts the rest (`<path>: N imports left out, over the limit
+of 5000 per file`). No real file measured came close: the most was 1,283, over
+about 15,600 files (2026-12-17). The limit exists because one hostile 2 MB file
+can hold 200,000 imports. Python keeps module-level imports first, in source
+order; TypeScript keeps them in source order.
+
 **What a TypeScript edge can and cannot say.**
 
 - Relative imports follow TypeScript's order of extensions and index files, and

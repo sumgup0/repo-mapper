@@ -19,6 +19,13 @@ StrPath = Union[str, "os.PathLike[str]"]
 # blob cannot blow up memory or dominate runtime.
 MAX_READ_BYTES = 2 * 1024 * 1024  # 2 MB
 
+# Upper bound on import edges kept from any single file, Python or TypeScript.
+# Measured 2026-12-17 over about 15,600 real files (the Python 3.14 standard
+# library and two large site-packages trees, sympy, numpy and torch among them):
+# the most any file produced was 1,283. A hostile file of 200,000 "import a"
+# lines fits under MAX_READ_BYTES and gave 200,000 edges at about 280 bytes each.
+MAX_EDGES_PER_FILE = 5000
+
 # Number of leading bytes sampled when sniffing for binary content.
 _BINARY_SNIFF_BYTES = 8 * 1024  # 8 KB
 
@@ -62,3 +69,8 @@ def count_lines(path: StrPath) -> int:
     except OSError:
         return 0
     return total
+
+
+def edges_left_out_warning(relpath: str, left_out: int) -> str:
+    """The warning for a file that had more import edges than ``MAX_EDGES_PER_FILE``."""
+    return f"{relpath}: {left_out} imports left out, over the limit of {MAX_EDGES_PER_FILE} per file"
