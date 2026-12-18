@@ -418,3 +418,17 @@ def test_multiple_hard_failures_all_reported():
     joined = " ".join(report.hard_failures)
     assert "core/missing1.py" in joined
     assert "core/missing2.py" in joined
+
+
+def test_fabricated_sequence_participant_is_a_hard_failure():
+    # Trial finding T21 (2026-12-18): this passed with ok=True before
+    # participants were extracted.
+    repo_map = _hand_built_repo_map(files=[{"path": "pkg/real.py"}], modules=[{"name": "pkg"}])
+    md = (
+        "```mermaid\nsequenceDiagram\n"
+        "  participant R as pkg/real.py\n  participant G as pkg/ghost.py\n  R->>G: call\n```\n"
+    )
+    report = check(repo_map, md)
+    assert not report.ok
+    assert any("'pkg/ghost.py'" in failure for failure in report.hard_failures)
+    assert not any("'pkg/real.py'" in failure for failure in report.hard_failures)
