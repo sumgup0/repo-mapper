@@ -533,7 +533,10 @@ def _read_source_guarded(root: Path, relpath: str) -> str | None:
             raw = handle.read(MAX_READ_BYTES)
     except OSError:
         return None
-    return raw.decode("utf-8", "replace")
+    # A UTF-8 byte order mark is valid Python source (the interpreter skips it),
+    # but ast.parse given a str that still starts with U+FEFF calls it a syntax
+    # error. npm.py and toml_manifests.py strip it the same way.
+    return raw.decode("utf-8", "replace").removeprefix("\ufeff")
 
 
 def extract_edges(

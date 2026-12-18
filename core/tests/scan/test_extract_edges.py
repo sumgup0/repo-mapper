@@ -362,3 +362,12 @@ def test_binary_file_skipped_without_crash(tmp_path):
     files = ["weird.py"]
     edges, _warnings = _edges_for(tmp_path, files)
     assert edges == []
+
+
+def test_utf8_bom_file_is_parsed_and_its_imports_kept(tmp_path):
+    # Windows editors save with a UTF-8 byte order mark. Python itself runs
+    # such a file; ast.parse on a str that still starts with U+FEFF does not.
+    (tmp_path / "bom.py").write_bytes(b"\xef\xbb\xbfimport os\n")
+    edges, warnings = _edges_for(tmp_path, ["bom.py"])
+    assert [(e["from_path"], e["raw_specifier"], e["resolution"]) for e in edges] == [("bom.py", "os", "external")]
+    assert warnings == []
