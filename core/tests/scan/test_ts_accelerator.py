@@ -4,6 +4,7 @@ specifiers from one file's bytes."""
 from __future__ import annotations
 
 import os
+import sys
 import time
 from importlib.metadata import PackageNotFoundError
 
@@ -360,3 +361,53 @@ def test_comment_before_a_dynamic_import_argument_is_skipped(source):
 @requires_tree_sitter
 def test_dynamic_import_without_arguments_gives_nothing():
     assert _extract("import();").specifiers == []
+
+
+# --- Third review, 2026-12-17 ------------------------------------------------------
+
+
+@requires_tree_sitter
+def test_each_file_is_freed_before_the_next_is_parsed():
+    """M1: a valid 500 KB file fit a 200 MB worker alone, but failed every
+    second time while the previous file's tree was still held (2026-12-17)."""
+    extract = ts_accelerator.WorkerExtractor(
+        [sys.executable, str(ts_accelerator._WORKER_SCRIPT)],
+        memory_bytes=200 * 1024 * 1024,
+        seconds_per_file=30,
+        max_failures=9,
+        seconds_total=600,
+    )
+    source = b"a(b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z);\n" * 9000
+    try:
+        for _ in range(3):
+            extract(source, False)
+    finally:
+        extract.close()
+
+
+@requires_tree_sitter
+@pytest.mark.parametrize(
+    "source",
+    [
+        'const s = `abc\nimport x from "./ghost";\n',
+        'import "./a";\nconst = = ;\nimport "./ghost";\n',
+        'import "./a";\nfunction f( {\nimport "./ghost";\n',
+    ],
+    ids=["unclosed template", "statement error", "unclosed brace"],
+)
+def test_nothing_after_the_first_parse_error_is_trusted(source):
+    """L2: recovery after an error can read text as an import that is not one."""
+    found = _extract(source)
+    assert "./ghost" not in found.specifiers
+    assert found.has_errors is True
+    assert found.specifiers == (["./a"] if source.startswith("import") else [])
+
+
+def test_startup_check_failure_means_no_accelerator(monkeypatch, tmp_path):
+    """L8: the probe parse at startup is what turns a broken install into a
+    reason instead of a failure on every file."""
+    broken = tmp_path / "worker.py"
+    broken.write_text("import sys\nsys.exit(3)\n", encoding="utf-8")
+    _versions(monkeypatch)
+    monkeypatch.setattr(ts_accelerator, "_WORKER_SCRIPT", broken)
+    assert detect_ts_accelerator() == (None, "could not be loaded")

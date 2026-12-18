@@ -5,8 +5,11 @@ every interpreter, with or without tree-sitter."""
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import textwrap
+import time
+from pathlib import Path
 
 import pytest
 from repomapper.scan import ts_accelerator
@@ -30,6 +33,20 @@ _FAKE_WORKER = textwrap.dedent(
         if source.startswith(b"ALLOCATE"):
             hoard = bytearray(600 * 1024 * 1024)
             hoard[::4096] = b"x" * len(hoard[::4096])
+        if source.startswith(b"SLOW"):
+            time.sleep(0.4)
+        if source.startswith(b"NESTED"):
+            stdout.write(b"[" * 100000 + b"\\n")
+            stdout.flush()
+            continue
+        if source.startswith(b"STRINGLIST"):
+            stdout.write(b'{"specifiers": "./abc", "has_errors": false}\\n')
+            stdout.flush()
+            continue
+        if source.startswith(b"BADERRORS"):
+            stdout.write(b'{"specifiers": [], "has_errors": "yes"}\\n')
+            stdout.flush()
+            continue
         if source.startswith(b"GARBAGE"):
             stdout.write(b"not json\\n")
             stdout.flush()
@@ -47,7 +64,13 @@ def worker(tmp_path):
     script.write_text(_FAKE_WORKER, encoding="utf-8")
 
     def make(**limits):
-        settings = {"memory_bytes": 200 * 1024 * 1024, "seconds_per_file": 5, "max_failures": 3, **limits}
+        settings = {
+            "memory_bytes": 200 * 1024 * 1024,
+            "seconds_per_file": 5,
+            "max_failures": 3,
+            "seconds_total": 600,
+            **limits,
+        }
         return WorkerExtractor([sys.executable, str(script)], **settings)
 
     return make
@@ -95,7 +118,9 @@ def test_repeated_failures_stop_the_parser_for_the_rest_of_the_scan(worker):
 
 
 def test_worker_that_cannot_start_fails_cleanly(tmp_path):
-    extract = WorkerExtractor([str(tmp_path / "missing.exe")], memory_bytes=1 << 30, seconds_per_file=5, max_failures=3)
+    extract = WorkerExtractor(
+        [str(tmp_path / "missing.exe")], memory_bytes=1 << 30, seconds_per_file=5, max_failures=3, seconds_total=600
+    )
     with pytest.raises(ExtractionFailed, match=r"^the typescript parser failed$"):
         extract(b"./a", False)
     extract.close()
@@ -115,3 +140,74 @@ def test_platform_without_a_memory_limit_gets_no_parser(monkeypatch, platform):
     monkeypatch.setattr(ts_accelerator.sys, "platform", platform)
     accelerator, reason = ts_accelerator.detect_ts_accelerator()
     assert (accelerator, reason) == (None, f"not used on {platform}, which cannot limit the parser's memory")
+
+
+# --- Third review, 2026-12-17 ------------------------------------------------------
+
+
+def test_slow_files_use_up_a_time_budget_for_the_whole_scan(worker):
+    """M2: files that succeed slowly never count as failures, so without a
+    budget a hostile repository could make a scan take hours."""
+    extract = worker(seconds_total=1.0)
+    for _ in range(3):
+        extract(b"SLOW", False)
+    with pytest.raises(ExtractionFailed, match=r"^skipped: the typescript parser used its 1 seconds for this scan$"):
+        extract(b"./a", False)
+    extract.close()
+
+
+@pytest.mark.parametrize("source", [b"NESTED", b"STRINGLIST", b"BADERRORS"])
+def test_reply_of_the_wrong_shape_is_a_worker_failure(worker, source):
+    """L5: the worker is ours, but a broken install could still answer badly."""
+    extract = worker()
+    with pytest.raises(ExtractionFailed, match=r"^the typescript parser failed$"):
+        extract(source, False)
+    extract.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="job objects are Windows only")
+def test_worker_is_inside_the_memory_limit_from_its_first_instruction(worker, tmp_path):
+    """L6: a venv's python.exe is a launcher that starts the real interpreter as a
+    child, so the job has to be in place before the launcher runs at all."""
+    limit = ts_accelerator._ProcessMemoryLimit(200 * 1024 * 1024)
+    assert limit.popen_arguments()["creationflags"] & ts_accelerator._CREATE_SUSPENDED
+    extract = worker(memory_bytes=200 * 1024 * 1024)
+    with pytest.raises(ExtractionFailed):
+        extract(b"ALLOCATE", False)
+    assert extract(b"./a", False).specifiers == ["./a", "ts"]  # resumed, not left suspended
+    extract.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="job objects are Windows only")
+def test_worker_dies_when_the_scan_is_killed(tmp_path):
+    """The job is closed with the scan process, even if it is killed mid-file."""
+    script = tmp_path / "fake_worker.py"
+    script.write_text(_FAKE_WORKER, encoding="utf-8")
+    pid_file = tmp_path / "pid"
+    runner = tmp_path / "runner.py"
+    runner.write_text(
+        textwrap.dedent(
+            f"""
+            import sys, threading
+            sys.path.insert(0, {str(Path(__file__).resolve().parents[2])!r})
+            from repomapper.scan.ts_accelerator import WorkerExtractor
+            w = WorkerExtractor([sys.executable, {str(script)!r}], memory_bytes=1 << 30, seconds_per_file=60,
+                                max_failures=3, seconds_total=600)
+            w._running()
+            open({str(pid_file)!r}, "w").write(str(w.process.pid))
+            w(b"HANG", False)
+            """
+        ),
+        encoding="utf-8",
+    )
+    scan = subprocess.Popen([sys.executable, str(runner)])
+    for _ in range(100):
+        if pid_file.exists() and pid_file.read_text():
+            break
+        time.sleep(0.1)
+    worker_pid = int(pid_file.read_text())
+    scan.kill()
+    scan.wait()
+    time.sleep(1)
+    gone = subprocess.run(["tasklist", "/FI", f"PID eq {worker_pid}", "/NH"], capture_output=True, text=True)
+    assert str(worker_pid) not in gone.stdout

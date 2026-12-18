@@ -50,6 +50,10 @@ NODE_BUILTIN_SUBPATHS = frozenset(
     ]
 )  # fmt: skip
 
+# Prefixes of modules a JavaScript runtime provides itself, like node:.
+# virtual: and astro: name modules a build tool makes up, so they stay aliases.
+_RUNTIME_SCHEMES = frozenset({"bun", "cloudflare", "deno"})
+
 # What npm accepts as a package name, with an optional scope. A bare specifier
 # that does not start with one can only be an alias set up in a build tool.
 _PACKAGE_NAME_RE = re.compile(r"(?:@[A-Za-z0-9-][A-Za-z0-9._-]*/)?[A-Za-z0-9-][A-Za-z0-9._-]*")
@@ -87,8 +91,8 @@ class Resolution(NamedTuple):
 
 class ResolveContext(NamedTuple):
     files: frozenset[str]
-    # Directory -> {"imports": _ImportTable or None, "oversized": bool}, or None
-    # when its package.json could not be read. Nothing else of it is kept.
+    # Directory -> the output of summarize_package, or None when its
+    # package.json could not be read.
     packages: Packages
     names: frozenset[str]
     declared: frozenset[str]
@@ -97,24 +101,33 @@ class ResolveContext(NamedTuple):
 _UNRESOLVED = Resolution(None, "unresolved", "high")
 
 
+def summarize_package(data: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Keep only what resolution needs of one parsed ``package.json``.
+
+    Call it as soon as each file is parsed: a hostile one can be 2 MB that
+    parses into 50 MB, and identical copies cost nothing in git, so holding
+    them all at once could exhaust memory (review, 2026-12-17).
+    """
+    if data is None or "summary" in data:
+        return data
+    declared = [names for key in ("dependencies", "devDependencies") if isinstance(names := data.get(key), dict)]
+    table = _index_imports(data.get("imports"))
+    return {
+        "summary": True,
+        "name": data["name"] if isinstance(data.get("name"), str) else None,
+        "declared": frozenset(name for names in declared for name in names),
+        "imports": table,
+        "oversized": table is None and isinstance(data.get("imports"), dict),
+    }
+
+
 def build_context(files: list[str], packages: Packages) -> ResolveContext:
-    """Prepare what every lookup in one scan shares, keeping only what resolution
-    needs of each ``package.json``: they can be megabytes each."""
-    names: set[str] = set()
-    declared: set[str] = set()
-    tables: Packages = {}
-    for directory, data in packages.items():
-        if data is None:
-            tables[directory] = None
-            continue
-        if isinstance(data.get("name"), str):
-            names.add(data["name"])
-        for key in ("dependencies", "devDependencies"):
-            if isinstance(data.get(key), dict):
-                declared.update(data[key])
-        table = _index_imports(data.get("imports"))
-        tables[directory] = {"imports": table, "oversized": table is None and isinstance(data.get("imports"), dict)}
-    return ResolveContext(frozenset(files), tables, frozenset(names), frozenset(declared))
+    """Prepare what every lookup in one scan shares. ``packages`` may hold
+    parsed ``package.json`` files or the output of ``summarize_package``."""
+    tables = {directory: summarize_package(data) for directory, data in packages.items()}
+    names = frozenset(table["name"] for table in tables.values() if table is not None and table["name"])
+    declared = frozenset().union(*(table["declared"] for table in tables.values() if table is not None))
+    return ResolveContext(frozenset(files), tables, names, declared)
 
 
 def _index_imports(imports: Any) -> _ImportTable | None:
@@ -187,6 +200,17 @@ def _resolve_relative(from_path: str, specifier: str, context: ResolveContext) -
 def _resolve_bare(specifier: str, context: ResolveContext) -> Resolution:
     """R12, R19. Say what kind of thing a package specifier names. None of them
     is followed to a file in this version."""
+    scheme, colon, rest = specifier.partition(":")
+    if colon and scheme in _RUNTIME_SCHEMES:
+        return Resolution(None, "external", "high")
+    if colon and scheme == "npm":
+        # npm:name@version names a registry package, judged like a bare one. A
+        # scoped name starts with @, so the version is after the second @.
+        scope = "@" if rest.startswith("@") else ""
+        name = scope + rest[len(scope) :].split("@")[0]
+        return _resolve_bare(name, context) if name.strip("@") else _UNRESOLVED
+    if colon and scheme == "jsr":
+        return _UNRESOLVED  # a registry package.json cannot declare
     package = "/".join(specifier.split("/", 2)[: 2 if specifier.startswith("@") else 1])
     if specifier.startswith("node:") or specifier in NODE_BUILTINS or specifier in NODE_BUILTIN_SUBPATHS:
         return Resolution(None, "external", "high")
@@ -235,6 +259,8 @@ def _import_targets(entry: Any) -> list[str]:
 def _resolve_import_target(target: str, package_dir: str, context: ResolveContext) -> Resolution:
     if target.startswith("#"):
         return _UNRESOLVED  # Node does not follow one entry to another
+    if target.startswith(".") and not target.startswith("./"):
+        return _UNRESOLVED  # Node requires a local target to start with ./
     if not target.startswith("./"):
         return _resolve_bare(target, context)
     # Node refuses these segments, which also keeps the path in the package.
@@ -255,7 +281,11 @@ def _resolve_package_import(from_path: str, specifier: str, context: ResolveCont
     directory = posixpath.dirname(from_path)
     while directory and directory not in context.packages:
         directory = posixpath.dirname(directory)
-    table = (context.packages.get(directory) or {}).get("imports")
+    package = context.packages.get(directory)
+    if directory in context.packages and (package is None or package["oversized"]):
+        # The manifest was not read, so whether it defines this name is unknown.
+        return Resolution(None, "unresolved", "low")
+    table = (package or {}).get("imports")
     if table is None:
         return _UNRESOLVED
     results = {_resolve_import_target(target, directory, context) for target in _match_import_entry(specifier, table)}

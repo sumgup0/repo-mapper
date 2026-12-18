@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import unicodedata
 from collections.abc import Callable
 from importlib.metadata import version
@@ -106,6 +107,10 @@ _WORKER_SCRIPT = Path(__file__).resolve().parents[1] / "worker" / "ts_worker.py"
 _WORKER_MEMORY_BYTES = 1024 * 1024 * 1024
 _WORKER_SECONDS_PER_FILE = 10
 _WORKER_MAX_FAILURES = 3
+# Parser time for a whole scan. Files that are slow but succeed are not
+# failures: 2 MB of "type T=" took 4 seconds every time (2026-12-17), so
+# copies of it could keep a scan busy for hours. 619 real files took under 2.
+_WORKER_SECONDS_TOTAL = 300
 
 _FAILED = "the typescript parser failed"
 
@@ -121,19 +126,34 @@ class WorkerExtractor:
     ends it; it is also ended when this process exits.
     """
 
-    def __init__(self, command: list[str], *, memory_bytes: int, seconds_per_file: float, max_failures: int):
+    def __init__(
+        self,
+        command: list[str],
+        *,
+        memory_bytes: int,
+        seconds_per_file: float,
+        max_failures: int,
+        seconds_total: float,
+    ):
         self.command = command
         self.memory_bytes = memory_bytes
         self.seconds_per_file = seconds_per_file
         self.max_failures = max_failures
+        self.seconds_total = seconds_total
         self.failures = 0
+        self.seconds_used = 0.0
         self.process: subprocess.Popen[bytes] | None = None
         self._limit = _ProcessMemoryLimit(memory_bytes)
 
     def __call__(self, source: bytes, is_tsx: bool) -> Extraction:
         if self.failures >= self.max_failures:
             raise ExtractionFailed(f"skipped after {self.max_failures} failures of the typescript parser")
+        if self.seconds_used >= self.seconds_total:
+            raise ExtractionFailed(
+                f"skipped: the typescript parser used its {self.seconds_total:g} seconds for this scan"
+            )
         timed_out = threading.Event()
+        started = time.monotonic()
         try:
             process = self._running()
             assert process.stdin is not None and process.stdout is not None
@@ -150,9 +170,14 @@ class WorkerExtractor:
                 reply = json.loads(process.stdout.readline())
             finally:
                 timer.cancel()
-            specifiers = [item for item in reply["specifiers"] if isinstance(item, str)]
-            has_errors = reply["has_errors"] is True
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+                self.seconds_used += time.monotonic() - started
+            specifiers, has_errors = reply["specifiers"], reply["has_errors"]
+            if not isinstance(specifiers, list) or not all(isinstance(item, str) for item in specifiers):
+                raise ValueError("specifiers is not a list of strings")
+            if not isinstance(has_errors, bool):
+                raise ValueError("has_errors is not a boolean")
+        # RecursionError: json.loads on a deeply nested reply from a broken worker.
+        except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
             self.failures += 1
             self.close()
             seconds = f"{self.seconds_per_file:g}"
@@ -197,7 +222,10 @@ class _ProcessMemoryLimit:
 
     def popen_arguments(self) -> dict[str, Any]:
         if sys.platform == "win32":
-            return {}
+            # Suspended, so that it runs nothing before it is in the job. A venv's
+            # python.exe is a launcher that starts the real interpreter as a
+            # child, and that child must start inside the job too.
+            return {"creationflags": _CREATE_SUSPENDED}
         import resource
 
         def limit() -> None:
@@ -208,11 +236,10 @@ class _ProcessMemoryLimit:
     def apply(self, process: subprocess.Popen[bytes]) -> None:
         if sys.platform != "win32":
             return  # done by preexec_fn, before the worker runs any code
-        # The worker only allocates after it receives a file, so assigning it to
-        # the job just after it starts leaves no gap.
         if self._job is None:
             self._job = _windows_job(self.memory_bytes)
         _windows_assign(self._job, process.pid)
+        _windows_resume(process.pid)
 
 
 if sys.platform == "win32":
@@ -257,6 +284,30 @@ if sys.platform == "win32":
     _kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 
+    class _ThreadEntry(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ThreadID", wintypes.DWORD),
+            ("th32OwnerProcessID", wintypes.DWORD),
+            ("tpBasePri", ctypes.c_long),
+            ("tpDeltaPri", ctypes.c_long),
+            ("dwFlags", wintypes.DWORD),
+        ]
+
+    _kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    _kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    _kernel32.Thread32First.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ThreadEntry)]
+    _kernel32.Thread32Next.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ThreadEntry)]
+    _kernel32.OpenThread.restype = wintypes.HANDLE
+    _kernel32.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _kernel32.ResumeThread.restype = wintypes.DWORD
+    _kernel32.ResumeThread.argtypes = [wintypes.HANDLE]
+
+    _CREATE_SUSPENDED = 0x00000004
+    _SNAPSHOT_THREADS = 0x00000004
+    _THREAD_SUSPEND_RESUME = 0x0002
+    _INVALID_HANDLE = wintypes.HANDLE(-1).value
     _JOB_EXTENDED_LIMITS = 9
     _LIMIT_PROCESS_MEMORY = 0x100
     _LIMIT_KILL_ON_JOB_CLOSE = 0x2000
@@ -285,7 +336,37 @@ if sys.platform == "win32":
         finally:
             _kernel32.CloseHandle(handle)
 
+    def _windows_resume(pid: int) -> None:
+        """Resume the threads of a process started suspended. Popen does not keep
+        the main thread's handle, so they are found through a snapshot."""
+        snapshot = _kernel32.CreateToolhelp32Snapshot(_SNAPSHOT_THREADS, 0)
+        if snapshot in (None, _INVALID_HANDLE):
+            raise OSError(ctypes.get_last_error(), "CreateToolhelp32Snapshot failed")
+        resumed = 0
+        try:
+            entry = _ThreadEntry()
+            entry.dwSize = ctypes.sizeof(entry)
+            more = _kernel32.Thread32First(snapshot, ctypes.byref(entry))
+            while more:
+                if entry.th32OwnerProcessID == pid:
+                    thread = _kernel32.OpenThread(_THREAD_SUSPEND_RESUME, False, entry.th32ThreadID)
+                    if thread:
+                        try:
+                            if _kernel32.ResumeThread(thread) != 0xFFFFFFFF:
+                                resumed += 1
+                        finally:
+                            _kernel32.CloseHandle(thread)
+                more = _kernel32.Thread32Next(snapshot, ctypes.byref(entry))
+        finally:
+            _kernel32.CloseHandle(snapshot)
+        if not resumed:
+            raise OSError("no thread of the worker could be resumed")
+
 else:
+    _CREATE_SUSPENDED = 0
+
+    def _windows_resume(pid: int) -> None:
+        raise OSError("threads are resumed this way only on Windows")
 
     def _windows_job(memory_bytes: int) -> Any:
         raise OSError("job objects exist only on Windows")
@@ -325,6 +406,7 @@ def _load_extractor() -> Extractor:
         memory_bytes=_WORKER_MEMORY_BYTES,
         seconds_per_file=_WORKER_SECONDS_PER_FILE,
         max_failures=_WORKER_MAX_FAILURES,
+        seconds_total=_WORKER_SECONDS_TOTAL,
     )
     atexit.register(extractor.close)
     try:

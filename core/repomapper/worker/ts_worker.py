@@ -25,25 +25,32 @@ from typing import Any
 
 
 def walk_specifiers(root: Any) -> list[str]:
-    """Collect specifiers in source order by visiting every node once.
+    """Collect specifiers in source order by visiting every node once, keeping
+    only those before the first parse error. Recovery after an error can read
+    text, such as the inside of an unclosed template string, as an import that
+    is not one (review, 2026-12-17).
 
     Not a tree-sitter query: the time one takes grows with the square of the size
     of a malformed file, 31 seconds for 200 KB of open brackets (2026-12-17). Not
     recursion either, because the tree is as deep as the file wants it to be.
     """
     found = []
+    first_error = None
     cursor = root.walk()
     while True:
         node = cursor.node
-        if node.type in ("import_statement", "export_statement", "call_expression"):
+        if node.type == "ERROR" or node.is_missing:
+            if first_error is None or node.start_byte < first_error:
+                first_error = node.start_byte
+        elif node.type in ("import_statement", "export_statement", "call_expression"):
             specifier = _specifier_of(node)
             if specifier is not None:
-                found.append(specifier)
+                found.append((node.start_byte, specifier))
         if cursor.goto_first_child():
             continue
         while not cursor.goto_next_sibling():
             if not cursor.goto_parent():
-                return found
+                return [specifier for start, specifier in found if first_error is None or start < first_error]
 
 
 def _specifier_of(node: Any) -> str | None:
@@ -98,6 +105,9 @@ def main() -> None:
         reply = {"specifiers": walk_specifiers(root), "has_errors": root.has_error}
         stdout.write(json.dumps(reply).encode("ascii") + b"\n")
         stdout.flush()
+        # Before the next read: the memory limit covers the worker's whole life,
+        # and holding this tree while parsing the next file halved the budget.
+        del source, root, reply
 
 
 if __name__ == "__main__":

@@ -16,7 +16,10 @@ from repomapper.scan.imports_ts import extract_ts_edges
 from repomapper.scan.ts_accelerator import Extraction, ExtractionFailed, TsAccelerator, detect_ts_accelerator
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "build_repo_map.py"
-_GENERIC = "cross-language import resolution not implemented (python only, v1 scope)"
+_GENERIC = (
+    "cross-language import resolution not implemented: import edges come only from Python, "
+    "and from TypeScript when its optional parser runs"
+)
 _COMPONENTS = "imports inside single-file components (.svelte, .vue, .astro) not extracted"
 _HAS_ACCELERATOR = detect_ts_accelerator()[0] is not None
 if not _HAS_ACCELERATOR and os.environ.get("REPO_MAPPER_REQUIRE_ACCELERATOR"):
@@ -130,7 +133,7 @@ def test_parse_errors_and_left_out_imports_are_stated_per_file(tmp_path):
     files = {"a.ts": 'import "./b"; SYNTAX ERROR', "b.ts": 'import "https://user:hunter2@example.com/x.js";'}
     detail = _detail(tmp_path, files)
     assert detail["warnings"] == [
-        "a.ts: typescript parse errors, imports may be incomplete",
+        "a.ts: typescript parse errors, imports after the first one were left out",
         "b.ts: 1 typescript import(s) left out because the specifier is not a plain path or name",
     ]
     assert len(_typescript(detail)) == 1
@@ -174,7 +177,7 @@ def test_file_cut_off_at_the_read_limit_is_stated(tmp_path, monkeypatch):
     _write(tmp_path, {"a.ts": 'import "./b";\nimport "./c";', "b.ts": ""})
     edges, warnings = extract_ts_edges(tmp_path, ["a.ts", "b.ts"], _FAKE, "")
     assert [edge["raw_specifier"] for edge in edges] == ["./b"]
-    assert warnings == ["a.ts: typescript parse errors, imports may be incomplete"]
+    assert warnings == ["a.ts: typescript parse errors, imports after the first one were left out"]
 
 
 def test_only_tsx_files_use_the_tsx_grammar(tmp_path):
@@ -306,3 +309,67 @@ def test_broken_install_does_not_stop_a_scan(tmp_path):
     args = [sys.executable, str(_SCRIPT), str(tmp_path / "repo"), "--plain-dir", "--out", str(tmp_path / "m.json")]
     env = {**os.environ, "PYTHONPATH": str(tmp_path / "site")}
     assert subprocess.run(args, capture_output=True, timeout=60, env=env).returncode == 0
+
+
+# --- Third review, 2026-12-17 ------------------------------------------------------
+
+
+def test_package_json_files_are_not_all_held_in_memory_at_once(tmp_path):
+    """H1: identical copies cost nothing in git, so a small clone could hold
+    gigabytes of parsed manifests at the same moment."""
+    import tracemalloc
+
+    body = '{"x": [' + ", ".join(["{}"] * 100_000) + "]}"
+    _write(tmp_path, {"a.ts": 'import "./b";', **{f"p{i}/package.json": body for i in range(8)}})
+    files = ["a.ts", *(f"p{i}/package.json" for i in range(8))]
+    tracemalloc.start()
+    extract_ts_edges(tmp_path, files[:2], _FAKE, "")
+    one = tracemalloc.get_traced_memory()[1]
+    tracemalloc.reset_peak()
+    extract_ts_edges(tmp_path, files, _FAKE, "")
+    eight = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert eight < 2 * one
+
+
+def test_edges_are_sorted_whatever_the_file_order(tmp_path):
+    _write(tmp_path, {"b.ts": 'import "./a";', "a.ts": 'import "./b";'})
+    edges, _ = extract_ts_edges(tmp_path, ["b.ts", "a.ts"], _FAKE, "")
+    assert [edge["from_path"] for edge in edges] == ["a.ts", "b.ts"]
+
+
+def test_parser_never_sees_more_than_the_read_limit(tmp_path, monkeypatch):
+    seen = []
+
+    def extract(source, is_tsx):
+        seen.append(len(source))
+        return Extraction([], 0, False)
+
+    monkeypatch.setattr("repomapper.scan.imports_ts.MAX_READ_BYTES", 10)
+    _write(tmp_path, {"a.ts": "x" * 50})
+    extract_ts_edges(tmp_path, ["a.ts"], TsAccelerator({}, extract), "")
+    assert seen == [10]
+
+
+@pytest.mark.parametrize(
+    ("specifier", "expected"),
+    [
+        ("bun:test", ("external", "high")),
+        ("cloudflare:workers", ("external", "high")),
+        ("deno:x", ("external", "high")),
+        ("npm:zod", ("third_party", "high")),
+        ("npm:zod@^3.0.0", ("third_party", "high")),
+        ("npm:@scope/pkg@1", ("unresolved", "high")),
+        ("jsr:@std/path", ("unresolved", "high")),
+        ("virtual:icons", ("unresolved", "low")),
+    ],
+)
+def test_runtime_and_registry_prefixes_are_not_build_tool_aliases(tmp_path, specifier, expected):
+    """L4: only virtual: and astro: name modules a build tool makes up."""
+    files = {"package.json": '{"dependencies": {"zod": "3"}}', "a.ts": f'import "{specifier}";'}
+    detail = _detail(tmp_path, files)
+    assert [(edge["resolution"], edge["confidence"]) for edge in _typescript(detail)] == [expected]
+    aliases = 1 if specifier.startswith("virtual:") else 0
+    counted = [warning for warning in detail["warnings"] if "build-tool alias" in warning]
+    expected = "typescript imports not resolved in this version: 0 naming a package of this repository, 1 using"
+    assert [warning.startswith(expected) for warning in counted] == [True] * aliases

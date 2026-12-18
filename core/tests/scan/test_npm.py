@@ -43,3 +43,9 @@ def test_missing_or_binary_file_is_refused(tmp_path):
     (tmp_path / "package.json").write_bytes(b'{"a": "\x00"}')
     assert npm.read_package_json(tmp_path, "package.json") is None
     assert npm.read_package_json(tmp_path, "gone/package.json") is None
+
+
+def test_text_over_the_read_limit_is_refused_even_when_valid(monkeypatch):
+    monkeypatch.setattr(npm, "MAX_READ_BYTES", 10)
+    assert npm.parse_package_json('{"a": 100}') == {"a": 100}
+    assert npm.parse_package_json('{"a": 1000}') is None

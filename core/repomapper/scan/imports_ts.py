@@ -20,7 +20,7 @@ from .fsutil import MAX_READ_BYTES, StrPath, is_binary
 from .languages import detect_language
 from .npm import read_package_json
 from .ts_accelerator import ExtractionFailed, TsAccelerator
-from .ts_resolve import build_context, resolve_specifier
+from .ts_resolve import build_context, resolve_specifier, summarize_package
 
 _COMPONENT_SUFFIXES = (".svelte", ".vue", ".astro")
 _COMPONENT_WARNING = "imports inside single-file components (.svelte, .vue, .astro) not extracted"
@@ -52,9 +52,9 @@ def extract_ts_edges(
         return [], [f"typescript imports not extracted (tree-sitter accelerator {unavailable})", *warnings]
 
     manifests = [path for path in files if posixpath.basename(path) == "package.json"]
-    packages = {posixpath.dirname(path): read_package_json(root_path, path) for path in manifests}
+    # Summarized one at a time, so at most one parsed manifest is held at once.
+    packages = {posixpath.dirname(path): summarize_package(read_package_json(root_path, path)) for path in manifests}
     context = build_context(files, packages)
-    del packages  # build_context keeps only what it needs; the rest can be large
     for directory, table in sorted(context.packages.items()):
         if table is not None and table["oversized"]:
             manifest = posixpath.join(directory, "package.json")
@@ -73,7 +73,7 @@ def extract_ts_edges(
             warnings.append(f"{path}: {failure}, imports not extracted")
             continue
         if found.has_errors or len(source) > MAX_READ_BYTES:
-            warnings.append(f"{path}: typescript parse errors, imports may be incomplete")
+            warnings.append(f"{path}: typescript parse errors, imports after the first one were left out")
         if found.left_out:
             warnings.append(
                 f"{path}: {found.left_out} typescript import(s) left out because the specifier "

@@ -168,11 +168,15 @@ def test_imports_entry_that_settles_nothing_is_unresolved(imports, specifier, fi
     assert _imports(specifier, imports, files) == _UNRESOLVED
 
 
-@pytest.mark.parametrize("nearest", [{"name": "ui"}, None], ids=["no imports field", "unreadable"])
-def test_only_the_nearest_package_json_is_asked(nearest):
-    """Node stops there too. One further up must not answer for it."""
+@pytest.mark.parametrize(
+    ("nearest", "confidence"), [({"name": "ui"}, "high"), (None, "low")], ids=["no imports field", "unreadable"]
+)
+def test_only_the_nearest_package_json_is_asked(nearest, confidence):
+    """Node stops there too. One further up must not answer for it. An
+    unreadable one leaves the answer unknown, hence low confidence."""
     packages = {"": {"imports": {"#lib/*": "./src/lib/*"}}, "ui": nearest}
-    assert _resolve("#lib/b.ts", ["src/lib/b.ts"], from_path="ui/src/a.ts", packages=packages) == _UNRESOLVED
+    found = _resolve("#lib/b.ts", ["src/lib/b.ts"], from_path="ui/src/a.ts", packages=packages)
+    assert found == (None, "unresolved", confidence)
 
 
 def test_imports_field_without_any_package_json_is_unresolved():
@@ -187,7 +191,7 @@ def test_oversized_imports_fields_are_not_followed():
     for _ in range(20_000):
         nested = {"default": nested}
     files = ["ui/x/a.ts", "ui/d.ts"]
-    assert _imports("#p100/a.ts", many_patterns, files) == _UNRESOLVED
+    assert _imports("#p100/a.ts", many_patterns, files) == (None, "unresolved", "low")  # not read at all
     assert _imports("#d", many_branches, files) == _UNRESOLVED
     assert _imports("#d", {"#d": nested}, files) == _UNRESOLVED
     assert _imports("#s/a", {"#s/*": "./" + "*" * 199}, ["ui/" + "a" * 199]) == _UNRESOLVED
@@ -292,10 +296,35 @@ def test_imports_field_is_indexed_once_not_per_lookup():
 def test_context_keeps_only_what_resolution_needs():
     """M4: a package.json can be megabytes; the context should not hold it."""
     context = build_context(["a.ts"], {"": {"name": "a", "scripts": {"x": "y" * 1000}, "dependencies": {"z": "1"}}})
-    assert set(context.packages[""]) <= {"imports", "oversized"}
+    assert set(context.packages[""]) <= {"summary", "name", "declared", "imports", "oversized"}
     assert "scripts" not in repr(context)
 
 
 def test_oversized_imports_field_is_flagged_for_a_warning():
     context = build_context(["ui/a.ts"], {"ui": {"imports": {f"#p{i}/*": "./x/*" for i in range(101)}}})
     assert context.packages["ui"]["oversized"] is True
+
+
+# --- Third review, 2026-12-17 ------------------------------------------------------
+
+
+@pytest.mark.parametrize("nearest", [None, {"imports": {f"#k{i}": "./x.ts" for i in range(1001)}}])
+def test_hash_import_under_a_manifest_that_was_not_read_is_low_confidence(nearest):
+    """L3: not reading the manifest says nothing about the import."""
+    context = build_context(["ui/a.ts", "ui/x.ts"], {"ui": nearest})
+    assert resolve_specifier("ui/a.ts", "#k1", context) == (None, "unresolved", "low", "")
+
+
+def test_more_keys_than_the_limit_is_oversized():
+    context = build_context(["ui/a.ts"], {"ui": {"imports": {f"#k{i}": "./x.ts" for i in range(1001)}}})
+    assert context.packages["ui"]["oversized"] is True
+
+
+def test_pattern_needs_text_where_its_star_is():
+    """Node: #lib/ does not match #lib/*, which needs at least one character."""
+    assert _imports("#lib/", {"#lib/*": "./src/lib/*"}, ["ui/src/lib/index.ts", "ui/src/lib/.ts"]) == _UNRESOLVED
+
+
+def test_imports_target_that_climbs_is_invalid_not_an_alias():
+    """L4: Node requires ./ at the start of a local target."""
+    assert _imports("#x", {"#x": "../x.ts"}, ["x.ts"]) == _UNRESOLVED
