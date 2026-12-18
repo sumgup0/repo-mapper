@@ -246,6 +246,13 @@ A language that was not processed is absent from this array, not present as
 `unresolved`. Never guessed. Say so in the guide's Known limitations rather than
 letting a reader assume the graph is complete.
 
+**At most 5,000 edges per file.** A file with more keeps its first 5,000, and a
+warning names it and counts the rest (`<path>: N imports left out, over the limit
+of 5000 per file`). No real file measured came close: the most was 1,283, over
+about 15,600 files (2026-12-17). The limit exists because one hostile 2 MB file
+can hold 200,000 imports. Python keeps module-level imports first, in source
+order; TypeScript keeps them in source order.
+
 **What a TypeScript edge can and cannot say.**
 
 - Relative imports follow TypeScript's order of extensions and index files, and
@@ -384,3 +391,19 @@ Free-text degradation notes, folded from every scanner module's own warnings
 channel into one flat, sorted, deduplicated list. Every entry must surface in the
 guide's Known limitations and trust contract - this array is the scanner telling
 you exactly where it under-delivered.
+
+Most entries name one file: `<path>: <message>`. When more than 20 files share a
+message, only the first 3 by path keep their own line, and one more line counts
+the rest:
+
+```
+23 more files: syntax error, imports not extracted
+broken00.py: syntax error, imports not extracted
+broken01.py: syntax error, imports not extracted
+broken02.py: syntax error, imports not extracted
+```
+
+A message that starts with a count, such as `2 typescript import(s) left out
+...`, is grouped whatever the count, and the line for the rest gives their total.
+The other paths are not listed anywhere in the map. The count line sorts with the
+rest, so it need not sit next to its examples.

@@ -7,6 +7,7 @@ extractor, so a bug in either module_map construction or ast resolution would
 be caught end-to-end.
 """
 
+from repomapper.scan.fsutil import MAX_EDGES_PER_FILE
 from repomapper.scan.imports_py import build_module_map, extract_edges
 
 
@@ -362,3 +363,31 @@ def test_binary_file_skipped_without_crash(tmp_path):
     files = ["weird.py"]
     edges, _warnings = _edges_for(tmp_path, files)
     assert edges == []
+
+
+def test_utf8_bom_file_is_parsed_and_its_imports_kept(tmp_path):
+    # Windows editors save with a UTF-8 byte order mark. Python itself runs
+    # such a file; ast.parse on a str that still starts with U+FEFF does not.
+    (tmp_path / "bom.py").write_bytes(b"\xef\xbb\xbfimport os\n")
+    edges, warnings = _edges_for(tmp_path, ["bom.py"])
+    assert [(e["from_path"], e["raw_specifier"], e["resolution"]) for e in edges] == [("bom.py", "os", "external")]
+    assert warnings == []
+
+
+def test_edges_past_the_per_file_limit_are_left_out_and_counted(tmp_path):
+    # The limit counts edges, not statements: the last statement straddles it.
+    limit = MAX_EDGES_PER_FILE
+    _write(tmp_path, "many.py", "import a\n" * (limit - 1) + "from m import b, c, d\n")
+    _write(tmp_path, "few.py", "import os\n")
+    edges, warnings = _edges_for(tmp_path, ["few.py", "many.py"])
+    kept = [e["raw_specifier"] for e in edges if e["from_path"] == "many.py"]
+    assert kept == ["a"] * (limit - 1) + ["m.b"]
+    assert [e["raw_specifier"] for e in edges if e["from_path"] == "few.py"] == ["os"]
+    assert warnings == [f"many.py: 2 imports left out, over the limit of {limit} per file"]
+
+
+def test_a_file_at_the_per_file_limit_loses_nothing(tmp_path):
+    _write(tmp_path, "full.py", "import a\n" * MAX_EDGES_PER_FILE)
+    edges, warnings = _edges_for(tmp_path, ["full.py"])
+    assert len(edges) == MAX_EDGES_PER_FILE
+    assert warnings == []

@@ -21,7 +21,7 @@ import sys
 from pathlib import Path, PurePosixPath
 from typing import Any, Union
 
-from .fsutil import MAX_READ_BYTES, is_binary
+from .fsutil import MAX_EDGES_PER_FILE, MAX_READ_BYTES, edges_left_out_warning, is_binary
 from .languages import detect_language
 
 StrPath = Union[str, "os.PathLike[str]"]
@@ -428,6 +428,9 @@ class _EdgeCollector:
 
     Iterative, through ``ast.walk``: a recursive visitor overflows Python's
     recursion limit on a tree that is deep but still parses.
+
+    Keeps the first ``MAX_EDGES_PER_FILE`` edges in walk order (module-level
+    imports first, in source order) and counts the rest in ``left_out``.
     """
 
     def __init__(
@@ -443,6 +446,7 @@ class _EdgeCollector:
         self.third_party_names = third_party_names
         self.own_package = _importing_package(from_path)
         self.edges: list[dict[str, Any]] = []
+        self.left_out = 0
 
     def collect(self, tree: ast.AST) -> None:
         for node in ast.walk(tree):
@@ -458,6 +462,9 @@ class _EdgeCollector:
         resolution: str,
         confidence: str,
     ) -> None:
+        if len(self.edges) >= MAX_EDGES_PER_FILE:
+            self.left_out += 1
+            return
         self.edges.append(
             {
                 "from_path": self.from_path,
@@ -533,7 +540,10 @@ def _read_source_guarded(root: Path, relpath: str) -> str | None:
             raw = handle.read(MAX_READ_BYTES)
     except OSError:
         return None
-    return raw.decode("utf-8", "replace")
+    # A UTF-8 byte order mark is valid Python source (the interpreter skips it),
+    # but ast.parse given a str that still starts with U+FEFF calls it a syntax
+    # error. npm.py and toml_manifests.py strip it the same way.
+    return raw.decode("utf-8", "replace").removeprefix("\ufeff")
 
 
 def extract_edges(
@@ -552,6 +562,7 @@ def extract_edges(
     :class:`SyntaxError` on a single file is recorded as a warning and that
     file's edges are skipped — the whole run never aborts because one file in
     a large repo fails to parse (expected messiness, not a crash condition).
+    A file keeps at most ``MAX_EDGES_PER_FILE`` edges; a warning counts the rest.
 
     TypeScript has its own optional path (``imports_ts.py``), which states its
     own gaps. Other non-Python source files (JS/Go/Rust/Java/etc. — see
@@ -610,6 +621,8 @@ def extract_edges(
         collector = _EdgeCollector(relpath, module_map, stdlib_names, third_party_names)
         collector.collect(tree)
         edges.extend(collector.edges)
+        if collector.left_out:
+            warnings.append(edges_left_out_warning(relpath, collector.left_out))
 
     edges.sort(key=lambda edge: (edge["from_path"], edge["raw_specifier"]))
     return edges, warnings

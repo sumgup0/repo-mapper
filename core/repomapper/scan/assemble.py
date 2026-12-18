@@ -131,8 +131,79 @@ def _dedupe_sorted(items: list[str]) -> list[str]:
     return sorted(set(items))
 
 
+# Per-file warnings shared by many files are shortened (2026-12-17): a broken or
+# hostile repository can produce one per file, thousands in all. A message
+# shared by at most _COLLAPSE_ABOVE files keeps a line per file, as before.
+_COLLAPSE_ABOVE = 20
+_COLLAPSE_EXAMPLES = 3
+# The scanner's own messages contain at most one ": ", so a per-file warning's
+# path is found within two lookups from the right. Searching further would cost
+# time growing with the square of a hostile path's length: from the left, 10,000
+# paths of 4 KB made of ": " took 8.9 seconds (2026-12-17).
+_SPLIT_TRIES = 4
+# A leading number longer than this is not read as a count: int() refuses more
+# than 4300 digits, and no count the scanner writes comes near this many.
+_COUNT_DIGITS = 18
+
+
+def _split_path(warning: str, paths: set[str]) -> tuple[str, str] | None:
+    """``(path, message)`` for the longest scanned path ``warning`` starts with.
+
+    The path must be followed by ``": "``. It is looked up rather than cut at
+    a ``": "``, because a scanned repository chooses its own file names, and
+    the search runs from the right, because the message after the path is the
+    scanner's own text. Gives up after ``_SPLIT_TRIES`` lookups.
+    """
+    end = len(warning)
+    for _ in range(_SPLIT_TRIES):
+        index = warning.rfind(": ", 0, end)
+        if index == -1:
+            return None
+        if warning[:index] in paths:
+            return warning[:index], warning[index + 2 :]
+        end = index
+    return None
+
+
+def _collapse_repeated_warnings(warnings: list[str], files: list[str]) -> list[str]:
+    """Shorten per-file warnings that more than ``_COLLAPSE_ABOVE`` files share.
+
+    A per-file warning is ``"<scanned path>: <message>"``. Files are grouped by
+    message, with a leading count (``"3 typescript import(s) left out ..."``)
+    treated as variable. A group past the limit keeps the lines of its first
+    ``_COLLAPSE_EXAMPLES`` paths in sorted order, and one line counts the rest:
+    ``"<n> more files: <message>"``, its leading count, if any, being the sum
+    over those files. Every other warning is kept as it is. Returns a sorted,
+    deduplicated list.
+    """
+    paths = set(files)
+    kept: list[str] = []
+    groups: dict[tuple[bool, str], list[tuple[str, int, str]]] = {}
+    for warning in warnings:
+        split = _split_path(warning, paths)
+        if split is None:
+            kept.append(warning)
+            continue
+        path, message = split
+        head, _, rest = message.partition(" ")
+        counted = head.isascii() and head.isdigit() and len(head) <= _COUNT_DIGITS and bool(rest)
+        key = (True, rest) if counted else (False, message)
+        groups.setdefault(key, []).append((path, int(head) if counted else 0, warning))
+
+    for (counted, text), members in groups.items():
+        if len(members) <= _COLLAPSE_ABOVE:
+            kept.extend(warning for _, _, warning in members)
+            continue
+        members.sort()
+        shown, hidden = members[:_COLLAPSE_EXAMPLES], members[_COLLAPSE_EXAMPLES:]
+        kept.extend(warning for _, _, warning in shown)
+        message = f"{sum(count for _, count, _ in hidden)} {text}" if counted else text
+        kept.append(f"{len(hidden)} more files: {message}")
+    return _dedupe_sorted(kept)
+
+
 def _collect_warnings(
-    manifests: list[dict[str, Any]], edge_warnings: list[str], package_warnings: list[str]
+    manifests: list[dict[str, Any]], edge_warnings: list[str], package_warnings: list[str], files: list[str]
 ) -> list[str]:
     """Fold every M1-M4 warnings shape into one flat, deduped, sorted list.
 
@@ -150,12 +221,14 @@ def _collect_warnings(
       nothing to fold in from it -- not an omission, just nothing to collect.
 
     Identical strings across sources (or repeated within one) are
-    deduplicated; the result is sorted for deterministic output.
+    deduplicated; the result is sorted for deterministic output. Per-file
+    warnings that many of ``files`` share are shortened by
+    ``_collapse_repeated_warnings``.
     """
     collected: list[str] = [*edge_warnings, *package_warnings]
     for manifest in manifests:
         collected.extend(manifest.get("warnings", []))
-    return _dedupe_sorted(collected)
+    return _collapse_repeated_warnings(_dedupe_sorted(collected), files)
 
 
 def _module_name_for(relpath: str) -> str:
@@ -328,7 +401,7 @@ def build_detail(
             }
         )
 
-    warnings = _collect_warnings(manifests, [*edge_warnings, *ts_warnings], package_warnings)
+    warnings = _collect_warnings(manifests, [*edge_warnings, *ts_warnings], package_warnings, files)
 
     return {
         "files": sorted(file_records, key=lambda f: f["path"]),
