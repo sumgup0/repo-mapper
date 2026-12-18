@@ -56,7 +56,7 @@ def extract_ts_edges(
     packages = {posixpath.dirname(path): summarize_package(read_package_json(root_path, path)) for path in manifests}
     context = build_context(files, packages)
     for directory, table in sorted(context.packages.items()):
-        if table is not None and table["oversized"]:
+        if table is not None and table.oversized:
             manifest = posixpath.join(directory, "package.json")
             warnings.append(f"{manifest}: imports field too large to follow; its # imports are left unresolved")
 

@@ -373,3 +373,11 @@ def test_runtime_and_registry_prefixes_are_not_build_tool_aliases(tmp_path, spec
     counted = [warning for warning in detail["warnings"] if "build-tool alias" in warning]
     expected = "typescript imports not resolved in this version: 0 naming a package of this repository, 1 using"
     assert [warning.startswith(expected) for warning in counted] == [True] * aliases
+
+
+@pytest.mark.parametrize("key", ["summary", "declared", "oversized", "imports"])
+def test_package_json_cannot_pass_itself_off_as_a_summary(tmp_path, key):
+    """A scanned file is not trusted to say it is already reduced. A key that
+    once marked a summary let one line of JSON stop the scan."""
+    files = {"package.json": f'{{"{key}": true, "name": "x"}}', "a.ts": 'import "./b";', "b.ts": ""}
+    assert [edge["to_path"] for edge in _typescript(_detail(tmp_path, files))] == ["b.ts"]

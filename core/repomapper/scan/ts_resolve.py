@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+from collections.abc import Mapping
 from typing import Any, NamedTuple
 
 # TypeScript's own order: a file beats a directory's index, and .ts beats .tsx
@@ -67,10 +68,6 @@ _MAX_IMPORT_KEYS = 1000
 _MAX_IMPORT_BRANCHES = 20
 _MAX_IMPORT_TARGET_LENGTH = 200
 
-# Directory ("" for the repository root) -> its package.json, or None when that
-# file could not be read.
-Packages = dict[str, dict[str, Any] | None]
-
 
 class _ImportTable(NamedTuple):
     """One ``imports`` field, read once. Each entry keeps only the targets its
@@ -78,6 +75,21 @@ class _ImportTable(NamedTuple):
 
     exact: dict[str, tuple[str, ...]]
     patterns: tuple[tuple[str, str, tuple[str, ...]], ...]  # (before *, after *, targets), best first
+
+
+class PackageSummary(NamedTuple):
+    """What resolution needs of one ``package.json``. A type of its own, so that
+    no scanned file can pass for one (review, 2026-12-17)."""
+
+    name: str | None
+    declared: frozenset[str]
+    imports: _ImportTable | None
+    oversized: bool
+
+
+# Directory ("" for the repository root) -> its package.json, parsed or
+# summarized, or None when that file could not be read.
+Packages = Mapping[str, dict[str, Any] | PackageSummary | None]
 
 
 class Resolution(NamedTuple):
@@ -91,9 +103,9 @@ class Resolution(NamedTuple):
 
 class ResolveContext(NamedTuple):
     files: frozenset[str]
-    # Directory -> the output of summarize_package, or None when its
-    # package.json could not be read.
-    packages: Packages
+    # Directory -> its PackageSummary, or None when its package.json could not
+    # be read. Never the parsed file itself.
+    packages: dict[str, PackageSummary | None]
     names: frozenset[str]
     declared: frozenset[str]
 
@@ -101,32 +113,31 @@ class ResolveContext(NamedTuple):
 _UNRESOLVED = Resolution(None, "unresolved", "high")
 
 
-def summarize_package(data: dict[str, Any] | None) -> dict[str, Any] | None:
+def summarize_package(data: dict[str, Any] | PackageSummary | None) -> PackageSummary | None:
     """Keep only what resolution needs of one parsed ``package.json``.
 
     Call it as soon as each file is parsed: a hostile one can be 2 MB that
     parses into 50 MB, and identical copies cost nothing in git, so holding
     them all at once could exhaust memory (review, 2026-12-17).
     """
-    if data is None or "summary" in data:
+    if data is None or isinstance(data, PackageSummary):
         return data
     declared = [names for key in ("dependencies", "devDependencies") if isinstance(names := data.get(key), dict)]
     table = _index_imports(data.get("imports"))
-    return {
-        "summary": True,
-        "name": data["name"] if isinstance(data.get("name"), str) else None,
-        "declared": frozenset(name for names in declared for name in names),
-        "imports": table,
-        "oversized": table is None and isinstance(data.get("imports"), dict),
-    }
+    return PackageSummary(
+        name=data["name"] if isinstance(data.get("name"), str) else None,
+        declared=frozenset(name for names in declared for name in names if isinstance(name, str)),
+        imports=table,
+        oversized=table is None and isinstance(data.get("imports"), dict),
+    )
 
 
 def build_context(files: list[str], packages: Packages) -> ResolveContext:
     """Prepare what every lookup in one scan shares. ``packages`` may hold
     parsed ``package.json`` files or the output of ``summarize_package``."""
     tables = {directory: summarize_package(data) for directory, data in packages.items()}
-    names = frozenset(table["name"] for table in tables.values() if table is not None and table["name"])
-    declared = frozenset().union(*(table["declared"] for table in tables.values() if table is not None))
+    names = frozenset(table.name for table in tables.values() if table is not None and table.name)
+    declared = frozenset().union(*(table.declared for table in tables.values() if table is not None))
     return ResolveContext(frozenset(files), tables, names, declared)
 
 
@@ -282,10 +293,10 @@ def _resolve_package_import(from_path: str, specifier: str, context: ResolveCont
     while directory and directory not in context.packages:
         directory = posixpath.dirname(directory)
     package = context.packages.get(directory)
-    if directory in context.packages and (package is None or package["oversized"]):
+    if directory in context.packages and (package is None or package.oversized):
         # The manifest was not read, so whether it defines this name is unknown.
         return Resolution(None, "unresolved", "low")
-    table = (package or {}).get("imports")
+    table = package.imports if package is not None else None
     if table is None:
         return _UNRESOLVED
     results = {_resolve_import_target(target, directory, context) for target in _match_import_entry(specifier, table)}

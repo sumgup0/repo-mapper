@@ -4,7 +4,7 @@ and parsed ``package.json`` files alone."""
 from __future__ import annotations
 
 import pytest
-from repomapper.scan.ts_resolve import build_context, resolve_specifier
+from repomapper.scan.ts_resolve import PackageSummary, build_context, resolve_specifier
 
 
 def _resolve(specifier, files, *, from_path="src/a.ts", packages=None):
@@ -296,13 +296,13 @@ def test_imports_field_is_indexed_once_not_per_lookup():
 def test_context_keeps_only_what_resolution_needs():
     """M4: a package.json can be megabytes; the context should not hold it."""
     context = build_context(["a.ts"], {"": {"name": "a", "scripts": {"x": "y" * 1000}, "dependencies": {"z": "1"}}})
-    assert set(context.packages[""]) <= {"summary", "name", "declared", "imports", "oversized"}
+    assert context.packages[""] == PackageSummary(name="a", declared=frozenset({"z"}), imports=None, oversized=False)
     assert "scripts" not in repr(context)
 
 
 def test_oversized_imports_field_is_flagged_for_a_warning():
     context = build_context(["ui/a.ts"], {"ui": {"imports": {f"#p{i}/*": "./x/*" for i in range(101)}}})
-    assert context.packages["ui"]["oversized"] is True
+    assert context.packages["ui"].oversized is True
 
 
 # --- Third review, 2026-12-17 ------------------------------------------------------
@@ -317,7 +317,7 @@ def test_hash_import_under_a_manifest_that_was_not_read_is_low_confidence(neares
 
 def test_more_keys_than_the_limit_is_oversized():
     context = build_context(["ui/a.ts"], {"ui": {"imports": {f"#k{i}": "./x.ts" for i in range(1001)}}})
-    assert context.packages["ui"]["oversized"] is True
+    assert context.packages["ui"].oversized is True
 
 
 def test_pattern_needs_text_where_its_star_is():
