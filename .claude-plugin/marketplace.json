@@ -1,0 +1,21 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "repo-mapper",
+  "description": "Marketplace for the repo-mapper plugin",
+  "owner": {
+    "name": "sumgup0",
+    "url": "https://github.com/sumgup0"
+  },
+  "plugins": [
+    {
+      "name": "repo-mapper",
+      "description": "Generate a self-contained HTML architecture guide for any local repo at a git ref, grounded in a deterministic scan and honest about what is verified vs inferred.",
+      "author": {
+        "name": "sumgup0"
+      },
+      "source": "./",
+      "category": "development",
+      "homepage": "https://github.com/sumgup0/repo-mapper"
+    }
+  ]
+}
