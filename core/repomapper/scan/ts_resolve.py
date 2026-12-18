@@ -1,0 +1,317 @@
+"""Resolve TypeScript import specifiers, with the standard library only.
+
+Where the specifiers come from is not this module's concern (see
+``ts_accelerator.py``). It decides where one leads from two things already in
+hand: the scanned file list and the parsed ``package.json`` files. It opens
+nothing, so an import can never lead to something that was not scanned.
+
+Requirement numbers (R11, R12, ...) refer to
+``docs/brainstorms/2026-08-18-ts-import-accelerator-requirements.md``.
+"""
+
+from __future__ import annotations
+
+import posixpath
+import re
+from collections.abc import Mapping
+from typing import Any, NamedTuple
+
+# TypeScript's own order: a file beats a directory's index, and .ts beats .tsx
+# beats .d.ts.
+_EXTENSIONS = (".ts", ".tsx", ".d.ts")
+
+# In ES modules TypeScript imports are written with the extension of the
+# compiled file, so the source is looked for first.
+_SOURCE_EXTENSIONS = {
+    ".js": _EXTENSIONS,
+    ".jsx": (".tsx",),
+    ".mjs": (".mts",),
+    ".cjs": (".cts",),
+}
+
+# Node's built-in modules that can be imported without the node: prefix, from
+# module.builtinModules in Node 24.22.1 (2026-12-17), without the private
+# underscore names. Newer ones such as node:test exist only with the prefix.
+# fmt: off
+NODE_BUILTINS = frozenset({
+    "assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants", "crypto", "dgram",
+    "diagnostics_channel", "dns", "domain", "events", "fs", "http", "http2", "https", "inspector", "module",
+    "net", "os", "path", "perf_hooks", "process", "punycode", "querystring", "readline", "repl", "stream",
+    "string_decoder", "sys", "timers", "tls", "trace_events", "tty", "url", "util", "v8", "vm", "wasi",
+    "worker_threads", "zlib",
+})
+# fmt: on
+
+# Subpaths Node accepts for its built-ins, from the same list. Any other subpath,
+# such as constants/routes, is an npm package or a folder of the same name.
+NODE_BUILTIN_SUBPATHS = frozenset(
+    [
+        "assert/strict", "dns/promises", "fs/promises", "inspector/promises", "path/posix", "path/win32",
+        "readline/promises", "stream/consumers", "stream/promises", "stream/web", "timers/promises", "util/types",
+    ]
+)  # fmt: skip
+
+# Prefixes of modules a JavaScript runtime provides itself, like node:.
+# virtual: and astro: name modules a build tool makes up, so they stay aliases.
+_RUNTIME_SCHEMES = frozenset({"bun", "cloudflare", "deno"})
+
+# What npm accepts as a package name, with an optional scope. A bare specifier
+# that does not start with one can only be an alias set up in a build tool.
+_PACKAGE_NAME_RE = re.compile(r"(?:@[A-Za-z0-9-][A-Za-z0-9._-]*/)?[A-Za-z0-9-][A-Za-z0-9._-]*")
+
+# Limits on one package.json "imports" field. Real ones stay far below them, and
+# past them a hostile file could make the scan slow or hold a lot of memory. A
+# field over the first two is not followed at all, and a warning says so; an
+# entry over the last two is left unresolved.
+_MAX_IMPORT_PATTERNS = 100
+_MAX_IMPORT_KEYS = 1000
+_MAX_IMPORT_BRANCHES = 20
+_MAX_IMPORT_TARGET_LENGTH = 200
+
+
+class _ImportTable(NamedTuple):
+    """One ``imports`` field, read once. Each entry keeps only the targets its
+    conditions lead to, empty when it cannot be followed."""
+
+    exact: dict[str, tuple[str, ...]]
+    patterns: tuple[tuple[str, str, tuple[str, ...]], ...]  # (before *, after *, targets), best first
+
+
+class PackageSummary(NamedTuple):
+    """What resolution needs of one ``package.json``. A type of its own, so that
+    no scanned file can pass for one (review, 2026-12-17)."""
+
+    name: str | None
+    declared: frozenset[str]
+    imports: _ImportTable | None
+    oversized: bool
+
+
+# Directory ("" for the repository root) -> its package.json, parsed or
+# summarized, or None when that file could not be read.
+Packages = Mapping[str, dict[str, Any] | PackageSummary | None]
+
+
+class Resolution(NamedTuple):
+    """Where a specifier leads, in the terms of ``import_edges[]``."""
+
+    to_path: str | None
+    resolution: str
+    confidence: str
+    reason: str = ""  # "workspace" or "alias" when R19 applies
+
+
+class ResolveContext(NamedTuple):
+    files: frozenset[str]
+    # Directory -> its PackageSummary, or None when its package.json could not
+    # be read. Never the parsed file itself.
+    packages: dict[str, PackageSummary | None]
+    names: frozenset[str]
+    declared: frozenset[str]
+
+
+_UNRESOLVED = Resolution(None, "unresolved", "high")
+
+
+def summarize_package(data: dict[str, Any] | PackageSummary | None) -> PackageSummary | None:
+    """Keep only what resolution needs of one parsed ``package.json``.
+
+    Call it as soon as each file is parsed: a hostile one can be 2 MB that
+    parses into 50 MB, and identical copies cost nothing in git, so holding
+    them all at once could exhaust memory (review, 2026-12-17).
+    """
+    if data is None or isinstance(data, PackageSummary):
+        return data
+    declared = [names for key in ("dependencies", "devDependencies") if isinstance(names := data.get(key), dict)]
+    table = _index_imports(data.get("imports"))
+    return PackageSummary(
+        name=data["name"] if isinstance(data.get("name"), str) else None,
+        declared=frozenset(name for names in declared for name in names if isinstance(name, str)),
+        imports=table,
+        oversized=table is None and isinstance(data.get("imports"), dict),
+    )
+
+
+def build_context(files: list[str], packages: Packages) -> ResolveContext:
+    """Prepare what every lookup in one scan shares. ``packages`` may hold
+    parsed ``package.json`` files or the output of ``summarize_package``."""
+    tables = {directory: summarize_package(data) for directory, data in packages.items()}
+    names = frozenset(table.name for table in tables.values() if table is not None and table.name)
+    declared = frozenset().union(*(table.declared for table in tables.values() if table is not None))
+    return ResolveContext(frozenset(files), tables, names, declared)
+
+
+def _index_imports(imports: Any) -> _ImportTable | None:
+    """Read an ``imports`` field once, so a lookup never walks all of it.
+    ``None`` when it is missing or over the limits."""
+    if not isinstance(imports, dict) or len(imports) > _MAX_IMPORT_KEYS:
+        return None
+    patterns = [key for key in imports if isinstance(key, str) and key.count("*") == 1]
+    if len(patterns) > _MAX_IMPORT_PATTERNS:
+        return None
+    # Node's order: the most text before the *, then the longest key.
+    patterns.sort(key=lambda key: (key.index("*"), len(key)), reverse=True)
+    exact = {
+        key: tuple(_import_targets(value)) for key, value in imports.items() if isinstance(key, str) and "*" not in key
+    }
+    ordered = []
+    for key in patterns:
+        before, after = key.split("*")
+        ordered.append((before, after, tuple(_import_targets(imports[key]))))
+    return _ImportTable(exact, tuple(ordered))
+
+
+def _join(directory: str, relative: str) -> str:
+    """Join and normalize, with ``""`` for the repository root. A path that
+    climbs above the root keeps its leading ``..`` and so matches no file."""
+    joined = posixpath.normpath(posixpath.join(directory, relative))
+    return "" if joined == "." else joined
+
+
+def _find_exact(path: str, files: frozenset[str]) -> str | None:
+    """Find the file a path names outright, preferring TypeScript sources. A path
+    without an extension names no file: TypeScript only adds extensions to it."""
+    stem, extension = posixpath.splitext(path)
+    if not extension:
+        return None
+    candidates = [stem + source for source in _SOURCE_EXTENSIONS.get(extension, ())]
+    return next((candidate for candidate in [*candidates, path] if candidate in files), None)
+
+
+def _find_with_extension(path: str, files: frozenset[str]) -> str | None:
+    return next((path + extension for extension in _EXTENSIONS if path + extension in files), None)
+
+
+def _find_index(path: str, files: frozenset[str]) -> str | None:
+    candidates = [posixpath.join(path, "index" + extension) for extension in _EXTENSIONS]
+    return next((candidate for candidate in candidates if candidate in files), None)
+
+
+def _find_by_search(path: str, files: frozenset[str]) -> str | None:
+    """Find a file by trying extensions, then the directory's index file."""
+    return _find_with_extension(path, files) or _find_index(path, files)
+
+
+def _resolve_relative(from_path: str, specifier: str, context: ResolveContext) -> Resolution:
+    """R11, R13. A miss is a finding about the repository, so it is confident."""
+    path = _join(posixpath.dirname(from_path), specifier)
+    names_directory = specifier.endswith(("/", "/.", "/..")) or specifier in (".", "..")
+    if not names_directory:
+        found = _find_exact(path, context.files) or _find_with_extension(path, context.files)
+        if found:
+            return Resolution(found, "resolved", "high")
+    if path in context.packages:
+        # TypeScript reads that package.json (types, main) before any index file.
+        # Following it is phase B, so this is a package of the repository.
+        return Resolution(None, "unresolved", "low", "workspace")
+    found = _find_index(path, context.files)
+    return Resolution(found, "resolved", "high") if found else _UNRESOLVED
+
+
+def _resolve_bare(specifier: str, context: ResolveContext) -> Resolution:
+    """R12, R19. Say what kind of thing a package specifier names. None of them
+    is followed to a file in this version."""
+    scheme, colon, rest = specifier.partition(":")
+    if colon and scheme in _RUNTIME_SCHEMES:
+        return Resolution(None, "external", "high")
+    if colon and scheme == "npm":
+        # npm:name@version names a registry package, judged like a bare one. A
+        # scoped name starts with @, so the version is after the second @.
+        scope = "@" if rest.startswith("@") else ""
+        name = scope + rest[len(scope) :].split("@")[0]
+        return _resolve_bare(name, context) if name.strip("@") else _UNRESOLVED
+    if colon and scheme == "jsr":
+        return _UNRESOLVED  # a registry package.json cannot declare
+    package = "/".join(specifier.split("/", 2)[: 2 if specifier.startswith("@") else 1])
+    if specifier.startswith("node:") or specifier in NODE_BUILTINS or specifier in NODE_BUILTIN_SUBPATHS:
+        return Resolution(None, "external", "high")
+    # Before the dependency check: a workspace package is usually declared as a
+    # dependency too, but it is this repository's own code.
+    if package in context.names:
+        return Resolution(None, "unresolved", "low", "workspace")
+    if not _PACKAGE_NAME_RE.fullmatch(package):
+        return Resolution(None, "unresolved", "low", "alias")
+    return Resolution(None, "third_party", "high") if package in context.declared else _UNRESOLVED
+
+
+def _match_import_entry(specifier: str, table: _ImportTable) -> list[str]:
+    """The targets Node would use, with the matched text in place of each ``*``.
+    An exact key wins, and only a pattern substitutes."""
+    if specifier in table.exact:
+        return list(table.exact[specifier])
+    for before, after, targets in table.patterns:
+        if len(specifier) > len(before) + len(after) and specifier.startswith(before) and specifier.endswith(after):
+            matched = specifier[len(before) : len(specifier) - len(after)]
+            return [target.replace("*", matched) for target in targets]
+    return []
+
+
+def _import_targets(entry: Any) -> list[str]:
+    """Flatten a target into the paths its conditions can lead to. Empty when
+    any branch is not a plain target, since the outcome would then depend on the
+    environment."""
+    targets: list[str] = []
+    pending = [entry]
+    visited = 0
+    while pending:
+        value = pending.pop()
+        visited += 1
+        if visited + len(pending) > _MAX_IMPORT_BRANCHES:
+            return []
+        if isinstance(value, dict) and value and len(value) <= _MAX_IMPORT_BRANCHES:
+            pending.extend(value.values())
+        elif isinstance(value, str) and len(value) <= _MAX_IMPORT_TARGET_LENGTH:
+            targets.append(value)
+        else:
+            return []
+    return targets
+
+
+def _resolve_import_target(target: str, package_dir: str, context: ResolveContext) -> Resolution:
+    if target.startswith("#"):
+        return _UNRESOLVED  # Node does not follow one entry to another
+    if target.startswith(".") and not target.startswith("./"):
+        return _UNRESOLVED  # Node requires a local target to start with ./
+    if not target.startswith("./"):
+        return _resolve_bare(target, context)
+    # Node refuses these segments, which also keeps the path in the package.
+    if not {"", ".", "..", "node_modules"}.isdisjoint(target[2:].split("/")):
+        return _UNRESOLVED
+    path = _join(package_dir, target)
+    found = _find_exact(path, context.files)
+    if found:
+        return Resolution(found, "resolved", "high")
+    # Node would stop here. Bundlers go on to search, so the target is likely
+    # but not certain.
+    found = _find_by_search(path, context.files)
+    return Resolution(found, "resolved", "low") if found else _UNRESOLVED
+
+
+def _resolve_package_import(from_path: str, specifier: str, context: ResolveContext) -> Resolution:
+    """R18. Resolve ``#name`` through the nearest ``package.json``, as Node does."""
+    directory = posixpath.dirname(from_path)
+    while directory and directory not in context.packages:
+        directory = posixpath.dirname(directory)
+    package = context.packages.get(directory)
+    if directory in context.packages and (package is None or package.oversized):
+        # The manifest was not read, so whether it defines this name is unknown.
+        return Resolution(None, "unresolved", "low")
+    table = package.imports if package is not None else None
+    if table is None:
+        return _UNRESOLVED
+    results = {_resolve_import_target(target, directory, context) for target in _match_import_entry(specifier, table)}
+    if len(results) == 1:
+        return results.pop()
+    paths = {result.to_path for result in results}
+    if len(paths) == 1 and None not in paths:
+        return Resolution(paths.pop(), "resolved", "low")  # same file, not equally sure
+    return _UNRESOLVED
+
+
+def resolve_specifier(from_path: str, specifier: str, context: ResolveContext) -> Resolution:
+    """Resolve one specifier, exactly as written in ``from_path``."""
+    if specifier in (".", "..") or specifier.startswith(("./", "../")):
+        return _resolve_relative(from_path, specifier, context)
+    if specifier.startswith("#"):
+        return _resolve_package_import(from_path, specifier, context)
+    return _resolve_bare(specifier, context)

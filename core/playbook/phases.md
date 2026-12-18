@@ -35,7 +35,8 @@ Rules:
   (`--plain-dir`), which makes no git calls at all. Git-dependent logic is
   disabled rather than allowed to crash-loop.
 - Resolve the interpreter before anything else: `python`, `python3`, or `py`.
-  The floor is Python 3.9. If none is present, stop with an actionable error.
+  The floor is Python 3.12. If none is present, or only an older one, stop with
+  an actionable error: the scripts refuse older Pythons with one line saying so.
 
 ---
 
@@ -49,8 +50,8 @@ python "${CLAUDE_PLUGIN_ROOT}/core/scripts/build_repo_map.py" <repo> \
 ```
 
 This is the ground truth for everything downstream: file tree, languages,
-entrypoints, parsed manifests, Python-resolved import edges, declared dependencies
-between Cargo packages, config keys, tests, stubs, and redacted secrets. The map is a **shareable intermediate** and is
+entrypoints, parsed manifests, resolved import edges (Python, and TypeScript when
+the optional parser is installed), declared dependencies between Cargo packages, config keys, tests, stubs, and redacted secrets. The map is a **shareable intermediate** and is
 redacted accordingly - secret values never enter it.
 
 **Read the summary tier first.** `summary` carries modules, entrypoints,
@@ -76,6 +77,17 @@ Field-level detail is in `core/reference/repo-map-schema.md`.
 **Degradation is recorded, not hidden.** A language whose parse failed lands in
 `detail.warnings[]` and must surface in the guide's Known limitations and trust
 contract.
+
+**TypeScript without the optional parser.** When `detail.warnings[]` says that
+TypeScript imports were not extracted because the parser is not installed, or is
+outside the tested range, tell the user before Gate A and give them the choice.
+Say nothing when it was turned off with `--no-accelerators` or is not used on
+this platform. State it plainly: installing
+`"tree-sitter>=0.26,<0.28" "tree-sitter-typescript>=0.23,<0.24"` into the Python
+that runs the scan adds TypeScript import edges on the next scan. It works on
+Windows and Linux, not macOS; other versions are ignored with a warning; and it
+covers `.ts` and `.tsx` files only. Do not install it yourself, and go on without it if they
+decline.
 
 ---
 
@@ -355,5 +367,5 @@ again.
 | One language's parse fails | Degrade, record in `detail.warnings[]`, surface in the trust contract. |
 | Oversized repository | Phase 1 prunes the detail tier (`truncation_applied`); Gate B proposes a scoped top-N outline naming what was deprioritized. |
 | Vendored or generated directories | Skipped via `ignored_paths`; references under them draw an advisory, not a failure. |
-| No Python interpreter | Actionable error at Phase 0. Floor is 3.9. |
+| No Python interpreter, or one below 3.12 | Actionable error at Phase 0. Floor is 3.12. |
 | No network | The vendored Mermaid payload means the HTML still renders. |

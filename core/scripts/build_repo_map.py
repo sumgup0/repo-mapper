@@ -24,6 +24,9 @@ import json
 import platform
 import subprocess
 import sys
+
+# timezone.utc, not UTC: this line runs before the version check in repomapper,
+# and UTC does not exist on the old Pythons that check must reach to refuse.
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -38,6 +41,7 @@ if str(_CORE_DIR) not in sys.path:
 
 from repomapper.scan.assemble import build_map  # noqa: E402  (see sys.path setup above)
 from repomapper.scan.inventory import GitInventoryError  # noqa: E402
+from repomapper.scan.ts_accelerator import detect_ts_accelerator  # noqa: E402
 from repomapper.scan.validate import validate  # noqa: E402
 
 SCHEMA_VERSION = "1.1"
@@ -188,6 +192,15 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--no-accelerators",
+        action="store_true",
+        help=(
+            "Do not use optional installed parsers. Without this, TypeScript "
+            "imports are extracted when tested versions of tree-sitter and "
+            "tree-sitter-typescript are installed."
+        ),
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Print the resolved output path without scanning or writing anything.",
@@ -207,8 +220,20 @@ def main(argv: list[str] | None = None) -> int:
         print(str(out_path))
         return 0
 
+    if args.no_accelerators:
+        accelerator, unavailable = None, "disabled by --no-accelerators"
+    else:
+        accelerator, unavailable = detect_ts_accelerator()
+
     try:
-        result = build_map(root, ref, max_tokens=args.max_tokens, plain_dir=args.plain_dir)
+        result = build_map(
+            root,
+            ref,
+            max_tokens=args.max_tokens,
+            plain_dir=args.plain_dir,
+            ts_accelerator=accelerator,
+            ts_unavailable=unavailable,
+        )
     except GitInventoryError as exc:
         print(
             f"error: {root} does not look like a git repository ({exc}).\n"
@@ -222,7 +247,7 @@ def main(argv: list[str] | None = None) -> int:
         "schema_version": SCHEMA_VERSION,
         "repo_root": str(Path(root).resolve()),
         "git_ref": ref,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(timezone.utc).isoformat(),  # noqa: UP017
         "tool_versions": {
             "python": platform.python_version(),
             # tool_versions records what the OUTPUT actually depended on, so
@@ -230,6 +255,8 @@ def main(argv: list[str] | None = None) -> int:
             # git version merely because git happens to be installed on the
             # machine that ran the scan.
             "git": _PLAIN_DIR_GIT_VERSION if args.plain_dir else _git_version(),
+            # Same rule: installed but unused must not be reported.
+            **(accelerator.versions if accelerator and "typescript" in result["detail"]["languages"] else {}),
         },
         "truncation_applied": result["truncation_applied"],
         "pruning_notes": result["pruning_notes"],
@@ -252,8 +279,8 @@ def main(argv: list[str] | None = None) -> int:
     text = json.dumps(repo_map, indent=2, sort_keys=False)
     if not text.endswith("\n"):
         text += "\n"
-    # open(), not Path.write_text(): write_text() only accepts newline= from
-    # Python 3.10, and the runtime floor is 3.9 (design decision D8).
+    # open() rather than Path.write_text(newline=...): chosen when the floor was
+    # Python 3.9, which lacked that argument. Equivalent now, so left as is.
     with open(out_path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(text)
 

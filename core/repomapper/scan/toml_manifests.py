@@ -1,37 +1,19 @@
 """TOML manifest parsing (``pyproject.toml``, ``Cargo.toml``).
 
-Split out from ``manifests.py`` because TOML parsing has a stdlib-presence
-wrinkle the other formats don't: ``tomllib`` only exists in the standard
-library from Python 3.11 onward. Since this project supports Python >= 3.9
-and stays stdlib-only (no third-party ``tomli`` backport dependency), a
-missing ``tomllib`` must degrade gracefully rather than making TOML manifests
-unparseable on older interpreters.
-
-With ``tomllib`` available, parsing is exact: the TOML is fully parsed and
-dependency names are read out of the known dependency tables/arrays for each
-ecosystem. Without it, a conservative regex-based scan recovers the *obvious*
-cases (a `dependencies = [...]` array, or a `[dependencies]`-style table with
-`name = "version"` / `name = {...}` entries) — good enough to surface real
-dependency names for the common case, but explicitly marked
-``"confidence": "low"`` with a `warnings` note, since regex-over-TOML cannot
-handle every valid TOML construct (multiline arrays with trailing commas
-split unusually, dotted keys, etc.) the way a real parser can.
+Uses the standard library's ``tomllib``, guarded by ``parse_toml`` against
+hostile input. Until 2026-12-17 the floor was Python 3.9, which has no
+``tomllib``, and a regex fallback read only the obvious shapes; 3.12 is now the
+floor and the fallback is gone.
 """
 
 from __future__ import annotations
 
 import re
+import tomllib
 from typing import Any
 
 from .fsutil import MAX_READ_BYTES
 from .manifests import strip_dependency_name
-
-try:
-    import tomllib
-except ImportError:  # Python < 3.11: no stdlib TOML parser available.
-    tomllib = None  # type: ignore[assignment]
-
-_FALLBACK_WARNING = "TOML parsed without tomllib (best-effort)"
 
 # Most parts a dotted key or table header may have. tomllib needs memory in
 # proportion to the square of this: an 8 KB key took 65 MB, and a 400 KB one
@@ -82,11 +64,10 @@ def parse_toml(text: str) -> dict[str, Any] | None:
     """Parse TOML from a scanned repository, or return ``None``.
 
     The one place ``tomllib`` is called, because it is not hardened against
-    hostile input. ``None`` means there is no parser (Python below 3.11), the
-    text is malformed, or it is refused: too large, a key with too many parts,
+    hostile input. ``None`` means the text is malformed, or it is refused: too large, a key with too many parts,
     nesting too deep, or an integer too long to convert.
     """
-    if tomllib is None or len(text) > MAX_READ_BYTES or _has_oversized_key(text):
+    if len(text) > MAX_READ_BYTES or _has_oversized_key(text):
         return None
     try:
         data: dict[str, Any] = tomllib.loads(text.removeprefix("\ufeff"))
@@ -210,102 +191,14 @@ def _parse_cargo_with_tomllib(text: str, relpath: str) -> dict[str, Any]:
     }
 
 
-# --- Fallback (no tomllib) -------------------------------------------------
-#
-# A conservative line/regex scan over the raw TOML text. It only looks for
-# the shapes real manifests use in practice: a `dependencies = [ ... ]` array
-# (possibly multi-line) and `[dependencies]` / `[tool.poetry.dependencies]`
-# table bodies (each `name = ...` line up to the next `[section]` header).
-# Never raises; an unrecognized/empty file just yields no dependencies.
-
-# Captures the bracketed body of a top-level `dependencies = [...]` array,
-# tolerating newlines inside the brackets (DOTALL) and a `[project]`-style
-# preceding key.
-_DEP_ARRAY_RE = re.compile(r"dependencies\s*=\s*\[(.*?)\]", re.DOTALL)
-# Pulls each quoted string out of an array body, single- or double-quoted.
-_QUOTED_STRING_RE = re.compile(r"""["']([^"']+)["']""")
-# Matches the start of any line that could open another table, used to find
-# where a table body ends. Deliberately broad: `[[array.of.tables]]`, a quoted
-# key and a trailing comment all count. Missing one would report the next
-# table's keys as dependencies, while stopping early only loses names.
-_SECTION_HEADER_RE = re.compile(r"^\s*\[", re.MULTILINE)
-# Matches a `name = ...` assignment at the start of a line within a table
-# body (bare TOML keys are alphanumeric/underscore/hyphen).
-_TABLE_KEY_RE = re.compile(r"^\s*([A-Za-z0-9_-]+)\s*=", re.MULTILINE)
-
-
-def _table_body(text: str, section_name: str) -> str:
-    """Return the text between a ``[section_name]`` header and the next header."""
-    pattern = re.compile(r"^\s*\[\s*" + re.escape(section_name) + r"\s*\]\s*$", re.MULTILINE)
-    match = pattern.search(text)
-    if not match:
-        return ""
-    start = match.end()
-    next_header = _SECTION_HEADER_RE.search(text, start)
-    end = next_header.start() if next_header else len(text)
-    return text[start:end]
-
-
-def _names_from_dep_array_fallback(text: str) -> list[str]:
-    names = []
-    for array_match in _DEP_ARRAY_RE.finditer(text):
-        for quoted in _QUOTED_STRING_RE.finditer(array_match.group(1)):
-            name = strip_dependency_name(quoted.group(1))
-            if name:
-                names.append(name)
-    return names
-
-
-def _names_from_table_fallback(body: str) -> list[str]:
-    names = []
-    for key_match in _TABLE_KEY_RE.finditer(body):
-        key = key_match.group(1)
-        if key not in _NON_DEPENDENCY_KEYS:
-            names.append(key)
-    return names
-
-
-def _parse_pyproject_fallback(text: str, relpath: str) -> dict[str, Any]:
-    names = set(_names_from_dep_array_fallback(text))
-    names.update(_names_from_table_fallback(_table_body(text, "tool.poetry.dependencies")))
-    return {
-        "path": relpath,
-        "ecosystem": "pypi",
-        "declared_dependencies": sorted(names),
-        "scripts": {},
-        "confidence": "low",
-        "warnings": [_FALLBACK_WARNING],
-    }
-
-
-def _parse_cargo_fallback(text: str, relpath: str) -> dict[str, Any]:
-    names = set(_names_from_table_fallback(_table_body(text, "dependencies")))
-    return {
-        "path": relpath,
-        "ecosystem": "cargo",
-        "declared_dependencies": sorted(names),
-        "scripts": {},
-        "confidence": "low",
-        "warnings": [_FALLBACK_WARNING],
-    }
-
-
 def parse_pyproject_toml(text: str, relpath: str) -> dict[str, Any]:
     """Parse a ``pyproject.toml`` into the standard manifest record shape.
 
-    Reads PEP 621 ``[project].dependencies`` (an array of PEP 508 strings,
-    stripped to bare names) and ``[tool.poetry.dependencies]`` (a table whose
-    keys are already bare package names; ``python`` is excluded since it
-    names the interpreter constraint, not a dependency).
-
-    When ``tomllib`` is unavailable (Python < 3.11), falls back to a
-    best-effort regex scan of the same two shapes and marks the result
-    ``"confidence": "low"`` with an explanatory ``warnings`` entry — see the
-    module docstring for why this can't be as reliable as real parsing.
+    Reads PEP 621 ``[project].dependencies`` and optional dependencies, PEP 735
+    dependency groups, and Poetry's dependency tables. ``python`` is excluded,
+    since it names the interpreter constraint, not a dependency.
     """
-    if tomllib is not None:
-        return _parse_pyproject_with_tomllib(text, relpath)
-    return _parse_pyproject_fallback(text, relpath)
+    return _parse_pyproject_with_tomllib(text, relpath)
 
 
 def parse_cargo_toml(text: str, relpath: str) -> dict[str, Any]:
@@ -314,10 +207,5 @@ def parse_cargo_toml(text: str, relpath: str) -> dict[str, Any]:
     Reads the ``[dependencies]`` table (keys are bare crate names, whether
     the value is a plain version string or an inline table with
     ``version``/``features``).
-
-    Falls back to a best-effort regex scan when ``tomllib`` is unavailable,
-    same caveats as :func:`parse_pyproject_toml`.
     """
-    if tomllib is not None:
-        return _parse_cargo_with_tomllib(text, relpath)
-    return _parse_cargo_fallback(text, relpath)
+    return _parse_cargo_with_tomllib(text, relpath)

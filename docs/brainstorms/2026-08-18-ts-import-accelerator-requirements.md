@@ -49,6 +49,16 @@ Found while planning:
   build-tool alias such as `@/lib/x` and 307 name one of the workspace's own
   packages. R12 as decided would report the first as unexplained and the second
   as third-party code. R19 keeps both apart until phase B resolves them.
+- **Parser in a limited worker process (approved 2026-12-17).** A review found
+  that a few hundred KB of hostile TypeScript overflows tree-sitter's stack or
+  makes it need memory growing with the square of the file size, 2 GB at 40 KB.
+  Neither can be caught inside the process, so R1's "never fails a run" could not
+  hold. The parser runs in a worker under a 1 GiB memory limit and 10 seconds per
+  file; a failed file gets a warning, and after three failures the rest is
+  skipped. macOS cannot enforce the limit, so the parser is not used there.
+- **Python floor raised to 3.12 (design D8 amended).** The accelerator's own
+  Python requirement (3.10, or 3.11 for tree-sitter 0.27) is now always met, so
+  the notes below about a 3.9 floor are history.
 - **New rule R20, approved.** A TypeScript specifier is a string, so
   unlike a Python module name it can hold any text, including a URL with
   credentials. R20 keeps such strings out of the map.
@@ -212,9 +222,14 @@ declined, and a real parser removes it.
   build-tool alias. One run-level warning gives the count of each and says that
   this version does not resolve them. They must not be reported as `third_party`
   code or as unexplained imports.
-- R20. A specifier that is longer than 200 characters, contains
-  whitespace or a control character, or is a URL (contains `://`) produces no
-  edge. The file gets one warning with the number left out, and the warning does
+- R20. A specifier produces no edge when it is longer than 200 characters, has a
+  space, a backslash or any character that is not printable, contains `//`, or
+  has a colon anywhere but after a known module prefix such as `node:` or
+  `virtual:`, contains anything the secret scanner recognizes, or uses quotes,
+  angle brackets or characters outside ASCII other than letters and digits.
+  Accepted limit (owner, 2026-12-17): text without spaces, look-alike letters and
+  secrets in formats the scanner does not know still pass, as they can in file
+  paths. The file gets one warning with the number left out, and the warning does
   not quote them. This limits R8's "exactly as written".
 - R13. Case matters: the file list is exact-case and a specifier that differs
   only in case is `unresolved` (it would fail on a case-sensitive host anyway).

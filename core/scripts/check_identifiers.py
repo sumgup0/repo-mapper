@@ -206,8 +206,8 @@ def main(argv: list[str] | None = None) -> int:
     text = json.dumps(_report_to_dict(report), indent=2, sort_keys=False)
     if not text.endswith("\n"):
         text += "\n"
-    # open(), not Path.write_text(): write_text() only accepts newline= from
-    # Python 3.10, and the runtime floor is 3.9 (design decision D8).
+    # open() rather than Path.write_text(newline=...): chosen when the floor was
+    # Python 3.9, which lacked that argument. Equivalent now, so left as is.
     with open(report_path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(text)
 

@@ -159,11 +159,14 @@ oversights:
 - **tree-sitter as a hard dependency.** Compiled per-platform bindings undercut
   the zero-install floor and cross-runtime portability. It stays a possible
   optional, runtime-detected accelerator; the `ast`/regex path remains the floor.
-- **Regex-based multi-language import resolution.** v1 resolves Python edges only.
-  Every other language's source files are never processed for edges at all - they
-  produce no `import_edges[]` entries, not `unresolved` ones - and a single
-  run-level warning records the omission. Guessing edges with regex would trade
-  the under-draw guarantee - the guarantee the whole anti-hallucination stack
-  rests on - for arrows nobody can trust. Multi-language resolution arrives
-  through the optional-accelerator seam or not at all (scoped for TypeScript in
+- **Regex-based multi-language import resolution.** Python edges come from `ast`,
+  TypeScript edges from an optional real parser. Every other language's source
+  files are never processed for edges at all - they produce no `import_edges[]`
+  entries, not `unresolved` ones - and a single run-level warning records the
+  omission. Guessing edges with regex would trade the under-draw guarantee - the
+  guarantee the whole anti-hallucination stack rests on - for arrows nobody can
+  trust. Multi-language resolution arrives
+  through the optional-accelerator seam or not at all. TypeScript uses it for
+  relative and `#name` imports; following workspace packages and `tsconfig`
+  aliases is the deferred second half (phase B in
   `docs/brainstorms/2026-08-18-ts-import-accelerator-requirements.md`).

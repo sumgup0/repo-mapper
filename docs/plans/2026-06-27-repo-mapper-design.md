@@ -37,6 +37,14 @@ The gold standard for output quality is the attached **"Reference App — Pipeli
 | D9 | Packaging | **Top-level shared `core/` + thin per-runtime adapters** from day one |
 | D10 | v1 scope | **Full hardened v1** — all seven council changes; PR/deep/Codex deferred |
 
+**D8 amended 2026-12-17: the floor is Python 3.12.** On 3.9, a hostile 400 KB
+`.py` file overflowed the C stack inside `ast.parse` and killed the scan, and no
+checks before parsing could be shown to be complete (a security review found three
+ways past one). From 3.12 the parser guards its own stack and raises an error the
+scanner catches. 3.9 and 3.10 were past end of life by then, and the regex TOML
+fallback and hand-kept stdlib list that 3.9 needed went with it. An older Python
+is refused at startup with one message.
+
 ---
 
 ## 3. Council synthesis — the seven changes baked into v1

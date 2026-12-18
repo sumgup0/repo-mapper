@@ -26,43 +26,16 @@ from .languages import detect_language
 
 StrPath = Union[str, "os.PathLike[str]"]
 
-# ``sys.stdlib_module_names`` is only available on Python 3.10+. On 3.9 we
-# fall back to a hand-maintained, non-exhaustive-but-reasonable set of common
-# top-level stdlib module names (per task brief), so "import os" still
-# classifies as "external" rather than "unresolved" on the floor Python
-# version this tool supports (design D8: stdlib-only, >=3.9).
-# fmt: off
-_STDLIB_FALLBACK: frozenset = frozenset(
-    {
-        "os", "sys", "re", "json", "io", "typing", "pathlib", "subprocess",
-        "collections", "itertools", "functools", "math", "random", "datetime",
-        "time", "logging", "argparse", "unittest", "abc", "enum", "dataclasses",
-        "contextlib", "threading", "multiprocessing", "socket", "http",
-        "urllib", "xml", "sqlite3", "hashlib", "base64", "textwrap", "shutil",
-        "tempfile", "glob", "csv", "configparser", "warnings", "traceback",
-        "copy", "pickle", "struct", "string", "ast", "inspect", "importlib",
-        "dis", "gc", "weakref", "operator", "queue", "heapq", "bisect",
-        "array", "decimal", "fractions", "statistics", "uuid", "secrets",
-        "platform", "getpass", "ctypes",
-        # Expanded post-M3-review (still non-exhaustive-but-reasonable; a miss
-        # here degrades to "unresolved", never a false "resolved" — see
-        # _classify_unresolved_or_external / _resolve_from_import_name).
-        "asyncio", "concurrent", "email", "gzip", "zipfile", "tarfile",
-        "signal", "shlex", "ipaddress", "difflib", "hmac", "ssl",
-        "mimetypes", "pdb", "sched", "selectors", "bz2", "lzma", "zlib",
-        "codecs", "locale", "gettext", "calendar", "zoneinfo", "numbers",
-        "cmath", "graphlib", "reprlib", "pprint", "types", "copyreg",
-        "atexit", "faulthandler", "tracemalloc", "site", "sysconfig",
-        "venv", "runpy", "trace", "timeit", "doctest", "pkgutil",
-        "modulefinder", "zipapp", "wave", "colorsys", "fnmatch",
-        "linecache", "tokenize", "keyword", "token", "symtable",
-        "py_compile", "compileall", "webbrowser", "cgi", "wsgiref",
-        "xmlrpc", "ftplib", "poplib", "imaplib", "smtplib", "telnetlib",
-        "uu", "quopri", "html", "unicodedata", "stringprep", "readline",
-        "curses", "mmap", "resource", "syslog", "posix",
-    }
-)
-# fmt: on
+# --- Hostile source ------------------------------------------------------------
+#
+# A scanned repository is untrusted and Python's parser is recursive. From 3.12,
+# the floor, it guards its own stack: measured 2026-12-17, chains 100,000 long
+# such as ``a+a+...`` or ``f(a,b)(a,b)...`` raised RecursionError, and prefix
+# chains such as ``not not ...`` raised MemoryError, and both are caught below.
+# On 3.9 the same input overflowed the C stack and killed the process, which is
+# why 3.12 is the floor (design decision D8).
+
+_parse_python = ast.parse  # module-level, so tests can replace it
 
 
 # Languages that count as "source" for the v1-scope warning below: real
@@ -75,7 +48,6 @@ _STDLIB_FALLBACK: frozenset = frozenset(
 _NON_PYTHON_SOURCE_LANGUAGES = frozenset(
     {
         "javascript",
-        "typescript",
         "go",
         "rust",
         "java",
@@ -94,19 +66,15 @@ _NON_PYTHON_SOURCE_LANGUAGES = frozenset(
 # contains non-Python source (see _NON_PYTHON_SOURCE_LANGUAGES): those files
 # are never processed for import edges at all in v1 (C4 -- Python-only
 # resolved graph), so this makes the omission explicit rather than silent.
-_CROSS_LANGUAGE_SCOPE_WARNING = "cross-language import resolution not implemented (python only, v1 scope)"
+_CROSS_LANGUAGE_SCOPE_WARNING = (
+    "cross-language import resolution not implemented: import edges come only from Python, "
+    "and from TypeScript when its optional parser runs"
+)
 
 
 def _stdlib_module_names() -> frozenset:
-    """Return the set of top-level stdlib module names for this interpreter.
-
-    Uses ``sys.stdlib_module_names`` (3.10+) when available; falls back to a
-    hand-maintained approximate set on 3.9 (see ``_STDLIB_FALLBACK``).
-    """
-    names = getattr(sys, "stdlib_module_names", None)
-    if names is not None:
-        return frozenset(names)
-    return _STDLIB_FALLBACK
+    """Top-level standard-library module names, for classifying ``external``."""
+    return frozenset(sys.stdlib_module_names)
 
 
 def _dotted_module_name(relpath: str) -> str:
@@ -455,8 +423,12 @@ def _resolve_from_import_name(
     return None, "unresolved", "low"
 
 
-class _EdgeCollector(ast.NodeVisitor):
-    """Walks one module's AST, emitting one edge dict per imported name."""
+class _EdgeCollector:
+    """Walks one module's AST, emitting one edge dict per imported name.
+
+    Iterative, through ``ast.walk``: a recursive visitor overflows Python's
+    recursion limit on a tree that is deep but still parses.
+    """
 
     def __init__(
         self,
@@ -471,6 +443,13 @@ class _EdgeCollector(ast.NodeVisitor):
         self.third_party_names = third_party_names
         self.own_package = _importing_package(from_path)
         self.edges: list[dict[str, Any]] = []
+
+    def collect(self, tree: ast.AST) -> None:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                self.visit_Import(node)
+            elif isinstance(node, ast.ImportFrom):
+                self.visit_ImportFrom(node)
 
     def _emit(
         self,
@@ -499,7 +478,6 @@ class _EdgeCollector(ast.NodeVisitor):
                 alias.name, self.module_map, self.stdlib_names, self.third_party_names
             )
             self._emit(alias.name, to_path, resolution, confidence)
-        self.generic_visit(node)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         # ast never includes the leading dots in node.module (e.g. for
@@ -524,7 +502,6 @@ class _EdgeCollector(ast.NodeVisitor):
                 # imported name rather than silently dropping them.
                 for alias in node.names:
                     self._emit(raw_specifier_for(alias.name), None, "unresolved", "low")
-                self.generic_visit(node)
                 return
             base = f"{base_package}.{node.module}" if node.module else base_package
         else:
@@ -539,7 +516,6 @@ class _EdgeCollector(ast.NodeVisitor):
                 self.third_party_names,
             )
             self._emit(raw_specifier_for(alias.name), to_path, resolution, confidence)
-        self.generic_visit(node)
 
 
 def _read_source_guarded(root: Path, relpath: str) -> str | None:
@@ -577,7 +553,8 @@ def extract_edges(
     file's edges are skipped — the whole run never aborts because one file in
     a large repo fails to parse (expected messiness, not a crash condition).
 
-    Non-Python source files (JS/TS/Go/Rust/Java/etc. — see
+    TypeScript has its own optional path (``imports_ts.py``), which states its
+    own gaps. Other non-Python source files (JS/Go/Rust/Java/etc. — see
     ``_NON_PYTHON_SOURCE_LANGUAGES``) are never processed for edges at all
     (v1 scope, design §3 C4): resolving their imports would require
     per-language parsers this tool does not have, and a best-effort guess
@@ -621,12 +598,17 @@ def extract_edges(
         if source is None:
             continue  # binary or unreadable; nothing to parse
         try:
-            tree = ast.parse(source, filename=relpath)
+            tree = _parse_python(source, filename=relpath)
         except SyntaxError:
             warnings.append(f"{relpath}: syntax error, imports not extracted")
             continue
+        except (ValueError, RecursionError, MemoryError):
+            # The parser's own depth limits (see "Hostile source" above). ValueError
+            # is kept because it is what ast.parse documents for bad input.
+            warnings.append(f"{relpath}: could not be parsed, imports not extracted")
+            continue
         collector = _EdgeCollector(relpath, module_map, stdlib_names, third_party_names)
-        collector.visit(tree)
+        collector.collect(tree)
         edges.extend(collector.edges)
 
     edges.sort(key=lambda edge: (edge["from_path"], edge["raw_specifier"]))

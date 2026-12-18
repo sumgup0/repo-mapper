@@ -2,6 +2,13 @@
 
 from repomapper.scan.imports_py import build_module_map, extract_edges
 
+# Reworded 2026-12-17 (owner-approved review fix): it used to say "python only"
+# even in maps that also hold TypeScript edges.
+_SCOPE_WARNING = (
+    "cross-language import resolution not implemented: import edges come only from Python, "
+    "and from TypeScript when its optional parser runs"
+)
+
 
 def _write(tmp_path, relpath, content):
     path = tmp_path / relpath
@@ -25,7 +32,7 @@ def test_non_python_source_files_produce_zero_edges_and_one_scope_warning(tmp_pa
 
     scope_notes = [w for w in warnings if "cross-language import resolution" in w]
     assert len(scope_notes) == 1
-    assert scope_notes == ["cross-language import resolution not implemented (python only, v1 scope)"]
+    assert scope_notes == [_SCOPE_WARNING]
 
 
 def test_all_python_repo_has_no_scope_warning(tmp_path):
@@ -70,4 +77,4 @@ def test_scope_warning_present_even_when_non_python_files_have_no_imports(tmp_pa
     module_map = build_module_map(files)
     edges, warnings = extract_edges(tmp_path, files, module_map)
     assert edges == []
-    assert warnings == ["cross-language import resolution not implemented (python only, v1 scope)"]
+    assert warnings == [_SCOPE_WARNING]

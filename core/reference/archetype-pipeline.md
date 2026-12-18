@@ -298,7 +298,7 @@ established from the scan, say that instead of inventing one.
 ### Known limitations (ANCHOR)
 
 Unresolved edges, dynamic imports, DI wiring, barrel re-exports, path aliases,
-non-Python languages whose graph was never resolved, and anything the scanner
+languages whose imports were never extracted (see `warnings[]`), and anything the scanner
 skipped.
 
 ### Trust contract (ANCHOR)

@@ -1,0 +1,330 @@
+"""Where a TypeScript import specifier leads, decided from the scanned file list
+and parsed ``package.json`` files alone."""
+
+from __future__ import annotations
+
+import pytest
+from repomapper.scan.ts_resolve import PackageSummary, build_context, resolve_specifier
+
+
+def _resolve(specifier, files, *, from_path="src/a.ts", packages=None):
+    context = build_context([from_path, *files], packages or {})
+    result = resolve_specifier(from_path, specifier, context)
+    return result.to_path, result.resolution, result.confidence
+
+
+@pytest.mark.parametrize(
+    ("specifier", "files", "expected"),
+    [
+        ("./b", ["src/b.ts", "src/b.tsx", "src/b/index.ts"], "src/b.ts"),
+        ("./b", ["src/b.tsx", "src/b.d.ts"], "src/b.tsx"),
+        ("./b", ["src/b.d.ts", "src/b/index.ts"], "src/b.d.ts"),
+        ("./b", ["src/b/index.tsx"], "src/b/index.tsx"),
+        ("./b/", ["src/b.ts", "src/b/index.ts"], "src/b/index.ts"),
+        ("./lib/b.js", ["src/lib/b.ts", "src/lib/b.js"], "src/lib/b.ts"),
+        ("./b.js", ["src/b.tsx"], "src/b.tsx"),
+        ("./b.js", ["src/b.js"], "src/b.js"),
+        ("./b.jsx", ["src/b.tsx", "src/b.jsx"], "src/b.tsx"),
+        ("./b.mjs", ["src/b.mts"], "src/b.mts"),
+        ("./b.cjs", ["src/b.cts"], "src/b.cts"),
+        ("./b.test", ["src/b.test.ts"], "src/b.test.ts"),
+        ("./data.json", ["src/data.json"], "src/data.json"),
+        ("../c", ["c.ts"], "c.ts"),
+        (".", ["src/index.ts"], "src/index.ts"),
+        ("./", ["src/index.ts"], "src/index.ts"),
+        ("..", ["index.ts"], "index.ts"),
+    ],
+)
+def test_relative_specifier_resolves_in_typescript_order(specifier, files, expected):
+    assert _resolve(specifier, files) == (expected, "resolved", "high")
+
+
+@pytest.mark.parametrize(
+    ("specifier", "files"),
+    [
+        ("./missing", []),
+        ("./B", ["src/b.ts"]),
+        ("../../../etc/passwd", ["etc/passwd"]),
+        ("../../a", ["a.ts"]),
+        ("./icon.svg?raw", ["src/icon.svg"]),
+        (".hidden", ["src/hidden.ts", ".hidden.ts"]),
+    ],
+    ids=["missing", "other case", "far outside", "just outside", "bundler suffix", "not relative"],
+)
+def test_specifier_that_names_no_scanned_file_is_unresolved(specifier, files):
+    to_path, resolution, _confidence = _resolve(specifier, files)
+    assert (to_path, resolution) == (None, "unresolved")
+
+
+def test_missing_relative_file_is_a_confident_finding():
+    assert _resolve("./missing", []) == (None, "unresolved", "high")
+
+
+# --- Bare specifiers ----------------------------------------------------------
+
+_WORKSPACE = {
+    "": {"name": "acme", "devDependencies": {"zod": "^4"}},
+    "packages/api": {"name": "@acme/api", "dependencies": {"@acme/core": "workspace:*", "@types/node": "1"}},
+    "packages/core": {"name": "@acme/core"},
+    "broken": None,
+    "odd": {"name": 3, "dependencies": ["zap"], "devDependencies": None},
+}
+
+
+def _bare(specifier):
+    context = build_context(["packages/api/src/a.ts"], _WORKSPACE)
+    return resolve_specifier("packages/api/src/a.ts", specifier, context)
+
+
+@pytest.mark.parametrize("specifier", ["node:fs", "node:test", "fs", "fs/promises", "path"])
+def test_node_builtin_is_external(specifier):
+    assert _bare(specifier) == (None, "external", "high", "")
+
+
+@pytest.mark.parametrize("specifier", ["zod", "zod/v4", "@types/node", "@types/node/fs"])
+def test_declared_dependency_is_third_party(specifier):
+    assert _bare(specifier) == (None, "third_party", "high", "")
+
+
+@pytest.mark.parametrize("specifier", ["left-pad", "@other/pkg", "zodiac", "zap"])
+def test_undeclared_package_is_unresolved(specifier):
+    assert _bare(specifier) == (None, "unresolved", "high", "")
+
+
+@pytest.mark.parametrize("specifier", ["@acme/core", "@acme/core/x"])
+def test_package_of_this_repository_is_not_called_third_party(specifier):
+    """It is declared as a dependency, but it is this repository's own code."""
+    assert _bare(specifier) == (None, "unresolved", "low", "workspace")
+
+
+@pytest.mark.parametrize("specifier", ["@/lib/x", "~/x", "$app/x", "virtual:x", "/x", "@acme", "_x", ""])
+def test_specifier_that_cannot_be_a_package_is_an_alias(specifier):
+    assert _bare(specifier) == (None, "unresolved", "low", "alias")
+
+
+# --- The package.json "imports" field -------------------------------------------
+
+
+def _imports(specifier, imports, files, **packages):
+    """Import from ``ui/src/a.ts``, governed by ``ui/package.json``."""
+    manifests = {"": {"devDependencies": {"zod": "1"}}, "ui": {"imports": imports}, **packages}
+    return _resolve(specifier, files, from_path="ui/src/a.ts", packages=manifests)
+
+
+_LIB = {"#lib/*": "./src/lib/*"}
+_UNRESOLVED = (None, "unresolved", "high")
+
+
+@pytest.mark.parametrize(
+    ("imports", "specifier", "files", "expected"),
+    [
+        (_LIB, "#lib/b.js", ["ui/src/lib/b.ts"], "ui/src/lib/b.ts"),
+        (_LIB, "#lib/x/y.ts", ["ui/src/lib/x/y.ts"], "ui/src/lib/x/y.ts"),
+        (_LIB, "#lib/c.css", ["ui/src/lib/c.css"], "ui/src/lib/c.css"),
+        ({"#a/*": "./one/*", "#a/b/*": "./two/*"}, "#a/b/c.ts", ["ui/one/b/c.ts", "ui/two/c.ts"], "ui/two/c.ts"),
+        ({"#a/b": "./x.ts", "#a/*": "./y/*"}, "#a/b", ["ui/x.ts", "ui/y/b"], "ui/x.ts"),
+        ({"#f/*.js": "./f/*.ts", "#f/*": "./g/*"}, "#f/x.js", ["ui/f/x.ts", "ui/g/x.js"], "ui/f/x.ts"),
+        ({"#t/*": "./t/*/*.ts"}, "#t/x", ["ui/t/x/x.ts"], "ui/t/x/x.ts"),
+        ({"#d": {"node": "./d.ts", "default": {"import": "./d.ts"}}}, "#d", ["ui/d.ts"], "ui/d.ts"),
+    ],
+    ids=["js to ts", "nested", "asset", "longest prefix", "exact first", "suffix", "star twice", "conditions agree"],
+)
+def test_imports_field_names_a_file(imports, specifier, files, expected):
+    assert _imports(specifier, imports, files) == (expected, "resolved", "high")
+
+
+@pytest.mark.parametrize("found", ["ui/src/lib/c.ts", "ui/src/lib/c/index.ts"])
+def test_imports_target_found_only_by_searching_is_low_confidence(found):
+    """Node does not add extensions here. Only a bundler would find this file."""
+    assert _imports("#lib/c", _LIB, [found]) == (found, "resolved", "low")
+
+
+def test_imports_target_can_be_an_external_package():
+    assert _imports("#z", {"#z": "zod"}, []) == (None, "third_party", "high")
+    assert _imports("#fs", {"#fs": "node:fs"}, []) == (None, "external", "high")
+
+
+@pytest.mark.parametrize(
+    ("imports", "specifier", "files"),
+    [
+        (_LIB, "#lib/gone.ts", []),
+        (_LIB, "#lib/", ["ui/src/lib/index.ts"]),
+        (_LIB, "#other/x.ts", ["ui/src/lib/x.ts"]),
+        ({"#d": {"node": "./n.ts", "default": "./d.ts"}}, "#d", ["ui/n.ts", "ui/d.ts"]),
+        ({"#d": {"node": None, "default": "./d.ts"}}, "#d", ["ui/d.ts"]),
+        ({"#p/*": None}, "#p/x.ts", ["ui/x.ts"]),
+        ({"#p/*": ["./a/*"]}, "#p/x.ts", ["ui/a/x.ts"]),
+        ({"#p/*": 3}, "#p/x.ts", []),
+        ({"#p": {}}, "#p", []),
+        ({"#up/*": "./../other/*"}, "#up/x.ts", ["other/x.ts"]),
+        (_LIB, "#lib/../../../other/x.ts", ["other/x.ts"]),
+        ({"#m/*": "./node_modules/*"}, "#m/x.ts", ["ui/node_modules/x.ts"]),
+        ({"#a": "#a"}, "#a", []),
+        ({"#two*/*": "./x/*"}, "#two*/x.ts", ["ui/x/x.ts"]),
+        (["#p"], "#p", []),
+    ],
+)
+def test_imports_entry_that_settles_nothing_is_unresolved(imports, specifier, files):
+    assert _imports(specifier, imports, files) == _UNRESOLVED
+
+
+@pytest.mark.parametrize(
+    ("nearest", "confidence"), [({"name": "ui"}, "high"), (None, "low")], ids=["no imports field", "unreadable"]
+)
+def test_only_the_nearest_package_json_is_asked(nearest, confidence):
+    """Node stops there too. One further up must not answer for it. An
+    unreadable one leaves the answer unknown, hence low confidence."""
+    packages = {"": {"imports": {"#lib/*": "./src/lib/*"}}, "ui": nearest}
+    found = _resolve("#lib/b.ts", ["src/lib/b.ts"], from_path="ui/src/a.ts", packages=packages)
+    assert found == (None, "unresolved", confidence)
+
+
+def test_imports_field_without_any_package_json_is_unresolved():
+    assert _resolve("#lib/b.ts", ["src/lib/b.ts"]) == _UNRESOLVED
+
+
+def test_oversized_imports_fields_are_not_followed():
+    """Each of these would make every lookup slow or its result huge."""
+    many_patterns = {f"#p{i}/*": "./x/*" for i in range(101)}
+    many_branches = {"#d": {str(i): "./d.ts" for i in range(21)}}
+    nested: dict = {"default": "./d.ts"}
+    for _ in range(20_000):
+        nested = {"default": nested}
+    files = ["ui/x/a.ts", "ui/d.ts"]
+    assert _imports("#p100/a.ts", many_patterns, files) == (None, "unresolved", "low")  # not read at all
+    assert _imports("#d", many_branches, files) == _UNRESOLVED
+    assert _imports("#d", {"#d": nested}, files) == _UNRESOLVED
+    assert _imports("#s/a", {"#s/*": "./" + "*" * 199}, ["ui/" + "a" * 199]) == _UNRESOLVED
+
+
+def test_imports_fields_at_the_limits_are_followed():
+    patterns = {f"#p{i}/*": "./x/*" for i in range(100)}
+    branches = {"#d": {str(i): "./d.ts" for i in range(19)}}
+    assert _imports("#p99/a.ts", patterns, ["ui/x/a.ts"]) == ("ui/x/a.ts", "resolved", "high")
+    assert _imports("#d", branches, ["ui/d.ts"]) == ("ui/d.ts", "resolved", "high")
+
+
+# --- Review findings, 2026-12-17 -------------------------------------------------
+
+
+def test_extensionless_path_is_not_taken_over_a_typescript_file():
+    """L1: TypeScript does not resolve to a file without an extension."""
+    assert _resolve("./tool", ["src/tool", "src/tool.ts"]) == ("src/tool.ts", "resolved", "high")
+    assert _resolve("./tool", ["src/tool"]) == (None, "unresolved", "high")
+
+
+@pytest.mark.parametrize("specifier", ["./b/.", "./b/.."])
+def test_specifier_ending_in_a_dot_segment_names_a_directory(specifier):
+    files = ["src/b.ts", "src/b/index.ts", "src/index.ts"]
+    expected = "src/b/index.ts" if specifier.endswith("/.") else "src/index.ts"
+    assert _resolve(specifier, files) == (expected, "resolved", "high")
+
+
+def test_directory_with_its_own_package_json_is_not_guessed_through():
+    """L1: TypeScript reads that package.json first, which this version does not."""
+    context = build_context(["src/a.ts", "lib/index.ts", "lib/src/main.ts"], {"lib": {"types": "src/main.ts"}})
+    assert resolve_specifier("src/a.ts", "../lib", context) == (None, "unresolved", "low", "workspace")
+
+
+def test_exact_imports_key_keeps_a_star_in_its_target():
+    """L1: only a pattern key substitutes; Node looks for a file named a*.ts."""
+    assert _imports("#x", {"#x": "./a*.ts"}, ["ui/a.ts"]) == _UNRESOLVED
+    assert _imports("#x", {"#x": "./a*.ts"}, ["ui/a*.ts"]) == ("ui/a*.ts", "resolved", "high")
+
+
+@pytest.mark.parametrize(
+    ("imports", "found"),
+    [
+        ({"#a/*.js": "./x/*.js", "#a/*": "./y/*"}, "ui/x/b.js"),
+        ({"#a/*": "./y/*", "#a/*.js": "./x/*.js"}, "ui/x/b.js"),
+    ],
+)
+def test_equal_prefixes_go_to_the_longer_pattern(imports, found):
+    assert _imports("#a/b.js", imports, ["ui/x/b.js", "ui/y/b.js"]) == (found, "resolved", "high")
+
+
+@pytest.mark.parametrize("target", ["./a//*", "./a/./*", "./a/*/"])
+def test_imports_target_with_an_empty_or_dot_segment_is_refused(target):
+    assert _imports("#p/x.ts", {"#p/*": target}, ["ui/a/x.ts"]) == _UNRESOLVED
+
+
+def test_condition_branches_reaching_one_file_with_different_certainty_are_low():
+    imports = {"#d": {"import": "./d.js", "default": "./d"}}
+    assert _imports("#d", imports, ["ui/d.ts"]) == ("ui/d.ts", "resolved", "low")
+
+
+@pytest.mark.parametrize("specifier", ["constants/routes", "events/bus", "process/browser", "punycode/", "url/x"])
+def test_only_real_builtin_subpaths_are_external(specifier):
+    """L2: Node has a fixed list of them; the rest are npm packages or folders."""
+    assert _bare(specifier).resolution == "unresolved"
+
+
+@pytest.mark.parametrize("specifier", ["fs/promises", "path/posix", "util/types", "stream/web", "worker_threads"])
+def test_listed_builtin_subpaths_are_external(specifier):
+    assert _bare(specifier) == (None, "external", "high", "")
+
+
+class _CountingDict(dict):
+    reads = 0
+
+    def __iter__(self):
+        type(self).reads += 1
+        return super().__iter__()
+
+    def keys(self):
+        type(self).reads += 1
+        return super().keys()
+
+    def items(self):
+        type(self).reads += 1
+        return super().items()
+
+
+def test_imports_field_is_indexed_once_not_per_lookup():
+    """M3: each # lookup used to walk every key, so n keys and n imports took
+    time growing with n squared."""
+    imports = _CountingDict({f"#k{i}/*": "./x/*" for i in range(50)})
+    imports.update({f"#e{i}": "./x.ts" for i in range(5000)})
+    context = build_context(["ui/a.ts", "ui/x.ts"], {"ui": {"imports": imports}})
+    _CountingDict.reads = 0
+    for i in range(2000):
+        resolve_specifier("ui/a.ts", f"#e{i}", context)
+        resolve_specifier("ui/a.ts", f"#k{i % 50}/y", context)
+    assert _CountingDict.reads == 0
+
+
+def test_context_keeps_only_what_resolution_needs():
+    """M4: a package.json can be megabytes; the context should not hold it."""
+    context = build_context(["a.ts"], {"": {"name": "a", "scripts": {"x": "y" * 1000}, "dependencies": {"z": "1"}}})
+    assert context.packages[""] == PackageSummary(name="a", declared=frozenset({"z"}), imports=None, oversized=False)
+    assert "scripts" not in repr(context)
+
+
+def test_oversized_imports_field_is_flagged_for_a_warning():
+    context = build_context(["ui/a.ts"], {"ui": {"imports": {f"#p{i}/*": "./x/*" for i in range(101)}}})
+    assert context.packages["ui"].oversized is True
+
+
+# --- Third review, 2026-12-17 ------------------------------------------------------
+
+
+@pytest.mark.parametrize("nearest", [None, {"imports": {f"#k{i}": "./x.ts" for i in range(1001)}}])
+def test_hash_import_under_a_manifest_that_was_not_read_is_low_confidence(nearest):
+    """L3: not reading the manifest says nothing about the import."""
+    context = build_context(["ui/a.ts", "ui/x.ts"], {"ui": nearest})
+    assert resolve_specifier("ui/a.ts", "#k1", context) == (None, "unresolved", "low", "")
+
+
+def test_more_keys_than_the_limit_is_oversized():
+    context = build_context(["ui/a.ts"], {"ui": {"imports": {f"#k{i}": "./x.ts" for i in range(1001)}}})
+    assert context.packages["ui"].oversized is True
+
+
+def test_pattern_needs_text_where_its_star_is():
+    """Node: #lib/ does not match #lib/*, which needs at least one character."""
+    assert _imports("#lib/", {"#lib/*": "./src/lib/*"}, ["ui/src/lib/index.ts", "ui/src/lib/.ts"]) == _UNRESOLVED
+
+
+def test_imports_target_that_climbs_is_invalid_not_an_alias():
+    """L4: Node requires ./ at the start of a local target."""
+    assert _imports("#x", {"#x": "../x.ts"}, ["x.ts"]) == _UNRESOLVED

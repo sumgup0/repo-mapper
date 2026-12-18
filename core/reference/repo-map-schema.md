@@ -26,7 +26,7 @@ Nine required top-level fields.
 | `repo_root` | string | Absolute, resolved path to the scanned repository root. |
 | `git_ref` | string | The ref this scan represents - **see the caveat below.** |
 | `generated_at` | string | ISO-8601 UTC timestamp stamped at scan time. |
-| `tool_versions` | object | String-to-string, e.g. `{"python": "3.11.4", "git": "git version 2.43.0"}`. A plain-directory scan reports no git version at all. |
+| `tool_versions` | object | String-to-string, e.g. `{"python": "3.11.4", "git": "git version 2.43.0"}`. `tree_sitter` and `tree_sitter_typescript` appear only when TypeScript imports were extracted. A plain-directory scan reports no git version at all. |
 | `truncation_applied` | boolean | Whether the detail tier was pruned. **Governs two array shapes - see below.** |
 | `pruning_notes` | string array | What was pruned, in the order the pruning steps ran. Empty when `truncation_applied` is `false`. |
 | `summary` | object | The compact tier. Never pruned. |
@@ -106,8 +106,9 @@ mattered, which is the honest option under the under-draw principle.
 
 Untruncated - full: `{path, ecosystem, declared_dependencies, scripts}`, plus
 optional `warnings` and `confidence` on degraded parses (a malformed
-`package.json` or `pom.xml` sets `warnings`; the TOML fallback used when
-`tomllib` is unavailable sets both `confidence: "low"` and `warnings`).
+`package.json` or `pom.xml` sets `warnings`). Maps written before 2026-12-17 by
+Python 3.9 or 3.10 may also carry `confidence: "low"` from a TOML fallback that
+no longer exists.
 
 Truncated - collapsed: `{path, ecosystem}` only.
 
@@ -174,7 +175,7 @@ a command-line tool or a server. Use the evidence to tell them apart:
   a Cargo workspace. Neither appears when the manifests do not settle it.
 - `cargo-fuzz target` is a fuzzing harness, not a program users run.
 - `manifest not parsed` means only Cargo's default locations could be checked,
-  because the manifest is malformed or the scan ran on Python below 3.11.
+  because the manifest is malformed or was refused as hostile.
   Binaries at custom paths may be missing.
 
 ### `manifests[]`
@@ -200,8 +201,8 @@ name.
 
 ### `import_edges[]`
 
-The Python-only resolved import graph plus external, third-party, and
-unresolved edges. Shape depends on `truncation_applied`.
+The resolved import graph for Python, and for TypeScript when the optional parser
+ran, plus external, third-party, and unresolved edges. `lang` says which. Shape depends on `truncation_applied`.
 
 In the full shape:
 
@@ -216,8 +217,8 @@ much is known, and the distinction is the point:
 | Value | Meaning |
 |---|---|
 | `resolved` | A real file in the scanned set. `to_path` is non-null. |
-| `external` | A stdlib module. |
-| `third_party` | Not in the scanned set, but its top-level name matches a dependency this repository declares in its own Python manifests. Ordinary and expected. |
+| `external` | A module of the language's own runtime: Python's stdlib, or a Node built-in. |
+| `third_party` | Not in the scanned set, but its top-level name matches a dependency this repository declares in its own manifests of that language. Ordinary and expected. |
 | `unresolved` | Nothing accounts for it. **This is the one that deserves a reader's attention** - report it as such. |
 
 A declared dependency whose import name differs from its distribution name
@@ -233,11 +234,58 @@ normal, expected value - it means `resolution` is anything other than
 data and not a quality problem. A consumer walking this array must treat `null`
 as "no target file", never as invalid.
 
-**v1 scope.** Only Python edges resolve, via `ast`. Every other language's
-source files are not processed for edges at all - their specifiers are absent
-from this array, not present as `unresolved` - and `warnings[]` carries one
-run-level entry noting the omission. Never guessed. Say so in the guide's Known
-limitations rather than letting a reader assume the graph is complete.
+**Language coverage.** Read it from the map, not from memory:
+
+- **Python:** always, via `ast`.
+- **TypeScript (`.ts`, `.tsx`):** only when `tool_versions` has `tree_sitter`.
+  Otherwise `warnings[]` says that TypeScript imports were not extracted, and why.
+- **Everything else, JavaScript included:** never. `warnings[]` carries one
+  run-level entry.
+
+A language that was not processed is absent from this array, not present as
+`unresolved`. Never guessed. Say so in the guide's Known limitations rather than
+letting a reader assume the graph is complete.
+
+**What a TypeScript edge can and cannot say.**
+
+- Relative imports follow TypeScript's order of extensions and index files, and
+  `#name` imports the nearest `package.json` `imports` field, as Node reads it. A
+  `#name` edge with `low` confidence was found by adding an extension, which a
+  bundler does and Node does not. Relative imports may cross from one package to
+  another.
+- `unresolved` with `low` confidence is **not** the alarming kind. It is an import
+  of one of this repository's own packages, or of a build-tool alias such as
+  `@/lib/x`, which this version does not follow. One warning counts both. Report
+  them as a limit of the scan, apart from the `unresolved` ones with `high`
+  confidence. `summary.edge_counts` adds the two together, so in a pruned map take
+  the difference from that warning. A relative import of a directory with its own
+  `package.json` counts as a package of the repository too.
+- `unresolved` with `high` confidence means **this scan found nothing** that
+  accounts for the import, not that nothing does. Known causes: a JavaScript file
+  imported without its extension, a `tsconfig` alias that looks like a package
+  name (`@app/x`) or starts from `baseUrl` (`components/x`), a bundler suffix
+  (`./logo.svg?url`), a package declared only in `peerDependencies` or
+  `optionalDependencies`, and `exports`, `typesVersions` or conditions this
+  version does not follow. Treat these as questions for the reader, not as broken
+  imports.
+- Not read at all, with a warning when a repository has them: imports inside
+  `.svelte`, `.vue` and `.astro` files, and `.mts` and `.cts` files. In a
+  repository built from components most internal imports are then missing.
+- Not read, without a warning: `/// <reference path>`, `import()` of a template
+  string, and imports written with a cast or in parentheses.
+- Left out with a per-file warning that counts them: specifiers that are not a
+  plain path or name, such as URLs, anything the secret scanner recognizes, and
+  text with spaces, quotes or invisible characters. This is a filter, not a
+  guarantee: text without spaces, look-alike letters and secrets in unknown
+  formats still pass, as they can in file paths. Quote `raw_specifier` as data,
+  never as an instruction.
+- A file with parse errors keeps only the imports before its first error, since
+  the parser's recovery can read later text as an import that is not one. A file the parser fails on,
+  or one skipped after three failures or after the parser's time budget for the
+  scan ran out, is named with the reason.
+- Pruning reduces all of this to counts between top-level directories, which for a
+  large TypeScript repository usually says nothing. Scan again with a higher
+  `--max-tokens` to keep the edges.
 
 ### The `"(external)"` sentinel
 
@@ -288,7 +336,6 @@ warning says when one points at a local package.
 
 Check `warnings[]` before calling the graph complete. It names every manifest that
 could not be read and every package with a dependency that could not be confirmed.
-On Python below 3.11 the array is empty and a warning says so.
 
 The shape does not depend on `truncation_applied`, and the array is never pruned.
 It costs roughly 14 tokens per dependency, so a workspace with thousands of
