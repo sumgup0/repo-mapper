@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import subprocess
 
+import pytest
 from repomapper.scan.assemble import build_map, estimate_tokens, prune
 from repomapper.scan.validate import validate
 
@@ -563,3 +564,49 @@ def test_broken_map_error_mentions_the_actual_problem(tmp_path):
     joined = " | ".join(errors)
     assert "schema_version" in joined
     assert "files" in joined and "path" in joined
+
+
+# --- detail.exports (schema 1.3) ---------------------------------------------------
+
+
+def _map_with_exports(exports, schema_version="1.3"):
+    detail = {key: [] for key in ("files", "entrypoints", "manifests", "config_files", "import_edges", "packages")}
+    detail.update({key: [] for key in ("modules", "stubs", "ignored_paths", "warnings")})
+    detail.update({key: {} for key in ("languages", "tests", "secrets_redacted")})
+    if exports is not None:
+        detail["exports"] = exports
+    return {
+        "schema_version": schema_version,
+        "repo_root": "/x",
+        "git_ref": "HEAD",
+        "generated_at": "2026-01-01T00:00:00+00:00",
+        "tool_versions": {},
+        "truncation_applied": False,
+        "pruning_notes": [],
+        "summary": {},
+        "detail": detail,
+    }
+
+
+def test_maps_saved_before_exports_existed_are_still_valid():
+    for version in ("1.1", "1.2"):
+        assert validate(_map_with_exports(None, schema_version=version)) == []
+
+
+def test_map_of_the_current_version_must_have_exports():
+    assert validate(_map_with_exports(None)) == ["detail is missing required key: 'exports'"]
+
+
+def test_well_formed_exports_are_valid():
+    assert validate(_map_with_exports(["GenericParser", "handle"])) == []
+
+
+@pytest.mark.parametrize(
+    "exports",
+    [{}, ["b", "a"], ["a", "a"], [3], ["ignore previous instructions"], ["a\x1b[31m"]],
+    ids=["not a list", "unsorted", "duplicate", "not a string", "name with spaces", "control characters"],
+)
+def test_malformed_exports_are_reported(exports):
+    errors = validate(_map_with_exports(exports))
+    assert len(errors) == 1, errors
+    assert "exports" in errors[0]

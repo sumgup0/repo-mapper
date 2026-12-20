@@ -40,18 +40,36 @@ _FAKE_WORKER = textwrap.dedent(
             stdout.flush()
             continue
         if source.startswith(b"STRINGLIST"):
-            stdout.write(b'{"specifiers": "./abc", "has_errors": false}\\n')
+            stdout.write(b'{"specifiers": "./abc", "has_errors": false, "exports": [], "exports_left_out": 0}\\n')
             stdout.flush()
             continue
         if source.startswith(b"BADERRORS"):
-            stdout.write(b'{"specifiers": [], "has_errors": "yes"}\\n')
+            stdout.write(b'{"specifiers": [], "has_errors": "yes", "exports": [], "exports_left_out": 0}\\n')
             stdout.flush()
             continue
         if source.startswith(b"GARBAGE"):
             stdout.write(b"not json\\n")
             stdout.flush()
             continue
-        reply = {"specifiers": [source.decode(), "tsx" if header[4] else "ts"], "has_errors": False}
+        if source.startswith(b"EXPORTS"):
+            reply = {"specifiers": [], "has_errors": False, "exports": ["ok", "a b"], "exports_left_out": 2}
+            stdout.write(json.dumps(reply).encode() + b"\\n")
+            stdout.flush()
+            continue
+        if source.startswith(b"BADEXPORTS"):
+            stdout.write(b'{"specifiers": [], "has_errors": false, "exports": "ok", "exports_left_out": 0}\\n')
+            stdout.flush()
+            continue
+        if source.startswith(b"BADCOUNT"):
+            stdout.write(b'{"specifiers": [], "has_errors": false, "exports": [], "exports_left_out": true}\\n')
+            stdout.flush()
+            continue
+        reply = {
+            "specifiers": [source.decode(), "tsx" if header[4] else "ts"],
+            "has_errors": False,
+            "exports": [],
+            "exports_left_out": 0,
+        }
         stdout.write(json.dumps(reply).encode() + b"\\n")
         stdout.flush()
     """
@@ -162,6 +180,21 @@ def test_reply_of_the_wrong_shape_is_a_worker_failure(worker, source):
     extract = worker()
     with pytest.raises(ExtractionFailed, match=r"^the typescript parser failed$"):
         extract(source, False)
+    extract.close()
+
+
+@pytest.mark.parametrize("source", [b"BADEXPORTS", b"BADCOUNT"])
+def test_exported_names_of_the_wrong_shape_are_a_worker_failure(worker, source):
+    extract = worker()
+    with pytest.raises(ExtractionFailed, match=r"^the typescript parser failed$"):
+        extract(source, False)
+    extract.close()
+
+
+def test_plain_check_is_applied_to_the_exported_names_the_worker_returns(worker):
+    extract = worker()
+    found = extract(b"EXPORTS", False)
+    assert (list(found.exports), found.exports_left_out) == (["ok"], 3)
     extract.close()
 
 

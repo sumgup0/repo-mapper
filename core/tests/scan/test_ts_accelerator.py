@@ -113,7 +113,7 @@ def test_every_import_form_is_extracted_in_order(is_tsx):
         function late() { return require("./j"); }
     """
     expected = ["./a", "./b", "./c", "./d", "./e", "./f", "./g", "./h", "./i.json", "./j"]
-    assert _extract(source, is_tsx=is_tsx) == (expected, 0, False)
+    assert _extract(source, is_tsx=is_tsx)[:3] == (expected, 0, False)
 
 
 @requires_tree_sitter
@@ -136,27 +136,27 @@ def test_every_import_form_is_extracted_in_order(is_tsx):
     ],
 )
 def test_text_that_is_not_an_import_gives_nothing(source):
-    specifiers, left_out, _has_errors = _extract(source)
+    specifiers, left_out, _has_errors = _extract(source)[:3]
     assert (specifiers, left_out) == ([], 0)
 
 
 @requires_tree_sitter
 def test_tsx_grammar_reads_jsx():
     source = 'import a from "./a";\nexport const X = () => <a.B c="import d from \'./no\'">text</a.B>;\nimport "./b";\n'
-    assert _extract(source, is_tsx=True) == (["./a", "./b"], 0, False)
+    assert _extract(source, is_tsx=True)[:3] == (["./a", "./b"], 0, False)
 
 
 @requires_tree_sitter
 def test_imports_before_a_syntax_error_are_kept():
     source = 'import "./a";\nimport "./b";\nimport "./c";\nconst = = ;\n'
-    assert _extract(source) == (["./a", "./b", "./c"], 0, True)
+    assert _extract(source)[:3] == (["./a", "./b", "./c"], 0, True)
 
 
 @requires_tree_sitter
 def test_free_text_and_urls_are_left_out_and_counted():
     unusual = ["x" * 201, "a b", "a\\u0007", "a\\nb", "https://user:secret@example.com/x.js", ""]
     source = "".join(f'import "{text}";\n' for text in unusual) + f'import "{"y" * 200}";\n'
-    assert _extract(source) == (["y" * 200], len(unusual), False)
+    assert _extract(source)[:3] == (["y" * 200], len(unusual), False)
 
 
 @pytest.mark.parametrize(
@@ -215,7 +215,7 @@ def test_ordinary_paths_and_names_are_plain(specifier):
 @requires_tree_sitter
 def test_specifiers_with_escapes_are_left_out():
     """An escape could hide what rule R20 looks for."""
-    assert _extract('import "./\\u0061";\nimport "https:\\u002f/h/x";\n') == ([], 2, False)
+    assert _extract('import "./\\u0061";\nimport "https:\\u002f/h/x";\n')[:3] == ([], 2, False)
 
 
 @requires_tree_sitter
@@ -223,7 +223,7 @@ def test_specifiers_with_escapes_are_left_out():
     "source", [b"", b"\xff\xfe\x00", b'\xef\xbb\xbfimport "./a";', b'import "./a";\r\nimport "./b";']
 )
 def test_unusual_bytes_do_not_raise(source):
-    specifiers, _left_out, _has_errors = _extract(source)
+    specifiers, _left_out, _has_errors = _extract(source)[:3]
     assert specifiers == [name for name in ("./a", "./b") if name.encode() in source]
 
 
@@ -411,3 +411,137 @@ def test_startup_check_failure_means_no_accelerator(monkeypatch, tmp_path):
     _versions(monkeypatch)
     monkeypatch.setattr(ts_accelerator, "_WORKER_SCRIPT", broken)
     assert detect_ts_accelerator() == (None, "could not be loaded")
+
+
+# --- Exported names (schema 1.3): the same parse also records what a file exports ---
+
+
+@requires_tree_sitter
+@pytest.mark.parametrize("is_tsx", [False, True])
+def test_every_covered_export_form_records_its_name(is_tsx):
+    source = """
+        export function f() {}
+        export async function af() {}
+        export function* g() {}
+        export class C {}
+        export abstract class AC {}
+        export interface I {}
+        export type T = string;
+        export enum E { A }
+        export const enum CE { B }
+        export namespace N {}
+        export const k = 1, k2 = 2;
+        export let l;
+        export var v = 3;
+        export declare function df(): void;
+        export declare const dc: number;
+        export declare class DC {}
+        const local = 1, other = 2, third = 3;
+        export { local, other as renamed };
+        export type { third };
+        export default function named() {}
+    """
+    found = _extract(source, is_tsx=is_tsx)
+    assert list(found.exports) == [
+        "f", "af", "g", "C", "AC", "I", "T", "E", "CE", "N", "k", "k2", "l", "v",
+        "df", "dc", "DC", "local", "renamed", "third", "named",
+    ]  # fmt: skip
+    assert found.exports_left_out == 0
+
+
+@requires_tree_sitter
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("export default class Widget {}", ["Widget"]),
+        ("export default abstract class Base {}", ["Base"]),
+        ("export default interface Shape {}", ["Shape"]),
+        ("const app = 1;\nexport default app;", ["app"]),
+        ("const a = 1;\nexport { a as default };", ["a"]),
+    ],
+)
+def test_a_named_default_export_records_the_name(source, expected):
+    assert list(_extract(source).exports) == expected
+
+
+@requires_tree_sitter
+@pytest.mark.parametrize(
+    "source",
+    [
+        'export { a } from "./a";',
+        'export * from "./b";',
+        'export * as ns from "./c";',
+        "export default function () {}",
+        "export default class {}",
+        "export default (1 + 2);",
+        'declare module "m" { export const inner = 1; }',
+        "declare global { export const g: number; }",
+        "export namespace N { export const nested = 1; }",
+        "class Hidden { method() {} }\nconst notExported = 1;",
+        "export class Owner { method() {} field = 1; }",
+    ],
+    ids=[
+        "re-export",
+        "export star",
+        "export star as",
+        "anonymous default function",
+        "anonymous default class",
+        "default expression",
+        "module augmentation",
+        "global augmentation",
+        "namespace member",
+        "not exported",
+        "class members",
+    ],
+)
+def test_forms_outside_the_index_record_nothing_beyond_top_level_names(source):
+    """Documented as left out, without a warning: nothing at the top level is lost."""
+    found = _extract(source)
+    assert [name for name in found.exports if name not in ("N", "Owner")] == []
+    assert found.exports_left_out == 0
+
+
+@requires_tree_sitter
+@pytest.mark.parametrize(
+    ("source", "left_out"),
+    [
+        ("export const { a, b } = o;", 1),
+        ("export const [x] = arr, plain = 1;", 1),
+        ("export = thing;", 1),
+        ("export import A = B.C;", 1),
+        ('const c = 1;\nexport { c as "quoted" };', 1),
+        ('export { "quoted" as q } from "./x";', 0),
+    ],
+)
+def test_exports_whose_name_cannot_be_recorded_are_counted(source, left_out):
+    found = _extract(source)
+    assert found.exports_left_out == left_out
+    assert list(found.exports) == (["plain"] if "plain" in source else [])
+
+
+@requires_tree_sitter
+def test_export_names_with_escapes_are_left_out():
+    """An escaped identifier could spell a name that is not what the source shows."""
+    found = _extract("export const \\u0061bc = 1;\nexport const ok = 2;\n")
+    assert list(found.exports) == ["ok"]
+    assert found.exports_left_out == 1
+
+
+@requires_tree_sitter
+def test_no_exported_name_after_the_first_parse_error_is_trusted():
+    found = _extract("export const before = 1;\nconst = = ;\nexport const after = 2;\n")
+    assert found.has_errors is True
+    assert list(found.exports) == ["before"]
+
+
+@pytest.mark.parametrize("name", ["a", "_private", "$store", "GenericParser", "caf\u00e9", "x" * 200, "k2"])
+def test_identifier_names_are_plain(name):
+    assert ts_accelerator.is_plain_name(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["", "x" * 201, "2fast", "a b", "a-b", "a.b", "\\u0061", "a\u200bb", "a\u3164", "AKIAIOSFODNN7EXAMPLE", 3, None],
+)
+def test_other_names_are_not_plain(name):
+    assert not ts_accelerator.is_plain_name(name)

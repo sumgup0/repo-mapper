@@ -341,7 +341,7 @@ def test_cli_writes_the_schema_version_that_has_packages(tmp_path):
     args = [sys.executable, str(script), str(tmp_path / "repo"), "--plain-dir", "--out", str(out)]
     subprocess.run(args, check=True, capture_output=True, timeout=60)
     written = json.loads(out.read_text(encoding="utf-8"))
-    assert written["schema_version"] == "1.2"
+    assert written["schema_version"] == "1.3"
     assert written["detail"]["packages"] == []
 
 

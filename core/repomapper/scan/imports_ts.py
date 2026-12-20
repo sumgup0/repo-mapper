@@ -1,4 +1,5 @@
-"""TypeScript import edges: read each file, extract, resolve, and state the gaps.
+"""TypeScript import edges and exported names: read each file, extract, resolve,
+and state the gaps.
 
 Joins the two halves that know nothing of each other: ``ts_accelerator.py``
 (bytes to specifiers, needs tree-sitter) and ``ts_resolve.py`` (specifier to
@@ -14,7 +15,7 @@ from __future__ import annotations
 import posixpath
 from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from .fsutil import MAX_EDGES_PER_FILE, MAX_READ_BYTES, StrPath, edges_left_out_warning, is_binary
 from .languages import detect_language
@@ -25,11 +26,38 @@ from .ts_resolve import build_context, resolve_specifier, summarize_package
 _COMPONENT_SUFFIXES = (".svelte", ".vue", ".astro")
 _COMPONENT_WARNING = "imports inside single-file components (.svelte, .vue, .astro) not extracted"
 
+# Exported names (schema 1.3) are never pruned, so they are capped instead. In a
+# workspace with 619 TypeScript files (measured 2026-12-18) the most one file
+# exported was 49, and the whole workspace 1,432 unique names at about 5 tokens
+# each, so 5,000 such names add about 25k tokens. Names may be 200 characters
+# long, so a count alone would let a repository built to inflate the map reach
+# about 250k; the character limit (owner ruling 2026-12-18) keeps it near 30k.
+MAX_EXPORTS_PER_FILE = 1000
+MAX_EXPORTS_PER_SCAN = 5000
+MAX_EXPORT_CHARACTERS_PER_SCAN = 100_000
+_UNNAMED = "without a recorded name (destructuring, export =, export import, or not a plain identifier)"
+
+
+class TsScan(NamedTuple):
+    """What the TypeScript files of a scan give the map."""
+
+    edges: list[dict[str, Any]]
+    warnings: list[str]
+    exports: list[str]
+
 
 def extract_ts_edges(
     root: StrPath, files: list[str], accelerator: TsAccelerator | None, unavailable: str
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Return ``(edges, warnings)`` for every scanned ``.ts`` and ``.tsx`` file.
+    See ``scan_typescript``, which also returns the exported names."""
+    scan = scan_typescript(root, files, accelerator, unavailable)
+    return scan.edges, scan.warnings
+
+
+def scan_typescript(root: StrPath, files: list[str], accelerator: TsAccelerator | None, unavailable: str) -> TsScan:
+    """Return the edges, warnings and exported names of every scanned ``.ts``
+    and ``.tsx`` file.
 
     Args:
         root: Repository root.
@@ -40,6 +68,13 @@ def extract_ts_edges(
     Edges have the same shape as Python ones, one per import statement (R8), and
     are sorted by ``(from_path, raw_specifier)``. A file keeps at most
     ``MAX_EDGES_PER_FILE`` of them; a warning counts the rest.
+
+    Exported names come from the same parse and follow the same rules: none
+    without the accelerator, none after a file's first parse error, and the
+    existing warnings for both say so. They are one sorted list of unique names,
+    at most ``MAX_EXPORTS_PER_FILE`` from a file, ``MAX_EXPORTS_PER_SCAN`` in all
+    and ``MAX_EXPORT_CHARACTERS_PER_SCAN`` characters in all, with a warning
+    counting what each limit left out.
     """
     root_path = Path(root)
     lowered = [path.lower() for path in files]
@@ -48,9 +83,9 @@ def extract_ts_edges(
         warnings.append("imports in .mts and .cts files not extracted")
     sources = [path for path in files if detect_language(path) == "typescript"]
     if not sources:
-        return [], warnings
+        return TsScan([], warnings, [])
     if accelerator is None:
-        return [], [f"typescript imports not extracted (tree-sitter accelerator {unavailable})", *warnings]
+        return TsScan([], [f"typescript imports not extracted (tree-sitter accelerator {unavailable})", *warnings], [])
 
     manifests = [path for path in files if posixpath.basename(path) == "package.json"]
     # Summarized one at a time, so at most one parsed manifest is held at once.
@@ -62,6 +97,7 @@ def extract_ts_edges(
             warnings.append(f"{manifest}: imports field too large to follow; its # imports are left unresolved")
 
     edges: list[dict[str, Any]] = []
+    exports: set[str] = set()
     reasons: Counter[str] = Counter()
     for path in sources:
         source = _read(root_path / path)
@@ -80,6 +116,15 @@ def extract_ts_edges(
                 f"{path}: {found.left_out} typescript import(s) left out because the specifier "
                 "is not a plain path or name"
             )
+        if found.exports_left_out:
+            warnings.append(f"{path}: {found.exports_left_out} typescript export(s) {_UNNAMED}")
+        if len(found.exports) > MAX_EXPORTS_PER_FILE:
+            left_out = len(found.exports) - MAX_EXPORTS_PER_FILE
+            warnings.append(
+                f"{path}: {left_out} typescript exported name(s) left out, "
+                f"over the limit of {MAX_EXPORTS_PER_FILE} per file"
+            )
+        exports.update(found.exports[:MAX_EXPORTS_PER_FILE])
         if len(found.specifiers) > MAX_EDGES_PER_FILE:
             warnings.append(edges_left_out_warning(path, len(found.specifiers) - MAX_EDGES_PER_FILE))
         for specifier in found.specifiers[:MAX_EDGES_PER_FILE]:
@@ -102,7 +147,30 @@ def extract_ts_edges(
             f"of this repository, {reasons['alias']} using a build-tool alias"
         )
     edges.sort(key=lambda edge: (edge["from_path"], edge["raw_specifier"]))
-    return edges, warnings
+    names, limit_warnings = _limit_exports(sorted(exports))
+    return TsScan(edges, [*warnings, *limit_warnings], names)
+
+
+def _limit_exports(names: list[str]) -> tuple[list[str], list[str]]:
+    """Keep the first names of a sorted list within the per-scan limits. Cut
+    alphabetically, so which names stay does not depend on file order."""
+    warnings = []
+    if len(names) > MAX_EXPORTS_PER_SCAN:
+        warnings.append(
+            f"{len(names) - MAX_EXPORTS_PER_SCAN} typescript exported name(s) left out, "
+            f"over the limit of {MAX_EXPORTS_PER_SCAN} per scan"
+        )
+        names = names[:MAX_EXPORTS_PER_SCAN]
+    total = kept = 0
+    while kept < len(names) and total + len(names[kept]) <= MAX_EXPORT_CHARACTERS_PER_SCAN:
+        total += len(names[kept])
+        kept += 1
+    if kept < len(names):
+        warnings.append(
+            f"{len(names) - kept} typescript exported name(s) left out, "
+            f"over the limit of {MAX_EXPORT_CHARACTERS_PER_SCAN} characters per scan"
+        )
+    return names[:kept], warnings
 
 
 def _read(path: Path) -> bytes | None:
