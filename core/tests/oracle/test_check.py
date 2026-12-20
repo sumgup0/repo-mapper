@@ -526,3 +526,50 @@ def test_dependency_name_never_satisfies_the_hard_gate():
     report = check(_rich_map(), "```mermaid\nflowchart TD\n  A[@acme/core] --> B[packages/db]\n```\n")
     assert not report.ok
     assert any("'@acme/core'" in failure for failure in report.hard_failures)
+
+
+# --- Exported TypeScript names (schema 1.3) ----------------------------------------
+#
+# detail.exports lists the names the scanned TypeScript files export. They quiet
+# the prose channel only: a symbol is not a file, so it never satisfies a
+# citation or a diagram node.
+
+
+def _exports_map(**detail):
+    return _rich_map(exports=["GenericParser", "handleAlert"], **detail)
+
+
+@pytest.mark.parametrize("token", ["GenericParser", "handleAlert"])
+def test_prose_token_naming_an_exported_name_is_not_flagged(token):
+    assert check(_exports_map(), f"See `{token}` here.").soft_flags == []
+
+
+@pytest.mark.parametrize("token", ["GenericParse", "genericparser", "GenericParser.canParse", "Ghost"])
+def test_prose_token_that_is_not_an_exported_name_is_still_flagged(token):
+    assert len(check(_exports_map(), f"See `{token}` here.").soft_flags) == 1
+
+
+def test_citing_an_exported_name_still_fails_the_hard_gate():
+    report = check(_exports_map(), "<!-- src: GenericParser -->\n")
+    assert not report.ok
+    assert any("'GenericParser'" in failure for failure in report.hard_failures)
+
+
+def test_dotted_diagram_node_naming_an_exported_name_still_fails():
+    report = check(_exports_map(), "```mermaid\nflowchart TD\n  A[parsers.GenericParser]\n```\n")
+    assert not report.ok
+
+
+def test_bare_diagram_label_naming_an_exported_name_still_draws_its_advisory():
+    report = check(_exports_map(), "```mermaid\nflowchart TD\n  A[GenericParser]\n```\n")
+    assert report.ok
+    assert len(report.soft_flags) == 1
+    assert "diagram label 'GenericParser'" in report.soft_flags[0]
+
+
+def test_map_without_exports_resolves_no_symbols():
+    assert len(check(_rich_map(), "See `GenericParser`.").soft_flags) == 1
+
+
+def test_malformed_exports_are_ignored_not_fatal():
+    assert len(check(_rich_map(exports="GenericParser"), "See `GenericParser`.").soft_flags) == 1

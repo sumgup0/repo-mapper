@@ -617,6 +617,13 @@ def _is_bare_word(ref: str) -> bool:
 # nothing false, while a citation is evidence and must name a file or module.
 # Dependency, script and env names never satisfy the hard gate -- a declared
 # dependency is not this repository's code.
+#
+# The names TypeScript files export (detail.exports, schema 1.3) join the same
+# prose-only set. A symbol is not a file or module, so it never satisfies a
+# citation or a diagram node; a bare-word node naming one keeps its advisory.
+# On the trial guide this resolved 111 of the 657 prose advisories left after
+# the names above (2026-12-18); most of the rest are class members, string
+# values and column names, which the map does not record.
 
 
 def _directories(file_paths: set[str]) -> set[str]:
@@ -651,6 +658,9 @@ def _recorded_names(detail: dict[str, Any], file_paths: set[str]) -> set[str]:
     for record in packages if isinstance(packages, list) else []:
         if isinstance(record, dict) and isinstance(record.get("name"), str):
             names.add(record["name"])
+    exports = detail.get("exports")
+    if isinstance(exports, list):
+        names |= _strings(exports)
     return names
 
 
@@ -704,7 +714,8 @@ def check(repo_map: dict[str, Any], md: str) -> Report:
     resolve against any of the three sets is added to ``soft_flags`` (never
     ``hard_failures`` -- prose backticks are never hard-classified,
     regardless of ``ignored_paths``). A prose token that names a directory or
-    another name the map records (``_recorded_names``) is not flagged.
+    another name the map records (``_recorded_names``), a TypeScript exported
+    name included, is not flagged.
 
     Returns a :class:`Report` with ``ok`` set from ``hard_failures`` alone.
     """
