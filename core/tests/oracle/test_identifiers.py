@@ -348,3 +348,11 @@ def test_sequence_diagram_after_frontmatter_and_comments_is_still_recognized():
 def test_participant_shaped_line_in_a_flowchart_is_not_a_participant():
     c = extract_claims("```mermaid\nflowchart TD\n  participant pkg/ghost.py\n```\n")
     assert "pkg/ghost.py" not in c.mermaid_refs
+
+
+def test_scan_citations_are_a_channel_of_their_own():
+    """A map field is not a file, so it never enters the set checked against files."""
+    claims = extract_claims("<!-- scan: detail.files, summary.stub_count -->\n<!-- src: core/a.py -->\n")
+    assert claims.scan_fields == ["detail.files", "summary.stub_count"]
+    assert claims.citations == ["core/a.py"]
+    assert claims.hard == ["core/a.py"]

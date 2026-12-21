@@ -573,3 +573,84 @@ def test_map_without_exports_resolves_no_symbols():
 
 def test_malformed_exports_are_ignored_not_fatal():
     assert len(check(_rich_map(exports="GenericParser"), "See `GenericParser`.").soft_flags) == 1
+
+
+# --- scan: citations name a field of the map ---------------------------------------
+#
+# A number the scanner produced has no source file that shows it (trial finding
+# T7, 2026-12-17). ``<!-- scan: detail.files -->`` cites the map instead, and
+# like every citation it must resolve.
+
+
+def _map_with_fields() -> dict:
+    repo_map = _hand_built_repo_map(
+        files=[{"path": "core/a.py", "loc": 3}, {"path": "core/b.py"}],
+        modules=[{"name": "core", "file_count": 2}],
+    )
+    repo_map["truncation_applied"] = False
+    repo_map["summary"] = {"stub_count": 0, "edge_counts": {"unresolved": 1}}
+    repo_map["detail"]["stubs"] = []
+    return repo_map
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "detail.files",
+        "summary.stub_count",
+        "summary.edge_counts.unresolved",
+        "truncation_applied",
+        "detail.stubs",
+        "detail.stubs[]",
+        "detail.files[]",
+        "detail.files[].path",
+        "detail.files[].loc",
+    ],
+)
+def test_scan_citation_of_a_map_field_passes(field):
+    """A field that is empty, zero or false is still there; ``loc`` is in one record only."""
+    report = check(_map_with_fields(), f"The scan lists 2 files.\n<!-- scan: {field} -->\n")
+    assert (report.hard_failures, report.soft_flags, report.ok) == ([], [], True)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "detail.nonsense",
+        "files",
+        "detail.files.path",
+        "detail.files[].size_bytes",
+        "detail.stubs[].line",
+        "summary[]",
+        "summary.stub_count.total",
+        "detail.",
+        "detail.files[0].path",
+        "core/a.py",
+        "core",
+        "repo-map.json",
+        "412 files",
+    ],
+)
+def test_scan_citation_that_is_not_a_map_field_is_a_hard_failure(field):
+    """No carve-out applies: not for a real file, a module name or a tool artifact."""
+    report = check(_map_with_fields(), f"<!-- scan: {field} -->\n")
+    assert report.ok is False
+    assert report.hard_failures == [f"unknown map field: '{field}' is not in repo-map.json."]
+
+
+def test_every_entry_of_a_scan_citation_is_checked_once():
+    md = "<!-- scan: detail.files, detail.nope,\n  detail.gone -->\n<!-- SCAN: detail.nope -->\n"
+    assert check(_map_with_fields(), md).hard_failures == [
+        "unknown map field: 'detail.gone' is not in repo-map.json.",
+        "unknown map field: 'detail.nope' is not in repo-map.json.",
+    ]
+
+
+def test_a_map_field_in_a_src_citation_is_still_a_hard_failure():
+    report = check(_map_with_fields(), "<!-- src: detail.files -->\n")
+    assert report.ok is False
+
+
+def test_scan_citation_shown_as_an_example_is_not_checked():
+    md = "Write `<!-- scan: detail.nope -->`.\n\n```markdown\n<!-- scan: detail.nope -->\n```\n"
+    assert check(_map_with_fields(), md).hard_failures == []

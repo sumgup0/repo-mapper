@@ -26,12 +26,17 @@ machine exactly for that reason -- see the comment above ``_FENCE_OPEN_RE``
 for the full list of semantics being replicated and what each divergence
 would cost.
 
-Three extraction channels, each answering a different question:
+Four extraction channels, each answering a different question:
 
 - ``citations``: explicit, deliberate references a guide author places in
   ``<!-- src: ... -->`` / ``<!-- why: ... -->`` comments specifically so a
   tool (this oracle) can check them. These are never rendered visibly (HTML
   comments), so they carry no other purpose.
+- ``scan_fields``: the entries of ``<!-- scan: ... -->`` comments, which cite
+  the map itself for a number the scanner produced. Each names a field of
+  repo-map.json (``detail.files``), so it is checked against the map's own keys
+  and never against files, and a file never satisfies it. ``check`` confirms
+  that the field exists, not that the number in the sentence is right.
 - ``mermaid_refs``: file- or Python-symbol-shaped tokens appearing as node
   labels inside fenced ```mermaid blocks. A flowchart node like
   ``A[core/a.py]`` or ``B[pkg.mod]`` is an implicit claim that
@@ -56,7 +61,8 @@ Three extraction channels, each answering a different question:
 deduplicated, sorted union Task 33 validates (a citation or a diagram-node
 reference is a deliberate, explicit claim; an unresolved one is the exact
 fabrication this oracle exists to catch). ``prose_backticks`` never
-contributes to ``hard``.
+contributes to ``hard``, and neither does ``scan_fields``: an unknown field is
+a hard failure too, but it resolves against a different set.
 
 ``hard`` is the set that gets CHECKED, not the set that necessarily fails:
 ``check`` validates every member but classifies a few kinds of unresolved
@@ -96,9 +102,9 @@ from typing import Any
 from repomapper.scan.imports_py import build_module_map
 from repomapper.scan.ts_resolve import NODE_BUILTIN_SUBPATHS, NODE_BUILTINS
 
-# --- Citations: <!-- src: ... --> / <!-- why: ... --> ----------------------
+# --- Citations: <!-- src: ... --> / <!-- why: ... --> / <!-- scan: ... --> --
 #
-# Matches the *entire* HTML comment, capturing the prefix ("src" or "why")
+# Matches the *entire* HTML comment, capturing the prefix ("src", "why", "scan")
 # and the raw content after the colon separately so the content can be
 # split on commas independently of which prefix introduced it.
 #
@@ -117,7 +123,7 @@ from repomapper.scan.ts_resolve import NODE_BUILTIN_SUBPATHS, NODE_BUILTINS
 # false negative as not seeing them at all. The pattern stays non-greedy up
 # to the first "-->", so a malformed "<!--" with no closer anywhere still
 # matches nothing rather than swallowing the rest of the document.
-_CITATION_RE = re.compile(r"<!--\s*(src|why)\s*:\s*(.*?)\s*-->", re.IGNORECASE | re.DOTALL)
+_CITATION_RE = re.compile(r"<!--\s*(src|why|scan)\s*:\s*(.*?)\s*-->", re.IGNORECASE | re.DOTALL)
 
 # --- Fenced blocks: mirrored from the renderer's own state machine ----------
 #
@@ -350,8 +356,9 @@ def _scan_fences(md: str) -> tuple[list[str], str]:
     return mermaid_bodies, "\n".join(outside_lines)
 
 
-def _extract_citations(outside_text: str) -> list[str]:
-    """Extract every ``<!-- src: ... -->`` / ``<!-- why: ... -->`` path list.
+def _extract_citations(outside_text: str) -> tuple[list[str], list[str]]:
+    """Extract every citation entry, as ``(citations, scan_fields)``: the paths of
+    ``src:`` and ``why:`` comments, and the map fields of ``scan:`` comments.
 
     Each matched comment's content is split on commas and each piece
     stripped of surrounding whitespace (newlines included, so a multi-line
@@ -366,13 +373,15 @@ def _extract_citations(outside_text: str) -> list[str]:
     is line-anchored, so a citation the renderer honours sits on its own line.
     """
     citations: list[str] = []
+    scan_fields: list[str] = []
     scannable = _INLINE_CODE_SPAN_RE.sub("", outside_text)
-    for _prefix, content in _CITATION_RE.findall(scannable):
+    for prefix, content in _CITATION_RE.findall(scannable):
+        entries = scan_fields if prefix.lower() == "scan" else citations
         for piece in content.split(","):
             stripped = piece.strip()
             if stripped:
-                citations.append(stripped)
-    return citations
+                entries.append(stripped)
+    return citations, scan_fields
 
 
 def _extract_mermaid_refs(mermaid_bodies: list[str]) -> list[str]:
@@ -498,10 +507,13 @@ class Claims:
     entry is a hard failure unless it is carved out as advisory: a tool
     artifact or sentinel, a path under ``ignored_paths``, or a bare-word
     mermaid ref (see ``check``). ``prose_backticks`` is a separate,
-    soft-only channel and never contributes to ``hard``.
+    soft-only channel and never contributes to ``hard``. ``scan_fields`` holds
+    the map fields that ``scan:`` comments cite, which ``check`` resolves
+    against the map's keys instead.
     """
 
     citations: list[str] = field(default_factory=list)
+    scan_fields: list[str] = field(default_factory=list)
     mermaid_refs: list[str] = field(default_factory=list)
     prose_backticks: list[str] = field(default_factory=list)
     hard: list[str] = field(default_factory=list)
@@ -510,20 +522,21 @@ class Claims:
 def extract_claims(md: str) -> Claims:
     """Extract every checkable claim from ``md`` (a guide's raw Markdown text).
 
-    Returns a :class:`Claims` with ``citations``, ``mermaid_refs``,
-    ``prose_backticks`` in first-seen order (not deduplicated -- a guide
+    Returns a :class:`Claims` with ``citations``, ``scan_fields``,
+    ``mermaid_refs``, ``prose_backticks`` in first-seen order (not deduplicated -- a guide
     citing the same path twice is not an error at this stage), and ``hard``
     as the deduplicated, sorted union of ``citations`` + ``mermaid_refs``.
     See the module docstring for what each channel means and why prose
     backticks are kept separate.
     """
     mermaid_bodies, outside_text = _scan_fences(md)
-    citations = _extract_citations(outside_text)
+    citations, scan_fields = _extract_citations(outside_text)
     mermaid_refs = _extract_mermaid_refs(mermaid_bodies)
     prose_backticks = _extract_prose_backticks(outside_text)
     hard = _dedupe_sorted(citations + mermaid_refs)
     return Claims(
         citations=citations,
+        scan_fields=scan_fields,
         mermaid_refs=mermaid_refs,
         prose_backticks=prose_backticks,
         hard=hard,
@@ -563,6 +576,25 @@ def _resolve_ref(ref: str, file_paths: set[str], module_map: dict[str, str], mod
     if ref in module_map:
         return True
     return ref in module_names
+
+
+def _map_has_field(repo_map: dict[str, Any], field_path: str) -> bool:
+    """True if ``field_path`` names a field of the map, as the reference docs
+    write one: ``summary.stub_count``, or ``detail.files[].path`` for a key of
+    the items of a list. One item having the key is enough, since some keys are
+    optional; a pruned map no longer has the keys that pruning dropped. The
+    value may be empty, zero or false: the field is still there to cite.
+    """
+    values: list[Any] = [repo_map]
+    for segment in field_path.split("."):
+        key = segment.removesuffix("[]")
+        found = [value[key] for value in values if isinstance(value, dict) and key in value]
+        if key != segment:
+            found = [value for value in found if isinstance(value, list)]
+        if not found:
+            return False
+        values = [item for value in found for item in value] if key != segment else found
+    return True
 
 
 def _matched_ignored_segment(ref: str, ignored_paths: list[str]) -> str | None:
@@ -710,6 +742,10 @@ def check(repo_map: dict[str, Any], md: str) -> Report:
     deliberate, explicit claim regardless of how it looks) plus dotted or
     slashed mermaid refs. Bare-word mermaid refs join the soft channel.
 
+    Every distinct entry of a ``scan:`` citation must name a field of
+    ``repo_map`` (``_map_has_field``); any other is a hard failure, with none of
+    the advisory cases above.
+
     Every item in ``extract_claims(md).prose_backticks`` that does not
     resolve against any of the three sets is added to ``soft_flags`` (never
     ``hard_failures`` -- prose backticks are never hard-classified,
@@ -771,6 +807,12 @@ def check(repo_map: dict[str, Any], md: str) -> Report:
             f"unresolved reference: '{ref}' does not match any scanned file, "
             f"module, or import-graph symbol -- likely fabricated."
         )
+
+    hard_failures.extend(
+        f"unknown map field: '{name}' is not in repo-map.json."
+        for name in _dedupe_sorted(claims.scan_fields)
+        if not _map_has_field(repo_map, name)
+    )
 
     recorded = _recorded_names(detail, file_paths)
     for token in claims.prose_backticks:
