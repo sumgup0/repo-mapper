@@ -61,7 +61,7 @@ from .inventory import DEFAULT_IGNORES, list_files
 from .languages import detect_language, language_stats
 from .manifests import find_manifests, parse_manifest
 from .secrets import scan_and_redact_repo_text
-from .stubs import find_stubs
+from .stubs import find_stubs, stub_coverage_warnings
 from .tests_layout import detect_test_layout, is_test_file
 from .ts_accelerator import TsAccelerator
 
@@ -374,6 +374,7 @@ def build_detail(
     packages, package_warnings = find_cargo_packages(read_manifests(root_path, files))
 
     stubs = find_stubs(root_path, files)
+    stub_warnings = stub_coverage_warnings(root_path, files)
 
     redaction = scan_and_redact_repo_text(root_path, files)
     config_files = _reshape_config_files(redaction["config_files"])
@@ -406,7 +407,7 @@ def build_detail(
             }
         )
 
-    warnings = _collect_warnings(manifests, [*edge_warnings, *ts_warnings], package_warnings, files)
+    warnings = _collect_warnings(manifests, [*edge_warnings, *ts_warnings, *stub_warnings], package_warnings, files)
 
     return {
         "files": sorted(file_records, key=lambda f: f["path"]),
