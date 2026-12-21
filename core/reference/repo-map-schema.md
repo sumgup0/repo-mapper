@@ -22,7 +22,7 @@ Nine required top-level fields.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | string | Version of the schema this map was produced against, e.g. `"1.2"`. Version 1.1 added `detail.packages`; older maps lack that key. Version 1.2 made each `modules[]` entry `{name, file_count}` instead of `{name, files}`. Version 1.3 added `detail.exports`. |
+| `schema_version` | string | Version of the schema this map was produced against, e.g. `"1.3"`. Version 1.1 added `detail.packages`; older maps lack that key. Version 1.2 made each `modules[]` entry `{name, file_count}` instead of `{name, files}`. Version 1.3 added `detail.exports`. |
 | `repo_root` | string | Absolute, resolved path to the scanned repository root. |
 | `git_ref` | string | The ref this scan represents - **see the caveat below.** |
 | `generated_at` | string | ISO-8601 UTC timestamp stamped at scan time. |
@@ -386,8 +386,8 @@ imports were not extracted covers names too.
 - Left out, with a per-file warning that counts them
   (`<path>: N typescript export(s) without a recorded name ...`): destructuring
   (`export const { a } = x`), `export =`, `export import A = ...`, and names that
-  are not plain identifiers, such as ones written with an escape or anything the
-  secret scanner recognizes.
+  are not plain identifiers, such as a dotted `namespace A.B`, ones written with
+  an escape, or anything the secret scanner recognizes.
 - Left out without a warning, because nothing at the top level is lost or there
   is no name: `export ... from` and `export *` (a name this repository declares
   is recorded from its declaration), anonymous default exports, names
@@ -396,10 +396,11 @@ imports were not extracted covers names too.
   so it is not here.
 - Names after a file's first parse error are left out (see above).
 
-**Limits.** At most 1,000 names from one file, 5,000 in all, and 100,000
-characters in all. Past a per-scan limit the names are cut alphabetically, so
-which ones stay does not depend on file order. Each limit adds a warning that
-counts what it left out.
+**Limits.** At most 1,000 unique names from one file, 5,000 in all, and 100,000
+characters in all, counted as the map writes them: a letter outside ASCII is
+written as an escape of 6 or 12 characters. Past a per-scan limit the names are
+cut alphabetically, so which ones stay does not depend on file order. Each limit
+adds a warning that counts what it left out.
 The largest workspace measured, with 619 TypeScript files, exported 1,432 unique
 names in about 7k tokens, 5 per name (2026-12-18), so 5,000 names of that kind
 cost about 25k. Never pruned. The character limit bounds the array at about 30k
