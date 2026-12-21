@@ -62,7 +62,7 @@
     },
     "detail": {
       "type": "object",
-      "description": "Full tier, pulled per-section. Possibly pruned (see truncation_applied) but always carries every key listed here, except that maps older than schema 1.1 have no 'packages'.",
+      "description": "Full tier, pulled per-section. Possibly pruned (see truncation_applied) but always carries every key listed here, except that maps older than schema 1.1 have no 'packages' and maps older than 1.3 have no 'exports'.",
       "required": [
         "files",
         "languages",
@@ -280,6 +280,12 @@
           "type": "array",
           "description": "Directory names skipped beyond .gitignore (vendor/, node_modules/, dist/, etc).",
           "items": { "type": "string" }
+        },
+        "exports": {
+          "type": "array",
+          "description": "Sorted, unique names that the top-level export statements of scanned TypeScript files give them (TypeScript only today, and only when tool_versions has tree_sitter). No file paths. Names quiet the oracle's prose advisories only; they never satisfy a citation or a diagram node. Added in schema 1.3 and deliberately absent from 'required', because maps saved by earlier versions are still accepted. Never pruned; capped at 1000 names per file, 5000 names and 100000 characters per scan, with a warning in warnings[]. validate() also enforces that every name is a plain identifier, which this schema cannot express.",
+          "items": { "type": "string" },
+          "uniqueItems": true
         },
         "warnings": {
           "type": "array",

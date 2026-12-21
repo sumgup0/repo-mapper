@@ -56,7 +56,7 @@ from .cargo import find_cargo_packages, read_manifests
 from .entrypoints import find_entrypoints
 from .fsutil import count_lines, is_binary
 from .imports_py import build_module_map, extract_edges
-from .imports_ts import extract_ts_edges
+from .imports_ts import scan_typescript
 from .inventory import DEFAULT_IGNORES, list_files
 from .languages import detect_language, language_stats
 from .manifests import find_manifests, parse_manifest
@@ -213,7 +213,7 @@ def _collect_warnings(
       ``manifests.parse_manifest`` (present only on manifests that hit a
       degraded/fallback path; absent otherwise).
     - ``edge_warnings``: the whole-invocation ``List[str]`` returned
-      alongside ``extract_edges``'s and ``extract_ts_edges``'s edges (syntax
+      alongside ``extract_edges``'s and ``scan_typescript``'s edges (syntax
       errors on individual files, the once-per-call cross-language scope note).
     - ``package_warnings``: the same shape from ``find_cargo_packages``, for
       dependencies that could not be confirmed as edges.
@@ -337,8 +337,8 @@ def build_detail(
         A dict with every key the schema's detail tier requires: ``files``,
         ``languages``, ``entrypoints``, ``manifests``, ``config_files``,
         ``tests``, ``import_edges``, ``packages``, ``modules``, ``stubs``,
-        ``secrets_redacted``, ``ignored_paths``, ``warnings``. Every list
-        value is sorted for deterministic output.
+        ``secrets_redacted``, ``ignored_paths``, ``exports``, ``warnings``.
+        Every list value is sorted for deterministic output.
 
     Raises:
         GitInventoryError: Propagated unchanged from ``list_files`` when
@@ -368,7 +368,7 @@ def build_detail(
     # (declared, ordinary) rather than ``unresolved`` (unaccounted for).
     # It is already parsed above, so this costs nothing extra.
     python_edges, edge_warnings = extract_edges(root_path, files, module_map, manifests)
-    ts_edges, ts_warnings = extract_ts_edges(root_path, files, ts_accelerator, ts_unavailable)
+    ts_edges, ts_warnings, exports = scan_typescript(root_path, files, ts_accelerator, ts_unavailable)
     import_edges = sorted([*python_edges, *ts_edges], key=lambda edge: (edge["from_path"], edge["raw_specifier"]))
 
     packages, package_warnings = find_cargo_packages(read_manifests(root_path, files))
@@ -421,6 +421,7 @@ def build_detail(
         "stubs": sorted(stubs, key=lambda s: (s["path"], s["line"])),
         "secrets_redacted": redaction["secrets_redacted"],
         "ignored_paths": sorted(DEFAULT_IGNORES),
+        "exports": exports,
         "warnings": warnings,
     }
 
@@ -577,6 +578,11 @@ def summarize(detail: dict[str, Any]) -> dict[str, Any]:
 # dependencies between packages, at roughly 14 tokens each (measured
 # 2026-12-17), so a workspace with thousands of them can exceed the ceiling
 # with everything else already pruned.
+#
+# ``exports[]`` (schema 1.3) is not in the list either: the owner ruled on
+# 2026-12-18 that it is never pruned. It is capped where it is built instead
+# (``imports_ts.MAX_EXPORTS_PER_SCAN`` names and
+# ``imports_ts.MAX_EXPORT_CHARACTERS_PER_SCAN`` characters), about 30k tokens.
 #
 # ``summary`` is never touched by any step -- it is not even passed through
 # the priority loop, only used (read-only) to compute the running token

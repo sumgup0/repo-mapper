@@ -13,7 +13,12 @@ from pathlib import Path
 import pytest
 from repomapper.scan.assemble import build_detail, build_map
 from repomapper.scan.fsutil import MAX_EDGES_PER_FILE
-from repomapper.scan.imports_ts import extract_ts_edges
+from repomapper.scan.imports_ts import (
+    MAX_EXPORT_CHARACTERS_PER_SCAN,
+    MAX_EXPORTS_PER_FILE,
+    MAX_EXPORTS_PER_SCAN,
+    extract_ts_edges,
+)
 from repomapper.scan.ts_accelerator import Extraction, ExtractionFailed, TsAccelerator, detect_ts_accelerator
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "build_repo_map.py"
@@ -428,3 +433,105 @@ def test_files_skipped_after_parser_failures_are_collapsed_too(tmp_path):
     detail = _detail(tmp_path, {f"f{index:02}.ts": "" for index in range(30)}, TsAccelerator({}, extract))
     message = "skipped after 3 failures of the typescript parser, imports not extracted"
     assert detail["warnings"] == [f"27 more files: {message}", *(f"f0{index}.ts: {message}" for index in range(3))]
+
+
+# --- Exported names (schema 1.3) --------------------------------------------------
+
+
+def _fake_extract_exports(source, is_tsx):
+    """Also records ``export const NAME`` by regex, and counts ``export =``."""
+    text = source.decode("utf-8")
+    found = _fake_extract(source, is_tsx)
+    names = tuple(re.findall(r"export const (\S+)", text))
+    return found._replace(exports=names, exports_left_out=text.count("export ="))
+
+
+_EXPORTS = TsAccelerator(_FAKE.versions, _fake_extract_exports)
+
+
+def test_exported_names_of_all_files_become_one_sorted_unique_list(tmp_path):
+    files = {"b.ts": "export const Zed\nexport const alpha", "a.ts": "export const Zed", "c.py": "", "d.ts": ""}
+    detail = _detail(tmp_path, files, _EXPORTS)
+    assert detail["exports"] == ["Zed", "alpha"]
+    assert detail["warnings"] == []
+
+
+def test_without_the_accelerator_no_names_are_recorded_and_no_new_warning_appears(tmp_path):
+    detail = _detail(tmp_path, {"a.ts": "export const x"}, None, "not installed")
+    assert detail["exports"] == []
+    assert detail["warnings"] == ["typescript imports not extracted (tree-sitter accelerator not installed)"]
+
+
+def test_exports_that_cannot_be_named_are_counted_per_file(tmp_path):
+    detail = _detail(tmp_path, {"a.ts": "export = x\nexport const ok"}, _EXPORTS)
+    assert detail["exports"] == ["ok"]
+    assert detail["warnings"] == [
+        "a.ts: 1 typescript export(s) without a recorded name "
+        "(destructuring, export =, export import, or not a plain identifier)"
+    ]
+
+
+def test_names_past_the_per_file_limit_are_left_out_and_counted(tmp_path):
+    source = "".join(f"export const n{index:04}\n" for index in range(MAX_EXPORTS_PER_FILE + 2))
+    detail = _detail(tmp_path, {"a.ts": source}, _EXPORTS)
+    assert len(detail["exports"]) == MAX_EXPORTS_PER_FILE
+    assert f"n{MAX_EXPORTS_PER_FILE + 1:04}" not in detail["exports"]
+    expected = f"a.ts: 2 typescript exported name(s) left out, over the limit of {MAX_EXPORTS_PER_FILE} per file"
+    assert detail["warnings"] == [expected]
+
+
+def test_names_past_the_per_scan_limit_are_left_out_and_counted(tmp_path):
+    per_file = MAX_EXPORTS_PER_FILE
+    files_needed = MAX_EXPORTS_PER_SCAN // per_file + 1
+    files = {
+        f"f{number}.ts": "".join(f"export const f{number}n{index:04}\n" for index in range(per_file))
+        for number in range(files_needed)
+    }
+    detail = _detail(tmp_path, files, _EXPORTS)
+    left_out = files_needed * per_file - MAX_EXPORTS_PER_SCAN
+    assert len(detail["exports"]) == MAX_EXPORTS_PER_SCAN
+    assert detail["exports"] == sorted(detail["exports"])
+    expected = f"{left_out} typescript exported name(s) left out, over the limit of {MAX_EXPORTS_PER_SCAN} per scan"
+    assert detail["warnings"] == [expected]
+
+
+def test_names_past_the_per_scan_character_limit_are_left_out_and_counted(tmp_path):
+    """A name may be 200 characters, so a count alone does not bound the map."""
+    length, per_file, file_count = 150, 300, 3
+    files = {
+        f"f{number}.ts": "".join(
+            f"export const f{number}n{index:03}{'x' * (length - 6)}\n" for index in range(per_file)
+        )
+        for number in range(file_count)
+    }
+    detail = _detail(tmp_path, files, _EXPORTS)
+    kept = MAX_EXPORT_CHARACTERS_PER_SCAN // length
+    every_name = sorted(re.findall(r"export const (\S+)", "".join(files.values())))
+    assert {len(name) for name in every_name} == {length}
+    assert detail["exports"] == every_name[:kept]
+    expected = (
+        f"{len(every_name) - kept} typescript exported name(s) left out, "
+        f"over the limit of {MAX_EXPORT_CHARACTERS_PER_SCAN} characters per scan"
+    )
+    assert detail["warnings"] == [expected]
+
+
+def test_exported_names_are_never_pruned(tmp_path):
+    _write(tmp_path, {"a.ts": "export const kept"})
+    built = build_map(tmp_path, "HEAD", plain_dir=True, max_tokens=1, ts_accelerator=_EXPORTS)
+    assert built["truncation_applied"] is True
+    assert built["detail"]["exports"] == ["kept"]
+
+
+def test_cli_writes_schema_1_3_with_exported_names(tmp_path):
+    _write(tmp_path / "repo", {"a.ts": ""})
+    written = _cli(tmp_path / "repo", tmp_path / "map.json", "--no-accelerators")
+    assert written["schema_version"] == "1.3"
+    assert written["detail"]["exports"] == []
+
+
+@requires_tree_sitter
+def test_real_parser_records_exported_names_in_a_scan(tmp_path):
+    _write(tmp_path / "repo", {"a.ts": "export class GenericParser {}\nfunction hidden() {}\n"})
+    written = _cli(tmp_path / "repo", tmp_path / "map.json")
+    assert written["detail"]["exports"] == ["GenericParser"]

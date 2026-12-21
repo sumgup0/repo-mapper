@@ -11,7 +11,10 @@ its import path.
 
 Protocol, repeated until stdin closes: the parent sends a 4-byte big-endian
 length, one byte that is 1 for TSX, and the source. This process answers with one
-JSON line, ``{"specifiers": [...], "has_errors": bool}``.
+JSON line, ``{"specifiers": [...], "has_errors": bool, "exports": [...],
+"exports_left_out": int}``. ``exports`` are the names the file's top-level
+export statements give it (schema 1.3); ``exports_left_out`` counts the export
+statements whose name could not be recorded.
 
 Requirement numbers refer to
 ``docs/brainstorms/2026-08-18-ts-import-accelerator-requirements.md``.
@@ -24,9 +27,10 @@ import sys
 from typing import Any
 
 
-def walk_specifiers(root: Any) -> list[str]:
+def walk_specifiers(root: Any) -> tuple[list[str], int | None]:
     """Collect specifiers in source order by visiting every node once, keeping
-    only those before the first parse error. Recovery after an error can read
+    only those before the first parse error, and return them with that
+    error's start byte (``None`` if the file has none). Recovery after an error can read
     text, such as the inside of an unclosed template string, as an import that
     is not one (review, 2026-12-17).
 
@@ -50,7 +54,8 @@ def walk_specifiers(root: Any) -> list[str]:
             continue
         while not cursor.goto_next_sibling():
             if not cursor.goto_parent():
-                return [specifier for start, specifier in found if first_error is None or start < first_error]
+                kept = [specifier for start, specifier in found if first_error is None or start < first_error]
+                return kept, first_error
 
 
 def _specifier_of(node: Any) -> str | None:
@@ -87,6 +92,112 @@ def _string_value(node: Any) -> str | None:
     return text[1:-1]
 
 
+# Declarations whose ``name`` field is the name an ``export`` gives them.
+_NAMED_DECLARATIONS = frozenset(
+    {
+        "function_declaration",
+        "generator_function_declaration",
+        "function_signature",
+        "class_declaration",
+        "abstract_class_declaration",
+        "interface_declaration",
+        "type_alias_declaration",
+        "enum_declaration",
+        "internal_module",
+        "module",
+    }
+)
+_NAME_NODES = ("identifier", "type_identifier")
+
+
+def exported_names(root: Any, first_error: int | None) -> tuple[list[str], int]:
+    """The names the file's top-level export statements give it, in source
+    order, and how many export statements had a name that could not be
+    recorded. Statements from the first parse error on are skipped, as for
+    imports.
+
+    Only the top level is read, so this is a loop over the root's children,
+    not a walk of the tree. Left out without being counted, because nothing at
+    the top level is lost or there is no name: ``export ... from`` and
+    ``export *`` (an in-repository name is recorded where it is declared),
+    anonymous default exports, ``declare module "x"`` and ``declare global``
+    blocks, and class or namespace members.
+    """
+    names: list[str] = []
+    left_out = 0
+    for statement in root.named_children:
+        if statement.type != "export_statement":
+            continue
+        # A statement that holds the first error starts before it, but its
+        # names were read by the parser's recovery too.
+        if statement.has_error or (first_error is not None and statement.start_byte >= first_error):
+            break
+        if statement.child_by_field_name("source") is not None:
+            continue
+        found, missing = _names_of_export(statement)
+        names.extend(found)
+        left_out += missing
+    return names, left_out
+
+
+def _names_of_export(statement: Any) -> tuple[list[str], int]:
+    declaration = statement.child_by_field_name("declaration")
+    if declaration is not None and declaration.type == "ambient_declaration":
+        declaration = next((child for child in declaration.named_children if child.type != "comment"), None)
+        if declaration is None:
+            return [], 0
+    if declaration is not None:
+        return _names_of_declaration(declaration)
+    if any(child.type == "default" for child in statement.children):
+        value = statement.child_by_field_name("value")
+        return ([_text(value)], 0) if value is not None and value.type == "identifier" else ([], 0)
+    clause = next((child for child in statement.named_children if child.type == "export_clause"), None)
+    if clause is not None:
+        return _names_of_clause(clause)
+    # export = x, export import A = B.C, and anything this grammar adds later.
+    return [], 1
+
+
+def _names_of_declaration(declaration: Any) -> tuple[list[str], int]:
+    if declaration.type in _NAMED_DECLARATIONS:
+        name = declaration.child_by_field_name("name")
+        # A module named by a string augments another module: no name here.
+        return ([_text(name)], 0) if name is not None and name.type in _NAME_NODES else ([], 0)
+    if declaration.type in ("lexical_declaration", "variable_declaration"):
+        names, left_out = [], 0
+        for declarator in declaration.named_children:
+            if declarator.type != "variable_declarator":
+                continue
+            name = declarator.child_by_field_name("name")
+            if name is not None and name.type == "identifier":
+                names.append(_text(name))
+            else:
+                left_out += 1  # destructuring
+        return names, left_out
+    return [], 1
+
+
+def _names_of_clause(clause: Any) -> tuple[list[str], int]:
+    """``export { a, b as c }``: the exported name, except that ``a as default``
+    records ``a``, as ``export default a`` does."""
+    names, left_out = [], 0
+    for specifier in clause.named_children:
+        if specifier.type != "export_specifier":
+            continue
+        name = specifier.child_by_field_name("name")
+        alias = specifier.child_by_field_name("alias")
+        chosen = alias if alias is not None and alias.text != b"default" else name
+        if chosen is not None and chosen.type in _NAME_NODES:
+            names.append(_text(chosen))
+        else:
+            left_out += 1  # a string name, such as c as "quoted"
+    return names, left_out
+
+
+def _text(node: Any) -> str:
+    return str(node.text.decode("utf-8", "replace"))
+
+
 def main() -> None:
     import tree_sitter
     import tree_sitter_typescript
@@ -102,7 +213,14 @@ def main() -> None:
             return
         source = stdin.read(int.from_bytes(header[:4], "big"))
         root = parsers[header[4] == 1].parse(source).root_node
-        reply = {"specifiers": walk_specifiers(root), "has_errors": root.has_error}
+        specifiers, first_error = walk_specifiers(root)
+        exports, exports_left_out = exported_names(root, first_error)
+        reply = {
+            "specifiers": specifiers,
+            "has_errors": root.has_error,
+            "exports": exports,
+            "exports_left_out": exports_left_out,
+        }
         stdout.write(json.dumps(reply).encode("ascii") + b"\n")
         stdout.flush()
         # Before the next read: the memory limit covers the worker's whole life,

@@ -48,11 +48,18 @@ _MODULE_SCHEMES = frozenset({"astro", "bun", "cloudflare", "deno", "jsr", "node"
 
 
 class Extraction(NamedTuple):
-    """The imports of one file."""
+    """The imports of one file, and the names it exports (schema 1.3).
+
+    ``exports`` holds the plain names, in source order; ``exports_left_out``
+    counts export statements whose name could not be recorded, plus names that
+    are not plain. Both default to nothing, for extractors that record no names.
+    """
 
     specifiers: list[str]
     left_out: int
     has_errors: bool
+    exports: tuple[str, ...] = ()
+    exports_left_out: int = 0
 
 
 Extractor = Callable[[bytes, bool], Extraction]
@@ -85,6 +92,27 @@ def is_plain_specifier(specifier: str) -> bool:
         and (not colon or (scheme in _MODULE_SCHEMES and ":" not in rest))
         and not redact(specifier)[1]
     )
+
+
+def is_plain_name(name: Any) -> bool:
+    """Whether an exported name may go into the map: an identifier of at most
+    200 characters, made of ASCII letters, digits, ``_`` and ``$`` or of
+    letters and digits outside ASCII, not starting with a digit, and nothing
+    the secret scanner recognizes. The parser keeps an escape such as
+    ``\\u0061`` as written, so an escaped name is never plain."""
+    return (
+        isinstance(name, str)
+        and 0 < len(name) <= _MAX_SPECIFIER_LENGTH
+        and not name[0].isdigit()
+        and all(map(_is_name_character, name))
+        and not redact(name)[1]
+    )
+
+
+def _is_name_character(character: str) -> bool:
+    if character.isascii():
+        return character.isalnum() or character in "_$"
+    return unicodedata.category(character)[0] in "LN" and character not in _INVISIBLE_LETTERS
 
 
 def _is_plain_character(character: str) -> bool:
@@ -172,10 +200,15 @@ class WorkerExtractor:
                 timer.cancel()
                 self.seconds_used += time.monotonic() - started
             specifiers, has_errors = reply["specifiers"], reply["has_errors"]
+            exports, exports_left_out = reply["exports"], reply["exports_left_out"]
             if not isinstance(specifiers, list) or not all(isinstance(item, str) for item in specifiers):
                 raise ValueError("specifiers is not a list of strings")
             if not isinstance(has_errors, bool):
                 raise ValueError("has_errors is not a boolean")
+            if not isinstance(exports, list) or not all(isinstance(item, str) for item in exports):
+                raise ValueError("exports is not a list of strings")
+            if type(exports_left_out) is not int or exports_left_out < 0:
+                raise ValueError("exports_left_out is not a count")
         # RecursionError: json.loads on a deeply nested reply from a broken worker.
         except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
             self.failures += 1
@@ -184,7 +217,9 @@ class WorkerExtractor:
             message = f"the typescript parser took longer than {seconds} seconds" if timed_out.is_set() else _FAILED
             raise ExtractionFailed(message) from exc
         plain = [specifier for specifier in specifiers if is_plain_specifier(specifier)]
-        return Extraction(plain, len(specifiers) - len(plain), has_errors)
+        names = tuple(name for name in exports if is_plain_name(name))
+        unnamed = exports_left_out + len(exports) - len(names)
+        return Extraction(plain, len(specifiers) - len(plain), has_errors, names, unnamed)
 
     def _running(self) -> subprocess.Popen[bytes]:
         if self.process is None or self.process.poll() is not None:

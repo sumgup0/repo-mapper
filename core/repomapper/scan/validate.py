@@ -52,6 +52,7 @@ from __future__ import annotations
 from typing import Any
 
 from .cargo import is_package_name
+from .ts_accelerator import is_plain_name
 
 # --- Envelope shape -----------------------------------------------------
 #
@@ -101,6 +102,8 @@ _VALID_DEPENDENCY_KINDS = ("normal", "build", "dev")
 # Maps written before detail.packages existed. check_identifiers.py still
 # accepts them, so the key is only required from 1.1 on.
 _VERSIONS_WITHOUT_PACKAGES = ("1.0",)
+# Likewise detail.exports, required from 1.3 on.
+_VERSIONS_WITHOUT_EXPORTS = ("1.0", "1.1", "1.2")
 
 # Full (untruncated) vs. collapsed (truncated) required-key sets for the two
 # truncation-conditional arrays (see module docstring). These are the exact
@@ -280,6 +283,20 @@ def _validate_packages(packages: Any, files: Any) -> list[str]:
             errors.append(f"{label}.ecosystem must be one of {list(_VALID_PACKAGE_ECOSYSTEMS)}")
         errors.extend(_validate_depends_on(item.get("depends_on"), label=f"{label}.depends_on", own=path, known=known))
     return errors
+
+
+def _validate_exports(exports: Any) -> list[str]:
+    """Check ``detail.exports[]`` (schema 1.3): sorted, unique, plain names.
+    The guide author reads them, so a name that is text rather than an
+    identifier is refused here as it is in the scanner."""
+    if not isinstance(exports, list):
+        return [f"detail.exports must be a list, got {_type_name(exports)}"]
+    bad = [name for name in exports if not is_plain_name(name)]
+    if bad:
+        return [f"detail.exports holds {len(bad)} item(s) that are not plain names, first {bad[0]!r}"]
+    if exports != sorted(set(exports)):
+        return ["detail.exports must be sorted and hold each name once"]
+    return []
 
 
 def _validate_depends_on(depends_on: Any, *, label: str, own: Any, known: set[str]) -> list[str]:
@@ -467,6 +484,10 @@ def validate(repo_map: Any) -> list[str]:
             errors.extend(_validate_packages(detail["packages"], detail.get("files")))
         elif isinstance(version := repo_map.get("schema_version"), str) and version not in _VERSIONS_WITHOUT_PACKAGES:
             errors.append("detail is missing required key: 'packages'")
+        if "exports" in detail:
+            errors.extend(_validate_exports(detail["exports"]))
+        elif isinstance(version := repo_map.get("schema_version"), str) and version not in _VERSIONS_WITHOUT_EXPORTS:
+            errors.append("detail is missing required key: 'exports'")
 
         truncation_applied = repo_map.get("truncation_applied")
         errors.extend(_validate_import_edges(detail.get("import_edges"), truncation_applied=truncation_applied))

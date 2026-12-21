@@ -262,9 +262,11 @@ names, CLI flags, domain concepts, and config keys.
 Besides files and modules, a prose token draws no advisory when it names
 something else the map records: a directory, a declared dependency, an npm
 script, a key from a config example file, the basename of a scanned file, a
-Cargo package name, or a Node built-in. None of these satisfy a citation or a
-diagram node except directories as nodes. TypeScript symbols are not recorded
-yet, so `GenericParser` or `handleAlert` still draw an advisory.
+Cargo package name, a Node built-in, or a name a TypeScript file exports
+(`detail.exports`, schema 1.3). None of these satisfy a citation or a diagram
+node except directories as nodes. Only top-level exports are recorded, so
+`GenericParser` draws no advisory while a method such as `handleAlert` still
+does.
 
 **Soft flags are advisory and a non-zero count is normal.** A guide that
 back-ticks `--max-tokens`, `pytest`, or `Payment Gateway` will produce soft
