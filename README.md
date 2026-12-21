@@ -78,8 +78,9 @@ When the parser was used, `tool_versions` in the map lists `tree_sitter`.
 
 Imports inside `.svelte`, `.vue` and `.astro` files are not read. An import of
 one of the repository's own workspace packages resolves when that package's entry
-is a scanned source file; subpaths, unscanned entries and `tsconfig` aliases are
-reported as not resolved in this version.
+is a scanned source file; subpaths and unscanned entries are reported as not
+resolved in this version. Path aliases are read from `tsconfig.json`, not from a
+bundler's config, and the edges they give have low confidence.
 
 ## Development
 

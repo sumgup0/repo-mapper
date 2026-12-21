@@ -130,8 +130,7 @@ def test_own_packages_and_aliases_are_counted_in_one_warning(tmp_path):
     detail = _detail(tmp_path, files)
     assert {(edge["resolution"], edge["confidence"]) for edge in _typescript(detail)} == {("unresolved", "low")}
     assert detail["warnings"] == [
-        "typescript imports not resolved in this version: 1 naming a package of this repository, "
-        "2 using a build-tool alias"
+        "typescript imports left unresolved: 1 naming a package of this repository, 2 using a path or build-tool alias"
     ]
 
 
@@ -148,8 +147,7 @@ def test_workspace_package_with_a_scanned_entry_becomes_a_resolved_edge(tmp_path
     assert (edges["@acme/core"]["resolution"], edges["@acme/core"]["confidence"]) == ("resolved", "high")
     assert (edges["@acme/core/sub"]["resolution"], edges["@acme/core/sub"]["confidence"]) == ("unresolved", "low")
     assert detail["warnings"] == [
-        "typescript imports not resolved in this version: 1 naming a package of this repository, "
-        "0 using a build-tool alias"
+        "typescript imports left unresolved: 1 naming a package of this repository, 0 using a path or build-tool alias"
     ]
 
 
@@ -284,13 +282,13 @@ def test_two_scans_give_the_same_edges(tmp_path):
 @pytest.mark.parametrize(
     ("imports", "count"),
     [
-        ('"@acme/core"', "1 naming a package of this repository, 0 using a build-tool alias"),
-        ('"@/lib/x"', "0 naming a package of this repository, 1 using a build-tool alias"),
+        ('"@acme/core"', "1 naming a package of this repository, 0 using a path or build-tool alias"),
+        ('"@/lib/x"', "0 naming a package of this repository, 1 using a path or build-tool alias"),
     ],
 )
 def test_one_kind_alone_still_gives_the_warning(tmp_path, imports, count):
     files = {"core/package.json": '{"name": "@acme/core"}', "a.ts": f"import {imports};"}
-    assert _detail(tmp_path, files)["warnings"] == [f"typescript imports not resolved in this version: {count}"]
+    assert _detail(tmp_path, files)["warnings"] == [f"typescript imports left unresolved: {count}"]
 
 
 def test_only_files_named_package_json_are_read(tmp_path):
@@ -395,7 +393,7 @@ def test_runtime_and_registry_prefixes_are_not_build_tool_aliases(tmp_path, spec
     assert [(edge["resolution"], edge["confidence"]) for edge in _typescript(detail)] == [expected]
     aliases = 1 if specifier.startswith("virtual:") else 0
     counted = [warning for warning in detail["warnings"] if "build-tool alias" in warning]
-    expected = "typescript imports not resolved in this version: 0 naming a package of this repository, 1 using"
+    expected = "typescript imports left unresolved: 0 naming a package of this repository, 1 using"
     assert [warning.startswith(expected) for warning in counted] == [True] * aliases
 
 
@@ -564,3 +562,43 @@ def test_real_parser_records_exported_names_in_a_scan(tmp_path):
     _write(tmp_path / "repo", {"a.ts": "export class GenericParser {}\nfunction hidden() {}\n"})
     written = _cli(tmp_path / "repo", tmp_path / "map.json")
     assert written["detail"]["exports"] == ["GenericParser"]
+
+
+# --- tsconfig path aliases (R15) ----------------------------------------------------
+
+
+def test_alias_import_becomes_a_low_confidence_edge(tmp_path):
+    config = '{\n  // comment\n  "compilerOptions": {"paths": {"@/*": ["./src/*"],}},\n}'
+    detail = _detail(tmp_path, {"ui/tsconfig.json": config, "ui/src/a.ts": 'import "@/b";', "ui/src/b.ts": ""})
+    [edge] = _typescript(detail)
+    assert (edge["raw_specifier"], edge["to_path"]) == ("@/b", "ui/src/b.ts")
+    assert (edge["resolution"], edge["confidence"]) == ("resolved", "low")
+    assert detail["warnings"] == []
+
+
+def test_alias_that_leads_nowhere_is_still_counted(tmp_path):
+    config = '{"compilerOptions": {"paths": {"@/*": ["./src/*"]}}}'
+    detail = _detail(tmp_path, {"tsconfig.json": config, "src/a.ts": 'import "@/gone";'})
+    assert detail["warnings"] == [
+        "typescript imports left unresolved: 0 naming a package of this repository, 1 using a path or build-tool alias"
+    ]
+
+
+def test_unscanned_base_config_is_named_only_when_an_alias_stayed_unresolved(tmp_path):
+    config = '{"extends": "@tsconfig/node20"}'
+    message = "tsconfig.json: extends a config that was not followed, so path aliases may be missing"
+    used = _detail(tmp_path / "used", {"tsconfig.json": config, "a.ts": 'import "@/b"; import "@/c";'})
+    unused = _detail(tmp_path / "unused", {"tsconfig.json": config, "a.ts": 'import "./b";', "b.ts": ""})
+    assert used["warnings"].count(message) == 1
+    assert unused["warnings"] == []
+
+
+def test_unreadable_tsconfig_is_stated_and_does_not_end_the_scan(tmp_path):
+    detail = _detail(tmp_path, {"tsconfig.json": "{", "a.ts": 'import "./b";', "b.ts": ""})
+    assert detail["warnings"] == ["tsconfig.json: could not be read, path aliases in it not resolved"]
+    assert len(_typescript(detail)) == 1
+
+
+def test_without_the_accelerator_no_tsconfig_is_read(tmp_path):
+    detail = _detail(tmp_path, {"tsconfig.json": "{", "a.ts": ""}, None, "not installed")
+    assert detail["warnings"] == ["typescript imports not extracted (tree-sitter accelerator not installed)"]

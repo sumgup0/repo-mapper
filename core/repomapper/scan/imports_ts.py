@@ -22,7 +22,8 @@ from .fsutil import MAX_EDGES_PER_FILE, MAX_READ_BYTES, StrPath, edges_left_out_
 from .languages import detect_language
 from .npm import read_package_json
 from .ts_accelerator import ExtractionFailed, TsAccelerator
-from .ts_resolve import build_context, resolve_specifier, summarize_package
+from .ts_resolve import build_context, governing_config, resolve_specifier, summarize_package
+from .tsconfig import load_alias_tables
 
 _COMPONENT_SUFFIXES = (".svelte", ".vue", ".astro")
 _COMPONENT_WARNING = "imports inside single-file components (.svelte, .vue, .astro) not extracted"
@@ -94,7 +95,9 @@ def scan_typescript(root: StrPath, files: list[str], accelerator: TsAccelerator 
     manifests = [path for path in files if posixpath.basename(path) == "package.json"]
     # Summarized one at a time, so at most one parsed manifest is held at once.
     packages = {posixpath.dirname(path): summarize_package(read_package_json(root_path, path)) for path in manifests}
-    context = build_context(files, packages)
+    aliases, alias_warnings = load_alias_tables(root_path, files)
+    warnings.extend(alias_warnings)
+    context = build_context(files, packages, aliases)
     for directory, table in sorted(context.packages.items()):
         if table is not None and table.oversized:
             manifest = posixpath.join(directory, "package.json")
@@ -102,6 +105,7 @@ def scan_typescript(root: StrPath, files: list[str], accelerator: TsAccelerator 
 
     edges: list[dict[str, Any]] = []
     exports: set[str] = set()
+    incomplete_configs: set[str] = set()
     reasons: Counter[str] = Counter()
     for path in sources:
         source = _read(root_path / path)
@@ -136,6 +140,10 @@ def scan_typescript(root: StrPath, files: list[str], accelerator: TsAccelerator 
         for specifier in found.specifiers[:MAX_EDGES_PER_FILE]:
             target = resolve_specifier(path, specifier, context)
             reasons[target.reason] += 1
+            if target.reason == "alias":
+                config = governing_config(path, context)
+                if config is not None and aliases[config].incomplete:
+                    incomplete_configs.add(posixpath.join(config, "tsconfig.json"))
             edges.append(
                 {
                     "from_path": path,
@@ -147,10 +155,14 @@ def scan_typescript(root: StrPath, files: list[str], accelerator: TsAccelerator 
                 }
             )
 
+    warnings.extend(
+        f"{config}: extends a config that was not followed, so path aliases may be missing"
+        for config in sorted(incomplete_configs)
+    )
     if reasons["workspace"] or reasons["alias"]:
         warnings.append(
-            f"typescript imports not resolved in this version: {reasons['workspace']} naming a package "
-            f"of this repository, {reasons['alias']} using a build-tool alias"
+            f"typescript imports left unresolved: {reasons['workspace']} naming a package "
+            f"of this repository, {reasons['alias']} using a path or build-tool alias"
         )
     edges.sort(key=lambda edge: (edge["from_path"], edge["raw_specifier"]))
     names, limit_warnings = _limit_exports(sorted(exports))

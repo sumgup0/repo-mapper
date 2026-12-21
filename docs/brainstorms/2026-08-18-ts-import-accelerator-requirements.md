@@ -18,11 +18,58 @@ the reusable seam and tree-sitter is only the specifier source.
 
 ---
 
+## Amendment, 2026-12-21
+
+**R15 approved.** On the acceptance workspace 897 imports use an alias, all of
+them matched by one rule (`"@/*": ["./src/*"]`), and applying that rule by hand
+finds a scanned file for all 897. That map would go from 868 resolved TypeScript
+edges to 1,765. R15 is updated in place with these rulings:
+
+- **Confidence stays `low`** (the 2026-08-19 ruling). One workspace with one
+  rule is not enough evidence. The results are compared with a separately
+  installed copy of TypeScript, so that promotion to `high` can be decided later.
+- **An unscanned `extends` no longer disables aliases that can be read.** Many
+  projects extend a config from an npm package (`@tsconfig/node20`), which is
+  never scanned, and would have lost the aliases they define themselves. Aliases
+  are off only when no readable config in the chain has `paths` or `baseUrl`.
+- **Matching follows TypeScript 6.0.3**, read from its source: aliases before
+  package names, an exact name first, then the longest text before the `*`, the
+  first declared on a tie. A config's own `paths`, even an empty one, replaces
+  the inherited one. `baseUrl` is relative to the config that declares it, and
+  `paths` targets to `baseUrl`, or else to the config that declares `paths`.
+- **Corrected while implementing:** `baseUrl` is tried only when no rule matches,
+  not when a matching rule finds no file. TypeScript stops at the rule, so the
+  first wording would have drawn false edges. A comparison of random projects
+  with TypeScript 6.0.3 showed it.
+- **Added after review:** an import that R14 already resolves keeps that result
+  when the alias leads to the same file, since `package.json` proves the edge by
+  itself. A `baseUrl` or target that is declared but cannot be followed
+  (`${configDir}`, absolute, too long) is not treated as missing: the config, or
+  the rule, then gives no edges. A JavaScript file that TypeScript would take
+  first hides what comes after it.
+- **Accepted limit:** a rule whose first target names a `.ts` file that does not
+  exist, beside a `.js` file of the same name, and whose second target does exist,
+  leads to the second here and to the `.js` file in TypeScript.
+- **Two deliberate differences from TypeScript.** Node built-ins and names with a
+  scheme (`node:fs`) are never aliases, because the runtime ignores the config.
+  When the targets of one rule lead to more than one scanned file nothing is
+  drawn, where TypeScript takes the first: an earlier target may be generated
+  code that was not scanned.
+
+Not covered, and listed as limits in the docs: aliases defined only in a bundler
+config, which is code and not data; `paths` reached only through project
+`references`; `${configDir}` in targets or `baseUrl`; `rootDirs`; JavaScript
+files.
+
+Approaches considered: assuming that `@/` means `src/` (a guess, against the
+under-draw rule) and running TypeScript as the resolver (already rejected under
+Key Decisions). Reading the config is the only one backed by parsed evidence.
+
 ## Amendment, 2026-12-18
 
 - **R14 approved on its own.** An end-to-end trial on the acceptance workspace
   left 307 imports of its own packages unresolved, so the guide had almost no
-  cross-package graph. R14 is implemented; R15 stays deferred. Rulings made while
+  cross-package graph. R14 is implemented; R15 stayed deferred then. Rulings made while
   implementing it: `exports` present without a `"."` key leads nowhere (Node
   refuses the bare name, so `main` is not used as a fallback); the order inside a
   `"."` conditions object is `types`, `import`, `default`; a `main` written
@@ -256,13 +303,18 @@ declined, and a real parser removes it.
   `resolved`/`high`. Subpath and wildcard `exports` stay `third_party` (the
   package is declared) or `unresolved`.
 - R15. `tsconfig.json` `paths`/`baseUrl` resolution: for each importing file the
-  nearest ancestor `tsconfig.json` (following `extends`, JSONC tolerated -
-  comments and trailing commas stripped) supplies alias patterns; a specifier
-  matching exactly one pattern that maps to exactly one scanned file (via R11's
-  probe order) is `resolved` at `low` confidence (dashed); promotion to `high`
-  requires measured evidence on real repos (decided 2026-08-19, was Q2).
-  Any tsconfig that fails to parse or whose `extends` target is not in the
-  scanned set disables alias resolution for files it governs, with a warning.
+  nearest ancestor `tsconfig.json` supplies alias rules, following `extends` (a
+  string or a list) through scanned files. Comments and trailing commas are
+  accepted. A bare specifier is matched as TypeScript does (amendment of
+  2026-12-21) and, if no rule matches, looked up under `baseUrl`. When it
+  leads to exactly one scanned file, via R11's probe order, the edge is
+  `resolved` at `low` confidence (dashed), unless R14 gives the same file, whose
+  confidence then stands; promotion to `high` requires measured
+  evidence on real repos. More than one file, or a rule that leads to none, is
+  `unresolved`/`low` and counted by R19's warning. A `#name` import tries R18
+  first. A config that cannot be read, exceeds the limits, or extends itself
+  gives a warning and no aliases. An `extends` target that was not scanned gives
+  a warning only when an alias under that config stayed unresolved.
 
 **Docs and contract**
 

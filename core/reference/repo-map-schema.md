@@ -268,19 +268,37 @@ order; TypeScript keeps them in source order.
   outright or through the `.js`-to-`.ts` mapping, and `low` when only an added
   extension or `index` file finds it. An entry pointing at build output that was
   not scanned (`./dist/index.js`) is not traced back to its source.
+- An import that uses a path alias, such as `@/lib/x`, follows the nearest
+  `tsconfig.json` above the importing file: the rule in its `paths` that matches,
+  or its `baseUrl` when none does, both inherited through `extends`. It is
+  `resolved` when that leads to exactly one scanned file, with `low` confidence,
+  because the config guides the type checker and a bundler may be set up
+  differently. Draw it dashed. When a package's own entry leads to the same file,
+  that rule's confidence stands. Node built-ins and names with a scheme, such as
+  `node:fs`, are never aliases.
+- Aliases it does not follow: ones defined only in a bundler's config (Vite,
+  webpack), `paths` that only a project under `references` has, `${configDir}` or
+  an absolute path in a target or in `baseUrl`, `rootDirs`, a rule that leads to
+  more than one scanned file, and one that leads to a JavaScript file first.
+  Warnings name a config that could not be read (`<path>: could not be read, path
+  aliases in it not resolved`), has too many or too long aliases, has a `baseUrl`
+  that cannot be followed, or extends itself or too many configs. One that extends
+  a config that was not followed, because it is not in the scan or is named by its
+  package, is named only when it has no `paths` of its own and an import under it
+  stayed unresolved.
 - `unresolved` with `low` confidence is **not** the alarming kind. It is an import
   of one of this repository's own packages that could not be followed that way (a
   subpath such as `@acme/core/auth`, an entry that is not a scanned file, `exports`
-  without `"."`, or a name two packages share), or of a build-tool alias such as
-  `@/lib/x`, which this version does not follow. One warning counts both. Report
+  without `"."`, or a name two packages share), or of an alias such as `@/lib/x`
+  that led to no single scanned file. One warning counts both. Report
   them as a limit of the scan, apart from the `unresolved` ones with `high`
   confidence. `summary.edge_counts` adds the two together, so in a pruned map take
   the difference from that warning. A relative import of a directory with its own
   `package.json` counts as a package of the repository too.
 - `unresolved` with `high` confidence means **this scan found nothing** that
   accounts for the import, not that nothing does. Known causes: a JavaScript file
-  imported without its extension, a `tsconfig` alias that looks like a package
-  name (`@app/x`) or starts from `baseUrl` (`components/x`), a bundler suffix
+  imported without its extension, an alias that looks like a package name
+  (`@app/x`) and is not in a `tsconfig.json` that was read, a bundler suffix
   (`./logo.svg?url`), a package declared only in `peerDependencies` or
   `optionalDependencies`, and `exports`, `typesVersions` or conditions this
   version does not follow. Treat these as questions for the reader, not as broken

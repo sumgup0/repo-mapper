@@ -1,9 +1,9 @@
 """Resolve TypeScript import specifiers, with the standard library only.
 
 Where the specifiers come from is not this module's concern (see
-``ts_accelerator.py``). It decides where one leads from two things already in
-hand: the scanned file list and the parsed ``package.json`` files. It opens
-nothing, so an import can never lead to something that was not scanned.
+``ts_accelerator.py``). It decides where one leads from three things already in
+hand: the scanned file list, the parsed ``package.json`` files and the alias
+tables ``tsconfig.py`` made. It opens nothing, so an import can never lead to something that was not scanned.
 
 Requirement numbers (R11, R12, ...) refer to
 ``docs/brainstorms/2026-08-18-ts-import-accelerator-requirements.md``.
@@ -88,6 +88,17 @@ class PackageSummary(NamedTuple):
     entry: str | None = None  # R14: the target its bare name leads to, as written
 
 
+class AliasTable(NamedTuple):
+    """The alias rules one ``tsconfig.json`` ends up with, ``extends`` applied
+    (R15). Built by ``tsconfig.py``."""
+
+    exact: dict[str, tuple[str, ...]]
+    patterns: tuple[tuple[str, str, tuple[str, ...]], ...]  # (before *, after *, targets), best first
+    paths_base: str  # directory the targets are relative to
+    base_url: str | None  # directory for names no rule matched
+    incomplete: bool  # an extends target was not scanned, and no rules were found
+
+
 # Directory ("" for the repository root) -> its package.json, parsed or
 # summarized, or None when that file could not be read.
 Packages = Mapping[str, dict[str, Any] | PackageSummary | None]
@@ -111,9 +122,12 @@ class ResolveContext(NamedTuple):
     declared: frozenset[str]
     # Package name -> every directory whose package.json has that name (R14).
     owners: dict[str, tuple[str, ...]]
+    # Directory of a tsconfig.json -> its alias rules (R15).
+    aliases: Mapping[str, AliasTable]
 
 
 _UNRESOLVED = Resolution(None, "unresolved", "high")
+_UNRESOLVED_ALIAS = Resolution(None, "unresolved", "low", "alias")
 
 
 def summarize_package(data: dict[str, Any] | PackageSummary | None) -> PackageSummary | None:
@@ -136,9 +150,12 @@ def summarize_package(data: dict[str, Any] | PackageSummary | None) -> PackageSu
     )
 
 
-def build_context(files: list[str], packages: Packages) -> ResolveContext:
+def build_context(
+    files: list[str], packages: Packages, aliases: Mapping[str, AliasTable] | None = None
+) -> ResolveContext:
     """Prepare what every lookup in one scan shares. ``packages`` may hold
-    parsed ``package.json`` files or the output of ``summarize_package``."""
+    parsed ``package.json`` files or the output of ``summarize_package``;
+    ``aliases`` comes from ``tsconfig.load_alias_tables``."""
     tables = {directory: summarize_package(data) for directory, data in packages.items()}
     names = frozenset(table.name for table in tables.values() if table is not None and table.name)
     declared = frozenset().union(*(table.declared for table in tables.values() if table is not None))
@@ -147,7 +164,7 @@ def build_context(files: list[str], packages: Packages) -> ResolveContext:
         if table is not None and table.name:
             owners.setdefault(table.name, []).append(directory)
     return ResolveContext(
-        frozenset(files), tables, names, declared, {name: tuple(dirs) for name, dirs in owners.items()}
+        frozenset(files), tables, names, declared, {name: tuple(dirs) for name, dirs in owners.items()}, aliases or {}
     )
 
 
@@ -272,7 +289,7 @@ def _resolve_bare(specifier: str, context: ResolveContext, *, follow_workspace: 
             return _resolve_workspace_entry(package, context)
         return Resolution(None, "unresolved", "low", "workspace")  # subpaths: not in R14
     if not _PACKAGE_NAME_RE.fullmatch(package):
-        return Resolution(None, "unresolved", "low", "alias")
+        return _UNRESOLVED_ALIAS
     return Resolution(None, "third_party", "high") if package in context.declared else _UNRESOLVED
 
 
@@ -374,10 +391,112 @@ def _resolve_package_import(from_path: str, specifier: str, context: ResolveCont
     return _UNRESOLVED
 
 
+def governing_config(from_path: str, context: ResolveContext) -> str | None:
+    """The directory of the nearest ``tsconfig.json`` above a file, or ``None``."""
+    directory = posixpath.dirname(from_path)
+    while directory and directory not in context.aliases:
+        directory = posixpath.dirname(directory)
+    return directory if directory in context.aliases else None
+
+
+class _AliasRule(NamedTuple):
+    """The one rule TypeScript would use for a name."""
+
+    particular: bool  # it names something, which a catch-all ``*`` does not
+    targets: list[str]  # with the matched text in place of the first ``*``
+    written: tuple[str, ...]  # the same as the config has them
+
+
+def _match_alias(specifier: str, table: AliasTable) -> _AliasRule | None:
+    if specifier in table.exact:
+        return _AliasRule(True, list(table.exact[specifier]), table.exact[specifier])
+    for before, after, targets in table.patterns:
+        if len(specifier) >= len(before) + len(after) and specifier.startswith(before) and specifier.endswith(after):
+            # When nothing was matched TypeScript leaves the * as it is, which
+            # names no file.
+            matched = specifier[len(before) : len(specifier) - len(after)] or "*"
+            return _AliasRule(bool(before), [target.replace("*", matched, 1) for target in targets], targets)
+    return None
+
+
+_JAVASCRIPT = (".js", ".jsx")
+
+
+def _find_alias_target(base: str, target: str, written: str, context: ResolveContext) -> tuple[str | None, bool]:
+    """Find the file a target leads to in TypeScript's order, and whether this
+    version follows it. It does not when that is a JavaScript file named without
+    its extension, but such a file still hides whatever comes after it.
+
+    A target ending in a slash names a directory. One with its own
+    ``package.json`` is left to ``_resolve_bare``, since TypeScript reads that
+    file before any index."""
+    path = _join(base, target)
+    if not target.endswith("/"):
+        if posixpath.splitext(written)[1] in _SOURCE_EXTENSIONS and path in context.files:
+            return path, True
+        found = _find_exact(path, context.files) or _find_with_extension(path, context.files)
+        if found:
+            return found, True
+        script = next((path + extension for extension in _JAVASCRIPT if path + extension in context.files), None)
+        if script:
+            return script, False
+    if path in context.packages:
+        return None, False
+    found = _find_index(path, context.files)
+    if found:
+        return found, True
+    scripts = [posixpath.join(path, "index" + extension) for extension in _JAVASCRIPT]
+    return next((script for script in scripts if script in context.files), None), False
+
+
+def _resolve_alias(from_path: str, specifier: str, otherwise: Resolution, context: ResolveContext) -> Resolution:
+    """R15. Follow the alias rule of the nearest ``tsconfig.json`` that matches, or
+    its ``baseUrl`` when none does. ``otherwise`` is what the specifier is without
+    them. It stays the answer when they lead nowhere, except that a rule made for
+    the name shows it to be an alias and not an unexplained import, and when they
+    agree with it, since ``package.json`` proves that edge by itself (R14)."""
+    directory = governing_config(from_path, context)
+    if directory is None:
+        return otherwise
+    table = context.aliases[directory]
+    rule = _match_alias(specifier, table)
+    if rule is not None:
+        base, targets = table.paths_base, list(zip(rule.targets, rule.written, strict=True))
+    elif table.base_url is not None:
+        base, targets = table.base_url, [(specifier, "")]
+    else:
+        return otherwise
+    found: set[str] = set()
+    hidden = False  # by a JavaScript file that comes first
+    for target, written in targets:
+        path, followed = _find_alias_target(base, target, written, context)
+        if path is not None and followed:
+            found.add(path)
+        elif path is not None and not found:
+            hidden = True
+    if otherwise.to_path in found:
+        return otherwise
+    if len(found) > 1 or (found and hidden):
+        # TypeScript takes the first, but an earlier target may be generated code
+        # that was not scanned, so which file is meant is not known.
+        return _UNRESOLVED_ALIAS
+    if found:
+        return Resolution(found.pop(), "resolved", "low")
+    particular = rule is not None and rule.particular
+    return _UNRESOLVED_ALIAS if particular and otherwise == _UNRESOLVED else otherwise
+
+
 def resolve_specifier(from_path: str, specifier: str, context: ResolveContext) -> Resolution:
     """Resolve one specifier, exactly as written in ``from_path``."""
     if specifier in (".", "..") or specifier.startswith(("./", "../")):
         return _resolve_relative(from_path, specifier, context)
     if specifier.startswith("#"):
-        return _resolve_package_import(from_path, specifier, context)
-    return _resolve_bare(specifier, context)
+        result = _resolve_package_import(from_path, specifier, context)
+        if result.resolution != "unresolved":
+            return result  # Node reads that field at run time, and never a tsconfig
+    else:
+        result = _resolve_bare(specifier, context)
+        # The runtime provides these itself, whatever the config says.
+        if result.resolution == "external" or ":" in specifier:
+            return result
+    return _resolve_alias(from_path, specifier, result, context)
