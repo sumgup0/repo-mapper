@@ -4,7 +4,7 @@ and parsed ``package.json`` files alone."""
 from __future__ import annotations
 
 import pytest
-from repomapper.scan.ts_resolve import PackageSummary, build_context, resolve_specifier
+from repomapper.scan.ts_resolve import AliasTable, PackageSummary, build_context, governing_config, resolve_specifier
 
 
 def _resolve(specifier, files, *, from_path="src/a.ts", packages=None):
@@ -441,3 +441,125 @@ def test_npm_prefixed_workspace_name_is_not_followed_to_the_local_package(specif
     """npm:name names the registry package, so the workspace copy may not be it."""
     found = _workspace(specifier, {"main": "./src/index.ts"}, ["packages/core/src/index.ts"])
     assert found == (None, "unresolved", "low", "workspace")
+
+
+# --- tsconfig path aliases (R15) ------------------------------------------------
+
+
+def _table(paths=None, *, paths_base="ui", base_url=None):
+    """``paths`` as ``tsconfig.py`` delivers it, best pattern first."""
+    paths = paths or {}
+    patterns = [(*name.split("*"), tuple(targets)) for name, targets in paths.items() if "*" in name]
+    patterns.sort(key=lambda pattern: len(pattern[0]), reverse=True)
+    exact = {name: tuple(targets) for name, targets in paths.items() if "*" not in name}
+    return AliasTable(exact, tuple(patterns), base_url or paths_base, base_url, False)
+
+
+_ALIASED_WORKSPACE = {
+    "": {"devDependencies": {"zod": "1"}},
+    "ui": {"imports": {"#x": "./src/imported.ts"}},
+    "core": {"name": "@acme/core", "main": "./src/index.ts"},
+}
+_AT_SRC = {"@/*": ["./src/*"]}
+_ALIAS = (None, "unresolved", "low", "alias")
+
+
+def _aliased(specifier, files, paths=None, *, base_url=None, from_path="ui/src/a.ts", tables=None):
+    tables = {"ui": _table(paths or _AT_SRC, base_url=base_url), **(tables or {})}
+    context = build_context([from_path, *files], _ALIASED_WORKSPACE, tables)
+    return tuple(resolve_specifier(from_path, specifier, context))
+
+
+@pytest.mark.parametrize(
+    ("specifier", "files", "paths", "expected"),
+    [
+        ("@/lib/x", ["ui/src/lib/x.ts", "src/lib/x.ts"], None, "ui/src/lib/x.ts"),
+        ("@/lib/x.js", ["ui/src/lib/x.ts"], None, "ui/src/lib/x.ts"),
+        ("@/lib", ["ui/src/lib/index.tsx"], None, "ui/src/lib/index.tsx"),
+        ("@/styles.css", ["ui/src/styles.css"], None, "ui/src/styles.css"),
+        ("@/ui/b", ["ui/src/ui/b.ts", "ui/kit/b.ts"], {**_AT_SRC, "@/ui/*": ["./kit/*"]}, "ui/kit/b.ts"),
+        ("@app", ["ui/src/app.ts"], {"@app": ["./src/app.ts"], "@*": ["./src/*"]}, "ui/src/app.ts"),
+        ("@acme/core/auth", ["core/src/auth.ts"], {"@acme/core/*": ["../core/src/*"]}, "core/src/auth.ts"),
+        ("@/x", ["ui/src/x.ts"], {"@/*": ["./generated/*", "./src/*"]}, "ui/src/x.ts"),
+        ("@/x", ["ui/src/x.ts"], {"@/*": ["./src/*", "./src/x"]}, "ui/src/x.ts"),
+        ("#/x", ["ui/src/x.ts"], {"#/*": ["./src/*"]}, "ui/src/x.ts"),
+        ("@/x.gen", ["ui/out/x.ts"], {"@/*.gen": ["./out/*"]}, "ui/out/x.ts"),
+    ],
+    ids=[
+        "under the target", "js extension", "index file", "not typescript", "longest text first", "exact name first",
+        "workspace subpath", "second target", "two targets one file", "hash name", "text after the star",
+    ],
+)  # fmt: skip
+def test_alias_leads_to_a_scanned_file_with_low_confidence(specifier, files, paths, expected):
+    assert _aliased(specifier, files, paths) == (expected, "resolved", "low", "")
+
+
+@pytest.mark.parametrize(
+    ("specifier", "files", "paths"),
+    [
+        ("@/missing", [], None),
+        ("@app/x", [], {"@app/*": ["./src/app/*"]}),
+        ("@/x", ["ui/a/x.ts", "ui/b/x.ts"], {"@/*": ["./a/*", "./b/*"]}),
+        ("@/../../../../x", ["x.ts"], None),
+        ("@/x", ["ui/src/x.ts"], {"@/*": []}),
+    ],
+    ids=["missing", "looks like a package", "two files", "outside the repository", "no usable target"],
+)
+def test_alias_that_does_not_lead_to_one_scanned_file_is_counted_as_an_alias(specifier, files, paths):
+    assert _aliased(specifier, files, paths) == _ALIAS
+
+
+@pytest.mark.parametrize(
+    ("specifier", "expected"),
+    [("zod", (None, "third_party", "high", "")), ("left-pad", (None, "unresolved", "high", ""))],
+)
+def test_catch_all_rule_that_leads_nowhere_changes_nothing(specifier, expected):
+    assert _aliased(specifier, [], {"*": ["./types/*"]}) == expected
+
+
+def test_rule_for_a_whole_package_leaves_it_to_the_package_entry():
+    """TypeScript reads that package.json too, and R14 already follows it."""
+    result = _aliased("@acme/core", ["core/src/index.ts", "core/index.ts"], {"@acme/core": ["../core"]})
+    assert result == ("core/src/index.ts", "resolved", "high", "")
+
+
+def test_base_url_finds_what_no_rule_does():
+    assert _aliased("components/x", ["ui/src/components/x.tsx"], base_url="ui/src") == (
+        "ui/src/components/x.tsx", "resolved", "low", "",
+    )  # fmt: skip
+    assert _aliased("components/x", [], base_url="ui/src") == (None, "unresolved", "high", "")
+
+
+@pytest.mark.parametrize("specifier", ["fs", "node:fs", "fs/promises"])
+def test_node_builtin_is_never_an_alias(specifier):
+    files = ["ui/src/fs.ts", "ui/src/fs/promises.ts", "ui/src/node:fs.ts"]
+    assert _aliased(specifier, files, {"*": ["./src/*"]}, base_url="ui/src") == (None, "external", "high", "")
+
+
+@pytest.mark.parametrize("specifier", ["npm:x", "jsr:x", "virtual:x"])
+def test_name_with_a_scheme_is_never_an_alias(specifier):
+    without = tuple(resolve_specifier("ui/src/a.ts", specifier, build_context(["ui/src/a.ts"], _ALIASED_WORKSPACE)))
+    assert _aliased(specifier, [f"ui/src/{specifier}.ts"], {"*": ["./src/*"]}) == without
+
+
+def test_package_imports_field_is_tried_before_an_alias():
+    """Node reads it at run time; the config only guides the type checker."""
+    files = ["ui/src/imported.ts", "ui/src/x.ts"]
+    assert _aliased("#x", files, {"#x": ["./src/x.ts"]}) == ("ui/src/imported.ts", "resolved", "high", "")
+
+
+def test_nearest_config_governs_even_without_aliases():
+    files = ["ui/src/lib/x.ts"]
+    result = _aliased("@/lib/x", files, from_path="ui/test/deep/b.ts", tables={"ui/test": _table()})
+    assert result == _ALIAS
+
+
+@pytest.mark.parametrize(
+    ("from_path", "expected"), [("ui/src/deep/a.ts", "ui"), ("ui/a.ts", "ui"), ("other/a.ts", ""), ("a.ts", "")]
+)
+def test_governing_config_is_the_nearest_one_above(from_path, expected):
+    assert governing_config(from_path, build_context([], {}, {"ui": _table(), "": _table()})) == expected
+
+
+def test_file_above_every_config_has_none():
+    assert governing_config("a.ts", build_context([], {}, {"ui": _table()})) is None
