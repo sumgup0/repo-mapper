@@ -86,6 +86,8 @@ class PackageSummary(NamedTuple):
     imports: _ImportTable | None
     oversized: bool
     entry: str | None = None  # R14: the target its bare name leads to, as written
+    # R22: what "./name" leads to by ``exports``, or None when any file may be named.
+    subpaths: dict[str, str] | None = None
 
 
 class AliasTable(NamedTuple):
@@ -151,6 +153,7 @@ def summarize_package(data: dict[str, Any] | PackageSummary | None) -> PackageSu
         imports=table,
         oversized=table is None and isinstance(data.get("imports"), dict),
         entry=_package_entry(data),
+        subpaths=_package_subpaths(data),
     )
 
 
@@ -190,14 +193,33 @@ def _package_entry(data: dict[str, Any]) -> str | None:
         root = exports
         if isinstance(exports, dict) and any(isinstance(key, str) and key.startswith(".") for key in exports):
             root = exports.get(".")
-        if isinstance(root, dict):
-            root = next((root[key] for key in _ENTRY_CONDITIONS if key in root), None)
-        entry = root
-    else:
-        entry = next((data[key] for key in _LEGACY_ENTRY_FIELDS if key in data), None)
-    if not isinstance(entry, str) or len(entry) > _MAX_IMPORT_TARGET_LENGTH:
-        return None
-    return entry
+        return _export_target(root)
+    return _export_target(next((data[key] for key in _LEGACY_ENTRY_FIELDS if key in data), None))
+
+
+def _export_target(value: Any) -> str | None:
+    """A target, or the one of the first condition that is followed."""
+    if isinstance(value, dict):
+        value = next((value[key] for key in _ENTRY_CONDITIONS if key in value), None)
+    return value if isinstance(value, str) and len(value) <= _MAX_IMPORT_TARGET_LENGTH else None
+
+
+def _package_subpaths(data: dict[str, Any]) -> dict[str, str] | None:
+    """R22. The subpaths ``exports`` allows, each with its target; Node refuses any
+    other. ``None`` without that field, when a subpath is a file of the package,
+    unless ``typesVersions`` may send TypeScript elsewhere. Entries with a ``*``
+    are not followed, and neither is a field over the limit."""
+    exports = data.get("exports")
+    if exports is None:
+        return {} if "typesVersions" in data else None
+    if not isinstance(exports, dict) or len(exports) > _MAX_IMPORT_KEYS:
+        return {}
+    found = {}
+    for key, value in exports.items():
+        target = _export_target(value)
+        if key.startswith("./") and "*" not in key and target is not None and target.startswith("./"):
+            found[key] = target
+    return found
 
 
 def _index_imports(imports: Any) -> _ImportTable | None:
@@ -268,8 +290,8 @@ def _resolve_relative(from_path: str, specifier: str, context: ResolveContext) -
 
 
 def _resolve_bare(specifier: str, context: ResolveContext, *, follow_workspace: bool = True) -> Resolution:
-    """R12, R14, R19. Say what kind of thing a package specifier names. Only a
-    workspace package's bare name is followed to a file, and not when
+    """R12, R14, R19, R22. Say what kind of thing a package specifier names. Only
+    one that names a workspace package is followed to a file, and not when
     ``follow_workspace`` is off."""
     scheme, colon, rest = specifier.partition(":")
     if colon and scheme in _RUNTIME_SCHEMES:
@@ -289,9 +311,10 @@ def _resolve_bare(specifier: str, context: ResolveContext, *, follow_workspace: 
     # Before the dependency check: a workspace package is usually declared as a
     # dependency too, but it is this repository's own code.
     if package in context.names:
-        if specifier == package and follow_workspace:
-            return _resolve_workspace_entry(package, context)
-        return _UNRESOLVED_WORKSPACE  # subpaths: not in R14
+        if not follow_workspace:
+            return _UNRESOLVED_WORKSPACE
+        subpath = specifier[len(package) + 1 :] if specifier != package else None
+        return _resolve_workspace(package, subpath, context)
     if not _PACKAGE_NAME_RE.fullmatch(package):
         return _UNRESOLVED_ALIAS
     return Resolution(None, "third_party", "high") if package in context.declared else _UNRESOLVED
@@ -334,16 +357,24 @@ def _find_package_file(owner: str, relative: str, context: ResolveContext) -> Re
     found = _find_exact(path, context.files)
     if found:
         return Resolution(found, "resolved", "high")
-    found = _find_by_search(path, context.files) or _find_source(owner, path, context)
-    return Resolution(found, "resolved", "low") if found else _UNRESOLVED_WORKSPACE
+    found, followed = _find_target(owner, relative, "", context)
+    if found is None:
+        found, followed = _find_source(owner, path, context), True
+    return Resolution(found, "resolved", "low") if found and followed else _UNRESOLVED_WORKSPACE
 
 
-def _resolve_workspace_entry(name: str, context: ResolveContext) -> Resolution:
-    """R14. Follow a workspace package's entry to a scanned file."""
+def _resolve_workspace(name: str, subpath: str | None, context: ResolveContext) -> Resolution:
+    """Follow the name of a workspace package to its entry (R14), or a path below
+    the name to a file of the package (R22)."""
     owners = context.owners.get(name, ())
     if len(owners) != 1:
         return _UNRESOLVED_WORKSPACE  # two packages share the name, so which one is meant is unknown
     package = context.packages.get(owners[0])
+    if subpath is not None:
+        if package is None or package.subpaths is None:
+            return _find_package_file(owners[0], subpath, context)
+        target = package.subpaths.get("./" + subpath)
+        return _UNRESOLVED_WORKSPACE if target is None else _find_package_file(owners[0], target[2:], context)
     entry = package.entry if package is not None else None
     if entry is None or entry.startswith(("/", "../")) or (entry.startswith(".") and not entry.startswith("./")):
         return _UNRESOLVED_WORKSPACE
@@ -455,7 +486,7 @@ def _match_alias(specifier: str, table: AliasTable) -> _AliasRule | None:
 _JAVASCRIPT = (".js", ".jsx")
 
 
-def _find_alias_target(base: str, target: str, written: str, context: ResolveContext) -> tuple[str | None, bool]:
+def _find_target(base: str, target: str, written: str, context: ResolveContext) -> tuple[str | None, bool]:
     """Find the file a target leads to in TypeScript's order, and whether this
     version follows it. It does not when that is a JavaScript file named without
     its extension, but such a file still hides whatever comes after it.
@@ -502,7 +533,7 @@ def _resolve_alias(from_path: str, specifier: str, otherwise: Resolution, contex
     found: set[str] = set()
     hidden = False  # by a JavaScript file that comes first
     for target, written in targets:
-        path, followed = _find_alias_target(base, target, written, context)
+        path, followed = _find_target(base, target, written, context)
         if path is not None and followed:
             found.add(path)
         elif path is not None and not found:

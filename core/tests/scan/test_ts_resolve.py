@@ -412,12 +412,12 @@ def test_workspace_entry_that_names_no_scanned_source_stays_unresolved(manifest,
     assert _workspace("@acme/core", manifest, files) == (None, "unresolved", "low", "workspace")
 
 
-def test_workspace_subpath_is_not_resolved():
-    """R14: subpath exports stay unresolved in this version."""
+def test_workspace_subpath_names_a_file_of_a_package_without_exports():
+    """R22. Until 2026-12-21 every subpath stayed unresolved."""
     found = _workspace(
         "@acme/core/auth", {"main": "./src/index.ts"}, ["packages/core/src/index.ts", "packages/core/auth.ts"]
     )
-    assert found == (None, "unresolved", "low", "workspace")
+    assert found == ("packages/core/auth.ts", "resolved", "low", "")
 
 
 # --- Build output to its source (R21) ----------------------------------------------
@@ -511,6 +511,74 @@ def test_declarations_may_have_a_directory_of_their_own():
 def test_source_may_be_the_package_directory_itself():
     tables = {"packages/core": _CORE_BUILD._replace(source_root="packages/core")}
     assert _built({"main": "./dist/index.js"}, ["index.ts"], tables=tables) == ("index.ts", "resolved", "low", "")
+
+
+# --- Subpaths of workspace packages (R22) ------------------------------------------
+
+_MAIN = {"main": "./src/index.ts"}
+
+
+@pytest.mark.parametrize(
+    ("subpath", "manifest", "file", "confidence"),
+    [
+        ("auth.js", _MAIN, "auth.ts", "high"),
+        ("styles.css", _MAIN, "styles.css", "high"),
+        ("src/schema/index", _MAIN, "src/schema/index.ts", "low"),
+        ("src/schema", _MAIN, "src/schema/index.ts", "low"),
+        ("dist/auth.js", _MAIN, "src/auth.ts", "low"),
+        ("auth", {"exports": {"./auth": "./src/auth.ts"}}, "src/auth.ts", "high"),
+        ("auth", {"exports": {"./auth": {"types": "./src/a.ts", "import": "./b.js"}}}, "src/a.ts", "high"),
+        ("auth", {"exports": {"./auth": {"types": "./dist/auth.d.ts"}}}, "src/auth.ts", "low"),
+        ("a/b", {"exports": {"./a/b": "./src/b.ts"}}, "src/b.ts", "high"),
+    ],
+)  # fmt: skip
+def test_workspace_subpath_leads_to_a_file_of_the_package(subpath, manifest, file, confidence):
+    assert _built(manifest, [file], specifier=f"@acme/core/{subpath}") == (file, "resolved", confidence, "")
+
+
+@pytest.mark.parametrize(
+    ("subpath", "manifest", "files"),
+    [
+        ("src/auth", {"exports": {"./auth": "./src/auth.ts"}}, ["src/auth.ts"]),
+        ("auth", {"exports": "./src/index.ts"}, ["auth.ts"]),
+        ("auth", {"exports": {"types": "./src/index.ts"}}, ["auth.ts"]),
+        ("auth", {"exports": {"./auth": None}}, ["auth.ts"]),
+        ("auth", {"exports": {"./auth": "../other/auth.ts"}}, ["../other/auth.ts"]),
+        ("auth", {"exports": {"./auth": "auth.ts"}}, ["auth.ts"]),
+        ("auth", {"exports": {"./*": "./*.ts"}}, ["auth.ts"]),
+        ("*", {"exports": {"./*": "./auth.ts"}}, ["auth.ts"]),
+        ("auth", {"exports": None, **_MAIN}, ["src/index.ts"]),
+        ("x", _MAIN, ["x.js", "x/index.ts"]),
+        ("../other/x", _MAIN, ["../other/x.ts"]),
+        ("", _MAIN, ["index.ts"]),
+        ("node_modules/y", _MAIN, ["node_modules/y.ts"]),
+        ("auth", {"typesVersions": {"*": {"*": ["./src/*"]}}, **_MAIN}, ["auth.ts"]),
+        ("k1000", {"exports": {f"./k{index}": f"./k{index}.ts" for index in range(1001)}}, ["k1000.ts"]),
+    ],
+    ids=[
+        "file not in exports", "exports is one file", "exports is conditions", "null", "outside the package",
+        "target without ./", "pattern", "star itself", "null exports", "javascript first", "climbs", "slash only",
+        "node_modules", "typesVersions", "too many exports",
+    ],
+)  # fmt: skip
+def test_workspace_subpath_that_is_not_certain_stays_unresolved(subpath, manifest, files):
+    assert _built(manifest, files, specifier=f"@acme/core/{subpath}") == _NOT_FOUND
+
+
+def test_subpath_that_is_a_package_of_its_own_is_left_alone():
+    """TypeScript reads that package.json before any index file."""
+    packages = {"core": {"name": "@acme/core"}, "core/sub": {"main": "./lib.ts"}}
+    context = build_context(["a.ts", "core/sub/index.ts", "core/sub/lib.ts"], packages)
+    assert resolve_specifier("a.ts", "@acme/core/sub", context) == _NOT_FOUND
+
+
+def test_subpath_of_a_name_two_packages_share_is_not_resolved():
+    context = build_context(["a.ts", "x/b.ts", "y/b.ts"], {"x": {"name": "core"}, "y": {"name": "core"}})
+    assert resolve_specifier("a.ts", "core/b", context) == _NOT_FOUND
+
+
+def test_registry_prefix_does_not_lead_to_the_workspace_copy():
+    assert _built(_MAIN, ["auth.ts"], specifier="npm:@acme/core/auth") == _NOT_FOUND
 
 
 def test_two_packages_with_one_name_are_not_resolved():
