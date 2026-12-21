@@ -60,6 +60,15 @@ def test_missing_relative_file_is_a_confident_finding():
     assert _resolve("./missing", []) == (None, "unresolved", "high")
 
 
+@pytest.mark.parametrize("index", ["src/b/index.ts", "src/b/index.tsx", "src/b/index.d.ts"])
+@pytest.mark.parametrize("script", ["src/b.js", "src/b.jsx"])
+def test_javascript_file_hides_the_index_from_a_relative_import(script, index):
+    """TypeScript 6.0.3 takes the script, or the index with the older node10
+    setting, so neither is drawn. A trailing slash can only mean the directory."""
+    assert _resolve("./b", [script, index]) == (None, "unresolved", "high")
+    assert _resolve("./b/", [script, index]) == (index, "resolved", "high")
+
+
 # --- Bare specifiers ----------------------------------------------------------
 
 _WORKSPACE = {

@@ -317,6 +317,10 @@ def _resolve_relative(from_path: str, specifier: str, context: ResolveContext) -
         # TypeScript reads that package.json (types, main) before any index file.
         # Following it is phase B, so this is a package of the repository.
         return _UNRESOLVED_WORKSPACE
+    if not names_directory and any(path + extension in context.files for extension in _JAVASCRIPT):
+        # Node and TypeScript take the script before the directory, but with the
+        # node10 setting TypeScript takes the index, so neither is drawn.
+        return _UNRESOLVED
     found = _find_index(path, context.files)
     return Resolution(found, "resolved", "high") if found else _UNRESOLVED
 

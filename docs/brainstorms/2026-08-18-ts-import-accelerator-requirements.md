@@ -324,6 +324,11 @@ declined, and a real parser removes it.
   `.js` file. First hit
   in that order is `resolved`/`high`. No hit is `unresolved`/`high` - a relative
   path that names nothing in the repo is a genuine finding, never `external`.
+  A scanned `<spec>.js` or `<spec>.jsx` ends the search before the index files,
+  also as `unresolved`/`high` (owner, 2026-12-21): TypeScript 6.0.3 takes that
+  script with `bundler`, `node16` and `nodenext`, and the index with `node10`. A
+  specifier that ends in a slash or a dot segment names only the directory, so
+  the script does not count there.
 - R12. Bare specifiers are classified, never resolved to a file, in phase A:
   `node:*` or a top-level name in a hand-maintained Node builtin set is
   `external`/`high`; a top-level package name (with `@scope/name` kept intact
