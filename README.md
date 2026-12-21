@@ -1,34 +1,58 @@
 # repo-mapper
 
-A runtime-agnostic tool — delivered first as a Claude Code plugin — that turns any local repository at a given git ref into a self-contained, navigable HTML architecture guide. It blends *what the code does* with *why it matters*, grounded in a deterministic, stdlib-only Python scanner, and stays explicitly honest about what is verified versus inferred.
+repo-mapper is a Claude Code plugin that writes an architecture guide for a code
+repository: one HTML file that explains what the system does, how its parts fit
+together, and why it is built that way.
 
-Status: v1. The scanner (`repo-map.json`), the guide renderer (`guide.html`), the
-oracle that checks every cited path and diagram label against the scan, and the
-Claude Code skill are built and tested, and a full run against a real
-application repository passed acceptance. Claude Code is the only supported
-runtime today; a Codex adapter is sketched but not wired. Deferred capabilities
-and known limits are in [the roadmap](core/playbook/roadmap.md).
+It is for anyone who has to understand a codebase they did not write: a new team
+member, a reviewer, or someone deciding whether to depend on it.
+
+## Why not just ask Claude to explain the repo?
+
+You can, but you cannot easily tell which parts of the answer are true.
+repo-mapper adds checks around the writing:
+
+- **A scan comes first.** A Python program lists the files, dependencies, entry
+  points and imports. It gives the same answer for the same files, and Claude
+  writes from it.
+- **Citations are checked.** The guide cites the files behind its claims. A second
+  program refuses to pass a guide that cites a file, or draws one in a diagram,
+  that the scan did not find.
+- **Uncertainty is shown.** Claims are tagged `[verified]`, `[inferred]` or
+  `[unverifiable]`, and the guide ends with a list of what was not verified.
+
+The checker proves that a cited file exists, not that the sentence about it is
+right. Treat a guide as a well-sourced draft, not as proof.
+
+## What you get
+
+A single `guide.html` of about 4 MB that works offline, with a navigation sidebar
+and Mermaid diagrams. The sections depend on the kind of repository (pipeline, web
+API, library, command-line tool or monorepo) and usually include:
+
+- an overview, and why the system exists when the repository's own documents say so
+- the architecture and the module graph
+- one worked example, followed from input to output
+- unfinished code, fallbacks and known limitations
+- how to run it locally
+- a trust section: how much was read, what was left out, what is unverified
 
 ## Requirements
 
-- Python 3.12 or later on the `python` the plugin runs. Nothing else is installed:
-  the scanner uses the standard library only.
-- git, for scanning a repository at a ref. A plain directory works with
-  `--plain-dir`.
-- [Claude Code](https://claude.com/claude-code), to generate the guide itself.
-  The scanner also runs on its own.
+- [Claude Code](https://claude.com/claude-code). It is the only supported runtime.
+- Python 3.12 or later. The plugin installs no Python packages.
+- git, unless you scan a plain directory.
+
+It is tested on Linux and Windows. macOS is not tested.
 
 ## Install
 
-In Claude Code, add this repository as a plugin marketplace and install the
-plugin from it:
+In Claude Code:
 
 ```text
 /plugin marketplace add sumgup0/repo-mapper
 /plugin install repo-mapper@repo-mapper
 ```
-
-Then ask Claude for an architecture guide of a repository.
 
 To update later, run these in a terminal and restart Claude Code:
 
@@ -37,57 +61,103 @@ claude plugin marketplace update repo-mapper
 claude plugin update repo-mapper@repo-mapper
 ```
 
-## What the scan covers
+## Use
 
-| Evidence | Coverage |
-|---|---|
-| Files, languages, tests | Every scanned file. Secret values are redacted, never copied, and sensitive config files such as `.env` show key names only. |
-| Manifests | `package.json`, `requirements*.txt`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `pom.xml` |
-| Entrypoints | Python `__main__` guards, `package.json` `bin` and `start`, Cargo binary targets, Dockerfile `CMD`/`ENTRYPOINT` |
-| Import edges | Python always. TypeScript (`.ts`, `.tsx`) with the optional parser below. Other languages are not extracted, and the map says so. |
-| Package graph | Declared dependencies between Cargo packages, including workspace inheritance |
+Open Claude Code in the repository and ask, for example:
 
-Anything the scan could not establish is left out of the map and named in its
-`warnings`, rather than guessed. Large maps are pruned to a token ceiling
-(`--max-tokens`); `pruning_notes` records what was dropped.
+- "Write an architecture guide for this repo."
+- "Map the codebase in ../payments."
+- "I am new here. Make me an onboarding doc for this repository."
 
-The scanned repository is treated as untrusted input: nothing in it is executed,
-and hostile manifests or source files cannot stop a scan.
+You can also give the URL of a repository. Claude asks before it clones anything.
 
-## Usage
+It stops twice and waits for you:
 
-As a Claude Code plugin, ask for an architecture guide of a repository. The
-skill runs the scan, stops twice for your input, and writes
-`artifacts/repo-guide/<repo>-<ref>/guide.html` under the working directory.
+1. **After the scan**, it shows what it found and asks what the system is for. You
+   can skip this.
+2. **Before writing**, it shows the planned outline. Confirm it, comment on it or
+   send it in another direction.
 
-The scanner also runs on its own:
+The guide is written to `artifacts/repo-guide/<repo>-<ref>/guide.html` in the
+directory you are working in.
 
-```text
-python core/scripts/build_repo_map.py <repo> --out repo-map.json
-```
+**It describes the files on disk.** To map a tag or another branch, check it out
+first. Uncommitted changes to tracked files are included.
 
-Add `--plain-dir` for a directory that is not a git repository.
+## Languages
 
-## Optional: TypeScript import edges
+Claude can read and describe code in any language. What differs is how much the
+scan can establish by itself, and so how much of the guide it can back up.
 
-To also extract imports from `.ts` and `.tsx` files, install a parser into the Python that runs the scan:
+| Language | Import graph | Dependencies read from | Entry points found |
+|---|---|---|---|
+| Python | Yes | `pyproject.toml`, `requirements*.txt` | `__main__` guards, common file names |
+| TypeScript (`.ts`, `.tsx`) | With an [optional parser](#optional-typescript-imports); not on macOS | `package.json` | `package.json` `bin` and `start` |
+| JavaScript (`.js`, `.jsx`) | No | `package.json` | `package.json` `bin` and `start`, `index.js` |
+| Rust | Between Cargo packages, not between files | `Cargo.toml` | Cargo binaries |
+| Go | No | `go.mod` | No |
+| Java | No | `pom.xml`, not Gradle | No |
+| C, C++, C#, Kotlin, PHP, Ruby, Shell, Swift | No | No | No |
+
+A `Dockerfile` with `CMD` or `ENTRYPOINT` is found as an entry point whatever the
+language. Other file types, including `.vue`, `.svelte`, `.mjs`, `.cjs`, HTML, CSS
+and SQL, are listed and counted as "other".
+
+When the scan cannot establish something, the guide says so instead of guessing.
+
+## Limits
+
+- Directories named `node_modules`, `vendor`, `third_party`, `dist`, `build`,
+  `target`, `venv` and `.venv` are skipped, even when they are committed.
+- Test files are recognized by name for Python, Go, JavaScript and TypeScript. In
+  other languages, only by a directory such as `tests/`.
+- A large repository is scanned in full, but the scan result is shortened to fit a
+  size limit (`--max-tokens`), and says what was dropped.
+- Imports built at run time and wiring done by a framework are not traced.
+
+## Privacy and secrets
+
+- The scan runs on your computer and sends nothing anywhere. Writing the guide
+  does not: Claude reads the source files, so their contents go to your Claude
+  provider as in any Claude Code session.
+- The scanner runs nothing from the repository, and Claude is told not to either.
+- Credentials the scan recognizes are left out of `repo-map.json`, and files such
+  as `.env` contribute key names only. It cannot recognize every kind of secret.
+- Claude is told never to put a secret in a guide, but no program checks the
+  finished guide for one. **Read a guide before you share it.**
+- `repo-map.json` holds the full path of the scanned folder, which can include
+  your user name.
+
+To report a security problem, see [SECURITY.md](SECURITY.md).
+
+## Optional: TypeScript imports
+
+To add TypeScript to the import graph, install a parser into the Python that runs
+the scan:
 
 ```text
 python -m pip install "tree-sitter>=0.26,<0.28" "tree-sitter-typescript>=0.23,<0.24"
 ```
 
-This works on Windows or Linux. The parser runs in a
-separate process with memory and time limits, which macOS cannot enforce, so it
-is not used there. Other versions are ignored, and the map's `warnings` say so.
-When the parser was used, `tool_versions` in the map lists `tree_sitter`.
-`--no-accelerators` turns it off for one scan.
+It works on Linux and Windows. It runs in a separate process with memory and time
+limits, which macOS cannot enforce, so it is not used there. Other versions are
+ignored, with a warning. `--no-accelerators` turns it off for one scan.
 
-Imports inside `.svelte`, `.vue` and `.astro` files are not read. An import of
-one of the repository's own workspace packages, or of a file inside it, resolves
-when it leads to a scanned file. Build output that git ignores is traced to its
-source when the package's `tsconfig.json` sets both directories, with low
-confidence. Path aliases are read from `tsconfig.json`, not from a
-bundler's config, and the edges they give have low confidence.
+It follows relative imports, `#name` imports, imports of the repository's own
+workspace packages, and path aliases in `tsconfig.json`. It does not read imports
+inside `.svelte`, `.vue` and `.astro` files, or aliases set only in a bundler's
+config. The [schema guide](core/reference/repo-map-schema.md) has the details.
+
+## Using the scanner alone
+
+The scanner runs without Claude and writes JSON:
+
+```text
+python core/scripts/build_repo_map.py <repo> --out repo-map.json
+```
+
+Add `--plain-dir` for a directory that is not a git repository. The
+[schema guide](core/reference/repo-map-schema.md) explains every field.
 
 ## Development
 
@@ -99,30 +169,20 @@ mypy core/repomapper core/scripts --python-version 3.12
 ```
 
 ruff and mypy are pinned to the versions CI uses, because ruff's formatting
-changes between minor releases.
-
-CI runs these on Python 3.12 and 3.14, on Linux and Windows, with and without
-the optional parser.
+changes between minor releases. CI runs the tests on Linux with Python 3.12 and
+3.14 and on Windows with 3.12, and on Linux again with the TypeScript parser.
 
 For a release, raise `version` in `.claude-plugin/plugin.json` and tag the
 commit `v<version>`. Installed copies do not update until that version changes.
 
-## Documentation
+More to read:
 
-- [`core/reference/repo-map-schema.md`](core/reference/repo-map-schema.md): every
-  field of `repo-map.json`, including what pruning removes.
-- [`core/reference/honesty-rules.md`](core/reference/honesty-rules.md): the rules
-  a guide must follow, from redaction to the under-draw rule.
-- [`core/playbook/phases.md`](core/playbook/phases.md): the guide-writing
-  workflow the skill follows.
-- [`docs/`](docs/): dated design plans, requirements and reviews. They record
-  why things were decided and are not kept up to date; where they disagree with
-  `core/`, `core/` is right.
-
-## Security
-
-Scanned repositories are treated as hostile. To report a way one can break that,
-see [SECURITY.md](SECURITY.md).
+- [`core/playbook/phases.md`](core/playbook/phases.md): the steps Claude follows.
+- [`core/reference/honesty-rules.md`](core/reference/honesty-rules.md): the rules a
+  guide must obey.
+- [`core/playbook/roadmap.md`](core/playbook/roadmap.md): what is deferred, and why.
+- [`docs/`](docs/): dated design notes. They record why things were decided and are
+  not kept up to date; where they disagree with `core/`, `core/` is right.
 
 ## License
 
