@@ -28,8 +28,14 @@ plugin from it:
 /plugin install repo-mapper@repo-mapper
 ```
 
-Then ask Claude for an architecture guide of a repository. Update later with
-`/plugin marketplace update repo-mapper`.
+Then ask Claude for an architecture guide of a repository.
+
+To update later, run these in a terminal and restart Claude Code:
+
+```text
+claude plugin marketplace update repo-mapper
+claude plugin update repo-mapper@repo-mapper
+```
 
 ## What the scan covers
 
@@ -98,6 +104,9 @@ changes between minor releases.
 CI runs these on Python 3.12 and 3.14, on Linux and Windows, with and without
 the optional parser.
 
+For a release, raise `version` in `.claude-plugin/plugin.json` and tag the
+commit `v<version>`. Installed copies do not update until that version changes.
+
 ## Documentation
 
 - [`core/reference/repo-map-schema.md`](core/reference/repo-map-schema.md): every
@@ -114,6 +123,13 @@ the optional parser.
 
 Scanned repositories are treated as hostile. To report a way one can break that,
 see [SECURITY.md](SECURITY.md).
+
+## License
+
+MIT; see [LICENSE](LICENSE). Guides embed Mermaid and the libraries bundled with
+it, whose licenses are in
+[`core/assets/THIRD_PARTY_NOTICES.txt`](core/assets/THIRD_PARTY_NOTICES.txt) and
+in the source of every guide.
 
 ## Acknowledgments
 
