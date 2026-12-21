@@ -341,9 +341,10 @@ that are real mistakes, and report the rest as advisories.
 - Events, HTTP calls, queue messages and database writes are not imports. They
   become arrows only when you read both ends, and only thick ones in a diagram of
   their own; see "Runtime flow" in `core/reference/diagram-cookbook.md`.
-- Dynamic imports, dependency-injection wiring, barrel re-exports, and monorepo
-  path aliases go into a **Known limitations** footnote. They do not become
-  arrows.
+- Dynamic imports, dependency-injection wiring, barrel re-exports, and path
+  aliases the scan left `unresolved` go into a **Known limitations** footnote.
+  They do not become arrows. A path alias the scan did resolve is a
+  low-confidence edge, so it is drawn dashed.
 - The same discipline governs prose: an architecture you can see the shape of but
   cannot trace in the map is described as a shape, tagged `[inferred]`, not drawn
   as an edge.

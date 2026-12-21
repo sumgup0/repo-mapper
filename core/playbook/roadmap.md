@@ -168,6 +168,7 @@ oversights:
   trust. Multi-language resolution arrives
   through the optional-accelerator seam or not at all. TypeScript uses it for
   relative and `#name` imports, and for a workspace package's bare name when its
-  entry is a scanned file (phase B's R14, 2026-12-18). Workspace subpaths and
-  `tsconfig` aliases (R15) are still deferred; see
+  entry is a scanned file (phase B's R14, 2026-12-18), and for `tsconfig` path
+  aliases at low confidence (R15, 2026-12-21). Workspace subpaths are still
+  deferred; see
   `docs/brainstorms/2026-08-18-ts-import-accelerator-requirements.md`.
