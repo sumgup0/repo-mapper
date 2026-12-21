@@ -420,6 +420,99 @@ def test_workspace_subpath_is_not_resolved():
     assert found == (None, "unresolved", "low", "workspace")
 
 
+# --- Build output to its source (R21) ----------------------------------------------
+
+_CORE_BUILD = AliasTable({}, (), "", None, False, ("packages/core/dist",), "packages/core/src")
+
+
+def _built(manifest, files, *, specifier="@acme/core", tables=None):
+    """Import the package from another one; ``files`` are inside the package."""
+    packages = {"packages/core": {"name": "@acme/core", **manifest}}
+    scanned = ["apps/web/a.ts", *(f"packages/core/{path}" for path in files)]
+    tables = {"packages/core": _CORE_BUILD} if tables is None else tables
+    to_path, resolution, confidence, reason = resolve_specifier(
+        "apps/web/a.ts", specifier, build_context(scanned, packages, tables)
+    )
+    return to_path and to_path.removeprefix("packages/core/"), resolution, confidence, reason
+
+
+_NOT_FOUND = (None, "unresolved", "low", "workspace")
+
+
+@pytest.mark.parametrize(
+    ("manifest", "source"),
+    [
+        ({"types": "./dist/index.d.ts"}, "src/index.ts"),
+        ({"main": "./dist/index.js"}, "src/index.ts"),
+        ({"main": "dist/index.js"}, "src/index.tsx"),
+        ({"main": "./dist/a/b.mjs"}, "src/a/b.mts"),
+        ({"types": "./dist/a.d.mts"}, "src/a.mts"),
+        ({"main": "./dist/a.cjs"}, "src/a.cts"),
+        ({"exports": {".": {"types": "./dist/index.d.ts", "import": "./dist/index.js"}}}, "src/index.ts"),
+        ({"main": "./dist/a.test.js"}, "src/a.test.ts"),
+    ],
+)
+def test_entry_that_is_build_output_leads_to_its_source_with_low_confidence(manifest, source):
+    assert _built(manifest, [source]) == (source, "resolved", "low", "")
+
+
+@pytest.mark.parametrize(
+    ("entry", "files"),
+    [
+        ("./dist/index.mjs", ["src/index.ts"]),
+        ("./dist/index.js", ["src/index.ts", "src/index.tsx"]),
+        ("./dist/index.js", ["src/index.js"]),
+        ("./distant/index.js", ["src/ant/index.ts", "src/index.ts", "srcant/index.ts"]),
+        ("./dist/index", ["src/index.ts"]),
+        ("./dist/index.css", ["src/index.css", "src/index.ts"]),
+        ("./dist/deep/index.js", ["src/index.ts"]),
+    ],
+    ids=[
+        "other extension",
+        "two sources",
+        "javascript",
+        "like the directory",
+        "no extension",
+        "not a script",
+        "deeper",
+    ],
+)
+def test_build_output_without_one_typescript_source_stays_unresolved(entry, files):
+    assert _built({"main": entry}, files) == _NOT_FOUND
+
+
+@pytest.mark.parametrize(
+    "tables",
+    [
+        {},
+        {"packages/core": _CORE_BUILD._replace(source_root=None)},
+        {"packages/core": _CORE_BUILD._replace(outputs=())},
+        {"packages": _CORE_BUILD},
+    ],
+    ids=["no config", "no rootDir", "no outDir", "config of a parent directory"],
+)
+def test_build_output_is_not_traced_without_both_directories_in_the_packages_own_config(tables):
+    """Nothing then says which source it was built from, whatever dist usually means."""
+    assert _built({"main": "./dist/index.js"}, ["src/index.ts"], tables=tables) == _NOT_FOUND
+
+
+def test_build_output_that_was_scanned_is_the_answer_itself():
+    assert _built({"main": "./dist/index.js"}, ["src/index.ts", "dist/index.js"]) == (
+        "dist/index.js", "resolved", "high", "",
+    )  # fmt: skip
+
+
+def test_declarations_may_have_a_directory_of_their_own():
+    tables = {"packages/core": _CORE_BUILD._replace(outputs=("packages/core/types", "packages/core/dist"))}
+    for entry in ("./types/index.d.ts", "./dist/index.js"):
+        assert _built({"main": entry}, ["src/index.ts"], tables=tables) == ("src/index.ts", "resolved", "low", "")
+
+
+def test_source_may_be_the_package_directory_itself():
+    tables = {"packages/core": _CORE_BUILD._replace(source_root="packages/core")}
+    assert _built({"main": "./dist/index.js"}, ["index.ts"], tables=tables) == ("index.ts", "resolved", "low", "")
+
+
 def test_two_packages_with_one_name_are_not_resolved():
     extra = {"packages/copy": {"name": "@acme/core", "main": "./src/index.ts"}}
     files = ["packages/core/src/index.ts", "packages/copy/src/index.ts"]

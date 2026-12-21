@@ -131,6 +131,7 @@ class ResolveContext(NamedTuple):
 
 _UNRESOLVED = Resolution(None, "unresolved", "high")
 _UNRESOLVED_ALIAS = Resolution(None, "unresolved", "low", "alias")
+_UNRESOLVED_WORKSPACE = Resolution(None, "unresolved", "low", "workspace")
 
 
 def summarize_package(data: dict[str, Any] | PackageSummary | None) -> PackageSummary | None:
@@ -261,7 +262,7 @@ def _resolve_relative(from_path: str, specifier: str, context: ResolveContext) -
     if path in context.packages:
         # TypeScript reads that package.json (types, main) before any index file.
         # Following it is phase B, so this is a package of the repository.
-        return Resolution(None, "unresolved", "low", "workspace")
+        return _UNRESOLVED_WORKSPACE
     found = _find_index(path, context.files)
     return Resolution(found, "resolved", "high") if found else _UNRESOLVED
 
@@ -290,34 +291,63 @@ def _resolve_bare(specifier: str, context: ResolveContext, *, follow_workspace: 
     if package in context.names:
         if specifier == package and follow_workspace:
             return _resolve_workspace_entry(package, context)
-        return Resolution(None, "unresolved", "low", "workspace")  # subpaths: not in R14
+        return _UNRESOLVED_WORKSPACE  # subpaths: not in R14
     if not _PACKAGE_NAME_RE.fullmatch(package):
         return _UNRESOLVED_ALIAS
     return Resolution(None, "third_party", "high") if package in context.declared else _UNRESOLVED
 
 
-def _resolve_workspace_entry(name: str, context: ResolveContext) -> Resolution:
-    """R14. Follow a workspace package's entry to a scanned file. Anything less
-    certain stays ``unresolved``/``low`` with the ``workspace`` reason, so the
-    run-level warning still counts it."""
-    unresolved = Resolution(None, "unresolved", "low", "workspace")
-    owners = context.owners.get(name, ())
-    if len(owners) != 1:
-        return unresolved  # two packages share the name, so which one is meant is unknown
-    package = context.packages.get(owners[0])
-    entry = package.entry if package is not None else None
-    if entry is None or entry.startswith(("/", "../")) or (entry.startswith(".") and not entry.startswith("./")):
-        return unresolved
-    relative = entry[2:] if entry.startswith("./") else entry
+# What TypeScript compiles into a file with each extension, longest first.
+_BUILT_FROM = {
+    ".d.mts": (".mts",),
+    ".d.cts": (".cts",),
+    ".d.ts": (".ts", ".tsx"),
+    ".mjs": (".mts",),
+    ".cjs": (".cts",),
+    ".js": (".ts", ".tsx"),
+}
+
+
+def _find_source(owner: str, path: str, context: ResolveContext) -> str | None:
+    """R21. The one source a build output comes from, by the ``tsconfig.json`` of
+    the package itself. Without both directories nothing says where it is."""
+    table = context.aliases.get(owner)
+    built = next((extension for extension in _BUILT_FROM if path.endswith(extension)), None)
+    if table is None or table.source_root is None or built is None:
+        return None
+    found: set[str] = set()
+    for output in table.outputs:
+        if path.startswith(output + "/"):
+            stem = _join(table.source_root, path[len(output) + 1 : -len(built)])
+            found.update(stem + extension for extension in _BUILT_FROM[built] if stem + extension in context.files)
+    return found.pop() if len(found) == 1 else None
+
+
+def _find_package_file(owner: str, relative: str, context: ResolveContext) -> Resolution:
+    """Find a file that a workspace package names, by its path in the package.
+    Anything less certain than one file stays ``unresolved``/``low`` with the
+    ``workspace`` reason, so the run-level warning still counts it."""
     # The same segments R18 refuses, which also keeps the path in the package.
     if not {"", ".", "..", "node_modules"}.isdisjoint(relative.split("/")):
-        return unresolved
-    path = _join(owners[0], relative)
+        return _UNRESOLVED_WORKSPACE
+    path = _join(owner, relative)
     found = _find_exact(path, context.files)
     if found:
         return Resolution(found, "resolved", "high")
-    found = _find_by_search(path, context.files)
-    return Resolution(found, "resolved", "low") if found else unresolved
+    found = _find_by_search(path, context.files) or _find_source(owner, path, context)
+    return Resolution(found, "resolved", "low") if found else _UNRESOLVED_WORKSPACE
+
+
+def _resolve_workspace_entry(name: str, context: ResolveContext) -> Resolution:
+    """R14. Follow a workspace package's entry to a scanned file."""
+    owners = context.owners.get(name, ())
+    if len(owners) != 1:
+        return _UNRESOLVED_WORKSPACE  # two packages share the name, so which one is meant is unknown
+    package = context.packages.get(owners[0])
+    entry = package.entry if package is not None else None
+    if entry is None or entry.startswith(("/", "../")) or (entry.startswith(".") and not entry.startswith("./")):
+        return _UNRESOLVED_WORKSPACE
+    return _find_package_file(owners[0], entry.removeprefix("./"), context)
 
 
 def _match_import_entry(specifier: str, table: _ImportTable) -> list[str]:
