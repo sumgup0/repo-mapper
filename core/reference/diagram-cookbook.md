@@ -358,9 +358,10 @@ block-beta
 `block-beta` deliberately draws no arrows, which makes it the honest choice when
 inter-package edges are unknown. They are known for Python, from resolved
 imports; for Cargo, from `packages[]`; and for TypeScript when `tool_versions`
-has `tree_sitter`, from relative imports, from package names whose entry is a
-scanned file, and from resolved `tsconfig` path aliases, which are dashed. Add a drill-down flowchart for each significant package rather than
-trying to express depth here.
+has `tree_sitter`, from relative imports, package names and `tsconfig` path aliases
+that the map shows as `resolved`, dashed when their confidence is `low`. Add a
+drill-down flowchart for each significant package rather than trying to express
+depth here.
 
 ---
 

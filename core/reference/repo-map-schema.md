@@ -266,15 +266,30 @@ order; TypeScript keeps them in source order.
   `default` condition), else its first `types`, `module` or `main`, to a scanned
   file. It is `resolved` with `high` confidence when the entry names the file
   outright or through the `.js`-to-`.ts` mapping, and `low` when only an added
-  extension or `index` file finds it. An entry pointing at build output that was
-  not scanned (`./dist/index.js`) is not traced back to its source.
+  extension or `index` file finds it.
+- An import below that name, such as `@acme/core/auth`, leads to the file
+  `exports` lists for `./auth`, or, when the package has no `exports`, to that
+  file of the package, with the same confidence. A name `exports` does not list
+  is `unresolved` even when such a file exists, because Node refuses it, and so is
+  one whose target there lacks its extension.
+- When either names build output that was not scanned (`./dist/index.js`), the
+  same path is looked up among the sources, by the `outDir` or `declarationDir`
+  and the `rootDir` of the `tsconfig.json` in the package's own directory. The
+  edge is **always** `low`, because another tool may do the build. Without both
+  directories it is not traced: `dist` is never taken to mean `src`.
+- Not followed for a package's own names: `exports` entries with a `*` or with
+  conditions inside conditions (`{"import": {"types": ...}}`), a path that both a
+  JavaScript file and a directory answer to, output
+  directories set only in a build tool's config or in another file, such as
+  `tsconfig.build.json`, subpaths of a package that has `typesVersions` and no
+  `exports`, sources in JavaScript, and a `.mjs` output whose source is not `.mts`.
 - An import that uses a path alias, such as `@/lib/x`, follows the nearest
   `tsconfig.json` above the importing file: the rule in its `paths` that matches,
   or its `baseUrl` when none does, both inherited through `extends`. It is
   `resolved` when that leads to exactly one scanned file, with `low` confidence,
   because the config guides the type checker and a bundler may be set up
-  differently. Draw it dashed. When a package's own entry leads to the same file,
-  that rule's confidence stands. Node built-ins and names with a scheme, such as
+  differently. Draw it dashed. When the import also names one of the repository's
+  packages and that leads to the same file, that rule's confidence stands. Node built-ins and names with a scheme, such as
   `node:fs`, are never aliases.
 - Aliases it does not follow: ones defined only in a bundler's config (Vite,
   webpack), `paths` that only a project under `references` has, `${configDir}` or
@@ -287,9 +302,9 @@ order; TypeScript keeps them in source order.
   package, is named only when it has no `paths` of its own and an import under it
   stayed unresolved.
 - `unresolved` with `low` confidence is **not** the alarming kind. It is an import
-  of one of this repository's own packages that could not be followed that way (a
-  subpath such as `@acme/core/auth`, an entry that is not a scanned file, `exports`
-  without `"."`, or a name two packages share), or of an alias such as `@/lib/x`
+  of one of this repository's own packages that could not be followed that way
+  (build output that cannot be traced, a name `exports` does not list, or one two
+  packages share), or of an alias such as `@/lib/x`
   that led to no single scanned file. One warning counts both. Report
   them as a limit of the scan, apart from the `unresolved` ones with `high`
   confidence. `summary.edge_counts` adds the two together, so in a pruned map take

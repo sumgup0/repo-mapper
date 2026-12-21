@@ -1,4 +1,5 @@
-"""Read path aliases from the ``tsconfig.json`` files of a scanned repository.
+"""Read path aliases and build directories from the ``tsconfig.json`` files of a
+scanned repository.
 
 The one place that knows the format. It opens only scanned files and runs
 nothing; ``ts_resolve.py`` matches imports against what it returns.
@@ -28,6 +29,8 @@ _MAX_PATTERNS = 100
 _MAX_TARGETS = 10
 _MAX_TEXT = 200  # characters in one name or target
 _MAX_RULES_PER_SCAN = 20_000
+
+_DIRECTORIES = ("declarationDir", "outDir", "rootDir")
 
 _UNREAD = "could not be read, path aliases in it not resolved"
 _OVER_LIMIT = "too many or too long path aliases to follow, none of them resolved"
@@ -70,6 +73,9 @@ class _Config(NamedTuple):
     extends: tuple[str | None, ...] = ()  # scanned files, or None for one that is not scanned
     base_url: _BaseUrl | None = None  # None when the file does not have the option
     rules: _Rules | None = None  # None when the file does not have ``paths``
+    # The ones of _DIRECTORIES the file has, from the repository root; None for
+    # one it unsets or that cannot be followed.
+    directories: dict[str, str | None] = {}  # noqa: RUF012 (never changed)
 
 
 class _Effective(NamedTuple):
@@ -85,7 +91,8 @@ class _ChainError(Exception):
 
 
 def load_alias_tables(root: Path, files: list[str]) -> tuple[dict[str, AliasTable], list[str]]:
-    """Read the alias rules of every scanned ``tsconfig.json``.
+    """Read the alias rules and build directories of every scanned
+    ``tsconfig.json``.
 
     Returns ``(tables, warnings)``. Tables are keyed by directory, ``""`` for the
     root, and one is there for every such file, empty when it has no aliases or
@@ -94,7 +101,8 @@ def load_alias_tables(root: Path, files: list[str]) -> tuple[dict[str, AliasTabl
     """
     reader = _Reader(root, frozenset(files))
     tables: dict[str, AliasTable] = {}
-    for path in sorted(path for path in files if posixpath.basename(path) == "tsconfig.json"):
+    paths = sorted(path for path in files if posixpath.basename(path) == "tsconfig.json")
+    for path in paths:
         try:
             found = reader.effective(path)
         except _ChainError:
@@ -105,7 +113,14 @@ def load_alias_tables(root: Path, files: list[str]) -> tuple[dict[str, AliasTabl
             reader.warnings.append(f"{path}: {_BAD_BASE_URL}")
             found = _Effective()
         tables[posixpath.dirname(path)] = reader.table(found)
-    return tables, reader.warnings
+    # Only now, because this may read configs that no alias depends on. They must
+    # not use up the limit on rules, and a warning about their aliases would be wrong.
+    warnings = list(reader.warnings)
+    for path in paths:
+        outputs, source_root = reader.build_directories(path)
+        directory = posixpath.dirname(path)
+        tables[directory] = tables[directory]._replace(outputs=outputs, source_root=source_root)
+    return tables, warnings
 
 
 def _relative_only(rules: _Rules) -> _Rules:
@@ -172,6 +187,26 @@ class _Reader:
 
         return visit(path, ())
 
+    def build_directories(self, path: str) -> tuple[tuple[str, ...], str | None]:
+        """Where a config's build output goes, and the directory it mirrors."""
+        declarations, output, source_root = (self._directory(path, option) for option in _DIRECTORIES)
+        found = (directory for directory in (declarations, output) if directory is not None)
+        return tuple(dict.fromkeys(found)), source_root
+
+    def _directory(self, path: str, option: str) -> str | None:
+        """One directory option, inherited like ``baseUrl``. A walk of its own, so
+        that a chain broken further up does not cost the config its aliases.
+        ``None`` when no config up to the limit has the option."""
+        pending = [path]
+        for _ in range(_MAX_CONFIGS_IN_CHAIN):
+            if not pending:
+                break
+            own = self.config(pending.pop())
+            if option in own.directories:
+                return own.directories[option]
+            pending.extend(base for base in own.extends if base is not None)  # the last first
+        return None
+
     def config(self, path: str) -> _Config:
         if path not in self.configs:
             self.configs[path] = self._read(path)
@@ -201,7 +236,10 @@ class _Reader:
             else:
                 self.rules_kept += size
         base_url = _read_base_url(directory, options["baseUrl"]) if "baseUrl" in options else None
-        return _Config(tuple(self._scanned(directory, base) for base in bases), base_url, rules)
+        directories = {
+            option: _read_directory(directory, options[option]) for option in _DIRECTORIES if option in options
+        }
+        return _Config(tuple(self._scanned(directory, base) for base in bases), base_url, rules, directories)
 
     def _scanned(self, directory: str, extends: str) -> str | None:
         """The scanned file an ``extends`` entry names, or ``None``. A package
@@ -221,6 +259,13 @@ def _read_base_url(directory: str, value: Any) -> _BaseUrl:
     if len(value) > _MAX_TEXT or value.startswith(("/", "${")):
         return _BaseUrl(followed=False)
     return _BaseUrl(_join(directory, value))
+
+
+def _read_directory(directory: str, value: Any) -> str | None:
+    """A directory option, or ``None`` when it is unset or cannot be followed."""
+    if not isinstance(value, str) or not value or len(value) > _MAX_TEXT or value.startswith(("/", "${")):
+        return None
+    return _join(directory, value)
 
 
 def _load_object(path: Path) -> dict[str, Any] | None:

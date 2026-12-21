@@ -167,8 +167,8 @@ oversights:
   guarantee the whole anti-hallucination stack rests on - for arrows nobody can
   trust. Multi-language resolution arrives
   through the optional-accelerator seam or not at all. TypeScript uses it for
-  relative and `#name` imports, and for a workspace package's bare name when its
-  entry is a scanned file (phase B's R14, 2026-12-18), and for `tsconfig` path
-  aliases at low confidence (R15, 2026-12-21). Workspace subpaths are still
-  deferred; see
+  relative and `#name` imports, for `tsconfig` path aliases (R15), and for the
+  names of workspace packages and the files below them, traced from build output
+  to source where the config says how (R14, R21, R22, 2026-12-21). `exports`
+  entries with a `*` and project `references` are not followed; see
   `docs/brainstorms/2026-08-18-ts-import-accelerator-requirements.md`.

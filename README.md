@@ -77,9 +77,10 @@ When the parser was used, `tool_versions` in the map lists `tree_sitter`.
 `--no-accelerators` turns it off for one scan.
 
 Imports inside `.svelte`, `.vue` and `.astro` files are not read. An import of
-one of the repository's own workspace packages resolves when that package's entry
-is a scanned source file; subpaths and unscanned entries are reported as not
-resolved in this version. Path aliases are read from `tsconfig.json`, not from a
+one of the repository's own workspace packages, or of a file inside it, resolves
+when it leads to a scanned file. Build output that git ignores is traced to its
+source when the package's `tsconfig.json` sets both directories, with low
+confidence. Path aliases are read from `tsconfig.json`, not from a
 bundler's config, and the edges they give have low confidence.
 
 ## Development

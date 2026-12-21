@@ -86,17 +86,22 @@ class PackageSummary(NamedTuple):
     imports: _ImportTable | None
     oversized: bool
     entry: str | None = None  # R14: the target its bare name leads to, as written
+    # R22: what "./name" leads to by ``exports``, or None when any file may be named.
+    subpaths: dict[str, str] | None = None
 
 
 class AliasTable(NamedTuple):
-    """The alias rules one ``tsconfig.json`` ends up with, ``extends`` applied
-    (R15). Built by ``tsconfig.py``."""
+    """What one ``tsconfig.json`` ends up with, ``extends`` applied: its alias
+    rules (R15) and where its build output comes from (R21). Built by
+    ``tsconfig.py``."""
 
     exact: dict[str, tuple[str, ...]]
     patterns: tuple[tuple[str, str, tuple[str, ...]], ...]  # (before *, after *, targets), best first
     paths_base: str  # directory the targets are relative to
     base_url: str | None  # directory for names no rule matched
     incomplete: bool  # an extends target was not scanned, and no rules were found
+    outputs: tuple[str, ...] = ()  # declarationDir and outDir, from the repository root
+    source_root: str | None = None  # rootDir, from the repository root
 
 
 # Directory ("" for the repository root) -> its package.json, parsed or
@@ -128,6 +133,7 @@ class ResolveContext(NamedTuple):
 
 _UNRESOLVED = Resolution(None, "unresolved", "high")
 _UNRESOLVED_ALIAS = Resolution(None, "unresolved", "low", "alias")
+_UNRESOLVED_WORKSPACE = Resolution(None, "unresolved", "low", "workspace")
 
 
 def summarize_package(data: dict[str, Any] | PackageSummary | None) -> PackageSummary | None:
@@ -147,6 +153,7 @@ def summarize_package(data: dict[str, Any] | PackageSummary | None) -> PackageSu
         imports=table,
         oversized=table is None and isinstance(data.get("imports"), dict),
         entry=_package_entry(data),
+        subpaths=_package_subpaths(data),
     )
 
 
@@ -186,14 +193,33 @@ def _package_entry(data: dict[str, Any]) -> str | None:
         root = exports
         if isinstance(exports, dict) and any(isinstance(key, str) and key.startswith(".") for key in exports):
             root = exports.get(".")
-        if isinstance(root, dict):
-            root = next((root[key] for key in _ENTRY_CONDITIONS if key in root), None)
-        entry = root
-    else:
-        entry = next((data[key] for key in _LEGACY_ENTRY_FIELDS if key in data), None)
-    if not isinstance(entry, str) or len(entry) > _MAX_IMPORT_TARGET_LENGTH:
-        return None
-    return entry
+        return _export_target(root)
+    return _export_target(next((data[key] for key in _LEGACY_ENTRY_FIELDS if key in data), None))
+
+
+def _export_target(value: Any) -> str | None:
+    """A target, or the one of the first condition that is followed."""
+    if isinstance(value, dict):
+        value = next((value[key] for key in _ENTRY_CONDITIONS if key in value), None)
+    return value if isinstance(value, str) and len(value) <= _MAX_IMPORT_TARGET_LENGTH else None
+
+
+def _package_subpaths(data: dict[str, Any]) -> dict[str, str] | None:
+    """R22. The subpaths ``exports`` allows, each with its target; Node refuses any
+    other. ``None`` without that field, when a subpath is a file of the package,
+    unless ``typesVersions`` may send TypeScript elsewhere. Entries with a ``*``
+    are not followed, and neither is a field over the limit."""
+    exports = data.get("exports")
+    if exports is None:
+        return {} if "typesVersions" in data else None
+    if not isinstance(exports, dict) or len(exports) > _MAX_IMPORT_KEYS:
+        return {}
+    found = {}
+    for key, value in exports.items():
+        target = _export_target(value)
+        if key.startswith("./") and "*" not in key and target is not None and target.startswith("./"):
+            found[key] = target
+    return found
 
 
 def _index_imports(imports: Any) -> _ImportTable | None:
@@ -258,14 +284,14 @@ def _resolve_relative(from_path: str, specifier: str, context: ResolveContext) -
     if path in context.packages:
         # TypeScript reads that package.json (types, main) before any index file.
         # Following it is phase B, so this is a package of the repository.
-        return Resolution(None, "unresolved", "low", "workspace")
+        return _UNRESOLVED_WORKSPACE
     found = _find_index(path, context.files)
     return Resolution(found, "resolved", "high") if found else _UNRESOLVED
 
 
 def _resolve_bare(specifier: str, context: ResolveContext, *, follow_workspace: bool = True) -> Resolution:
-    """R12, R14, R19. Say what kind of thing a package specifier names. Only a
-    workspace package's bare name is followed to a file, and not when
+    """R12, R14, R19, R22. Say what kind of thing a package specifier names. Only
+    one that names a workspace package is followed to a file, and not when
     ``follow_workspace`` is off."""
     scheme, colon, rest = specifier.partition(":")
     if colon and scheme in _RUNTIME_SCHEMES:
@@ -285,36 +311,95 @@ def _resolve_bare(specifier: str, context: ResolveContext, *, follow_workspace: 
     # Before the dependency check: a workspace package is usually declared as a
     # dependency too, but it is this repository's own code.
     if package in context.names:
-        if specifier == package and follow_workspace:
-            return _resolve_workspace_entry(package, context)
-        return Resolution(None, "unresolved", "low", "workspace")  # subpaths: not in R14
+        if not follow_workspace:
+            return _UNRESOLVED_WORKSPACE
+        subpath = specifier[len(package) + 1 :] if specifier != package else None
+        return _resolve_workspace(package, subpath, context)
     if not _PACKAGE_NAME_RE.fullmatch(package):
         return _UNRESOLVED_ALIAS
     return Resolution(None, "third_party", "high") if package in context.declared else _UNRESOLVED
 
 
-def _resolve_workspace_entry(name: str, context: ResolveContext) -> Resolution:
-    """R14. Follow a workspace package's entry to a scanned file. Anything less
-    certain stays ``unresolved``/``low`` with the ``workspace`` reason, so the
-    run-level warning still counts it."""
-    unresolved = Resolution(None, "unresolved", "low", "workspace")
-    owners = context.owners.get(name, ())
-    if len(owners) != 1:
-        return unresolved  # two packages share the name, so which one is meant is unknown
-    package = context.packages.get(owners[0])
-    entry = package.entry if package is not None else None
-    if entry is None or entry.startswith(("/", "../")) or (entry.startswith(".") and not entry.startswith("./")):
-        return unresolved
-    relative = entry[2:] if entry.startswith("./") else entry
-    # The same segments R18 refuses, which also keeps the path in the package.
-    if not {"", ".", "..", "node_modules"}.isdisjoint(relative.split("/")):
-        return unresolved
-    path = _join(owners[0], relative)
+# What TypeScript compiles into a file with each extension, longest first.
+_BUILT_FROM = {
+    ".d.mts": (".mts",),
+    ".d.cts": (".cts",),
+    ".d.ts": (".ts", ".tsx"),
+    ".mjs": (".mts",),
+    ".cjs": (".cts",),
+    ".js": (".ts", ".tsx"),
+}
+
+
+def _find_source(owner: str, path: str, context: ResolveContext) -> str | None:
+    """R21. The one source a build output comes from, by the ``tsconfig.json`` of
+    the package itself. Without both directories nothing says where it is."""
+    table = context.aliases.get(owner)
+    built = next((extension for extension in _BUILT_FROM if path.endswith(extension)), None)
+    if table is None or table.source_root is None or built is None:
+        return None
+    inside = [output + "/" if output else "" for output in table.outputs]
+    inside = [output for output in inside if path.startswith(output)]
+    if built.startswith(".d."):
+        # declarationDir is often a directory inside outDir, and a declaration
+        # there mirrors the sources from that directory on.
+        inside = sorted(inside, key=len)[-1:]
+    found: set[str] = set()
+    for output in inside:
+        stem = _join(table.source_root, path[len(output) : -len(built)])
+        found.update(stem + extension for extension in _BUILT_FROM[built] if stem + extension in context.files)
+    return found.pop() if len(found) == 1 else None
+
+
+def _find_package_file(owner: str, relative: str, context: ResolveContext) -> Resolution:
+    """Find a file that a workspace package names as it is written, or the source of
+    one that is build output. Anything less certain stays ``unresolved``/``low``
+    with the ``workspace`` reason, so the run-level warning still counts it."""
+    if not _stays_in_package(relative):
+        return _UNRESOLVED_WORKSPACE
+    path = _join(owner, relative)
     found = _find_exact(path, context.files)
     if found:
         return Resolution(found, "resolved", "high")
-    found = _find_by_search(path, context.files)
-    return Resolution(found, "resolved", "low") if found else unresolved
+    found = _find_source(owner, path, context)
+    return Resolution(found, "resolved", "low") if found else _UNRESOLVED_WORKSPACE
+
+
+def _stays_in_package(relative: str) -> bool:
+    """The same segments R18 refuses, which also keeps the path in the package."""
+    return {"", ".", "..", "node_modules"}.isdisjoint(relative.split("/"))
+
+
+def _resolve_workspace(name: str, subpath: str | None, context: ResolveContext) -> Resolution:
+    """Follow the name of a workspace package to its entry (R14), or a path below
+    the name to a file of the package (R22)."""
+    owners = context.owners.get(name, ())
+    package = context.packages.get(owners[0]) if len(owners) == 1 else None
+    if package is None:
+        return _UNRESOLVED_WORKSPACE  # two packages share the name, so which one is meant is unknown
+    owner = owners[0]
+    if subpath is None:
+        entry = package.entry
+        if entry is None or entry.startswith(("/", "../")) or (entry.startswith(".") and not entry.startswith("./")):
+            return _UNRESOLVED_WORKSPACE
+        relative = entry.removeprefix("./")
+    elif package.subpaths is not None:
+        # Node and TypeScript take a target of ``exports`` as it is written.
+        target = package.subpaths.get("./" + subpath)
+        return _UNRESOLVED_WORKSPACE if target is None else _find_package_file(owner, target[2:], context)
+    else:
+        relative = subpath
+    result = _find_package_file(owner, relative, context)
+    if result.to_path is not None or not _stays_in_package(relative):
+        return result
+    if subpath is None:
+        found = _find_by_search(_join(owner, relative), context.files)
+    else:
+        # Node loads x.js for a subpath x where TypeScript reads x/index.ts, so
+        # with both there nothing is drawn.
+        found, followed = _find_target(owner, relative, "", context)
+        found = found if followed else None
+    return Resolution(found, "resolved", "low") if found else _UNRESOLVED_WORKSPACE
 
 
 def _match_import_entry(specifier: str, table: _ImportTable) -> list[str]:
@@ -382,13 +467,22 @@ def _resolve_package_import(from_path: str, specifier: str, context: ResolveCont
     table = package.imports if package is not None else None
     if table is None:
         return _UNRESOLVED
-    results = {_resolve_import_target(target, directory, context) for target in _match_import_entry(specifier, table)}
+    targets = _match_import_entry(specifier, table)
+    results = {_resolve_import_target(target, directory, context) for target in targets}
     if len(results) == 1:
         return results.pop()
     paths = {result.to_path for result in results}
     if len(paths) == 1 and None not in paths:
         return Resolution(paths.pop(), "resolved", "low")  # same file, not equally sure
+    if any(_names_workspace_package(target, context) for target in targets):
+        return _UNRESOLVED_WORKSPACE  # a limit of this scan, not a finding about the repository
     return _UNRESOLVED
+
+
+def _names_workspace_package(target: str, context: ResolveContext) -> bool:
+    if target.startswith((".", "#")):
+        return False
+    return _resolve_bare(target, context, follow_workspace=False).reason == "workspace"
 
 
 def governing_config(from_path: str, context: ResolveContext) -> str | None:
@@ -422,10 +516,11 @@ def _match_alias(specifier: str, table: AliasTable) -> _AliasRule | None:
 _JAVASCRIPT = (".js", ".jsx")
 
 
-def _find_alias_target(base: str, target: str, written: str, context: ResolveContext) -> tuple[str | None, bool]:
+def _find_target(base: str, target: str, written: str, context: ResolveContext) -> tuple[str | None, bool]:
     """Find the file a target leads to in TypeScript's order, and whether this
     version follows it. It does not when that is a JavaScript file named without
-    its extension, but such a file still hides whatever comes after it.
+    its extension, or a file named with another one, but such a file still hides
+    whatever comes after it.
 
     A target ending in a slash names a directory. One with its own
     ``package.json`` is left to ``_resolve_bare``, since TypeScript reads that
@@ -437,9 +532,14 @@ def _find_alias_target(base: str, target: str, written: str, context: ResolveCon
         found = _find_exact(path, context.files) or _find_with_extension(path, context.files)
         if found:
             return found, True
-        script = next((path + extension for extension in _JAVASCRIPT if path + extension in context.files), None)
-        if script:
-            return script, False
+        hiding = [path + extension for extension in _JAVASCRIPT]
+        stem, extension = posixpath.splitext(path)
+        if extension in (".ts", ".tsx"):
+            # TypeScript reads the name of a missing x.ts as x with any extension.
+            hiding.extend(stem + other for other in (".ts", ".tsx", *_JAVASCRIPT))
+        hidden_by = next((candidate for candidate in hiding if candidate in context.files), None)
+        if hidden_by:
+            return hidden_by, False
     if path in context.packages:
         return None, False
     found = _find_index(path, context.files)
@@ -453,8 +553,9 @@ def _resolve_alias(from_path: str, specifier: str, otherwise: Resolution, contex
     """R15. Follow the alias rule of the nearest ``tsconfig.json`` that matches, or
     its ``baseUrl`` when none does. ``otherwise`` is what the specifier is without
     them. It stays the answer when they lead nowhere, except that a rule made for
-    the name shows it to be an alias and not an unexplained import, and when they
-    agree with it, since ``package.json`` proves that edge by itself (R14)."""
+    the name shows it to be an alias and not an unexplained import, and when it is
+    the first file they reach, since ``package.json`` proves that edge by itself
+    (R14, R22)."""
     directory = governing_config(from_path, context)
     if directory is None:
         return otherwise
@@ -466,22 +567,29 @@ def _resolve_alias(from_path: str, specifier: str, otherwise: Resolution, contex
         base, targets = table.base_url, [(specifier, "")]
     else:
         return otherwise
-    found: set[str] = set()
-    hidden = False  # by a JavaScript file that comes first
+    found: list[str] = []
+    hidden = False  # by a file that comes first and is not followed
     for target, written in targets:
-        path, followed = _find_alias_target(base, target, written, context)
+        path, followed = _find_target(base, target, written, context)
+        if path is None and (directory := _join(base, target)) in context.packages:
+            # TypeScript reads that package.json, which only the package's own name
+            # has been followed through here.
+            package = context.packages[directory]
+            path = otherwise.to_path if package is not None and package.name == specifier else None
+            followed = path is not None
+            path = path or directory
         if path is not None and followed:
-            found.add(path)
+            found.append(path)
         elif path is not None and not found:
             hidden = True
-    if otherwise.to_path in found:
+    if found and not hidden and otherwise.to_path == found[0]:
         return otherwise
-    if len(found) > 1 or (found and hidden):
+    if len(set(found)) > 1 or (hidden and (found or otherwise.to_path is not None)):
         # TypeScript takes the first, but an earlier target may be generated code
         # that was not scanned, so which file is meant is not known.
         return _UNRESOLVED_ALIAS
     if found:
-        return Resolution(found.pop(), "resolved", "low")
+        return Resolution(found[0], "resolved", "low")
     particular = rule is not None and rule.particular
     return _UNRESOLVED_ALIAS if particular and otherwise == _UNRESOLVED else otherwise
 
