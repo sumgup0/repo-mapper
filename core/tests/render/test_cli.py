@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "render_html.py"
+_ASSETS = Path(__file__).resolve().parents[2] / "assets"
 
 _FIXTURE_MD = """\
 # Test Guide
@@ -169,3 +170,30 @@ def test_non_utf8_input_gives_concise_error_not_traceback(tmp_path):
     assert result.returncode == 1
     assert "Traceback (most recent call last)" not in result.stderr
     assert "could not read" in result.stderr
+
+
+def test_guide_carries_the_licenses_of_the_code_it_embeds(tmp_path):
+    guide_md = tmp_path / "guide.md"
+    guide_md.write_text(_FIXTURE_MD, encoding="utf-8")
+    guide_html = tmp_path / "guide.html"
+
+    result = _run_cli([str(guide_md), "--out", str(guide_html)])
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+
+    text = guide_html.read_text(encoding="utf-8")
+    notices = (_ASSETS / "THIRD_PARTY_NOTICES.txt").read_text(encoding="utf-8")
+    assert text.count(notices) == 1
+    assert "{{THIRD_PARTY_NOTICES}}" not in text
+
+
+def test_notices_cover_the_vendored_mermaid_version():
+    notices = (_ASSETS / "THIRD_PARTY_NOTICES.txt").read_text(encoding="utf-8")
+    version = (_ASSETS / "MERMAID_VERSION").read_text(encoding="utf-8").strip()
+    assert f"\nmermaid {version}\n" in notices
+    assert "Knut Sveidqvist" in notices
+
+
+def test_notices_cannot_end_the_script_element_that_holds_them():
+    notices = (_ASSETS / "THIRD_PARTY_NOTICES.txt").read_text(encoding="utf-8").lower()
+    assert "</script" not in notices
+    assert "<!--" not in notices

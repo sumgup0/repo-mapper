@@ -10,10 +10,10 @@ Two entry points:
   document order. The classes drive the shell's two-tier nav hierarchy:
   h2-derived entries render as section headers, h3-derived entries indent
   beneath them (see the nav rules in ``core/assets/shell.html``).
-* ``assemble_html(md, title, shell, mermaid_js)`` renders ``md`` to HTML
-  body content, builds its nav, and fills a shell template's four
+* ``assemble_html(md, title, shell, mermaid_js, notices)`` renders ``md`` to HTML
+  body content, builds its nav, and fills a shell template's five
   placeholders (``{{TITLE}}``, ``{{NAV}}``, ``{{CONTENT}}``,
-  ``{{MERMAID_JS}}``) to produce the final, self-contained guide.html
+  ``{{MERMAID_JS}}``, ``{{THIRD_PARTY_NOTICES}}``) to produce the final, self-contained guide.html
   string.
 
 The one property that must hold across this module and
@@ -57,21 +57,22 @@ def build_nav(md: str) -> str:
     return "\n".join(entries)
 
 
-def assemble_html(md: str, title: str, shell: str, mermaid_js: str) -> str:
+def assemble_html(md: str, title: str, shell: str, mermaid_js: str, notices: str = "") -> str:
     """Render ``md`` and fill ``shell``'s placeholders to produce final HTML.
 
-    ``shell`` must contain the four placeholders ``{{TITLE}}``, ``{{NAV}}``,
-    ``{{CONTENT}}``, and ``{{MERMAID_JS}}`` (see ``core/assets/shell.html``).
+    ``shell`` must contain the placeholders ``{{TITLE}}``, ``{{NAV}}``,
+    ``{{CONTENT}}``, ``{{MERMAID_JS}}`` and ``{{THIRD_PARTY_NOTICES}}`` (see ``core/assets/shell.html``).
     ``mermaid_js`` is substituted as the literal, complete vendored
     mermaid.js source -- inlined directly into the shell's ``<script>`` tag,
     never referenced by a ``src="..."`` URL -- which is what makes the
     resulting document self-contained (no network dependency to render
-    diagrams). ``title`` is inserted verbatim into both the shell's
+    diagrams). ``notices`` holds the licenses of that source, which have to
+    travel with every copy of it. ``title`` is inserted verbatim into both the shell's
     ``<title>`` and its ``<h1>`` slot; callers are responsible for passing
     already-safe plain text (this project's CLI always does).
 
     Substitution order does not matter here since none of ``content``,
-    ``nav``, or ``mermaid_js`` can themselves contain a literal
+    ``nav``, ``mermaid_js`` or ``notices`` can themselves contain a literal
     ``{{...}}`` placeholder token that would be mistaken for one of the
     shell's own markers -- rendered Markdown output never emits that
     syntax, and the vendored JS predates and is unrelated to it.
@@ -83,5 +84,6 @@ def assemble_html(md: str, title: str, shell: str, mermaid_js: str) -> str:
     result = result.replace("{{TITLE}}", title)
     result = result.replace("{{NAV}}", nav)
     result = result.replace("{{CONTENT}}", content)
+    result = result.replace("{{THIRD_PARTY_NOTICES}}", notices)
     result = result.replace("{{MERMAID_JS}}", mermaid_js)
     return result

@@ -44,6 +44,7 @@ DEFAULT_TITLE = "Repository Guide"
 
 _SHELL_PATH = _CORE_DIR / "assets" / "shell.html"
 _MERMAID_JS_PATH = _CORE_DIR / "assets" / "mermaid.min.js"
+_NOTICES_PATH = _CORE_DIR / "assets" / "THIRD_PARTY_NOTICES.txt"
 
 _EPILOG = """\
 examples:
@@ -125,7 +126,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: could not read vendored mermaid.js {_MERMAID_JS_PATH} ({exc}).", file=sys.stderr)
         return 1
 
-    html = assemble_html(md, args.title, shell, mermaid_js)
+    try:
+        notices = _NOTICES_PATH.read_text(encoding="utf-8")
+    except OSError as exc:
+        print(f"error: could not read third-party notices {_NOTICES_PATH} ({exc}).", file=sys.stderr)
+        return 1
+
+    html = assemble_html(md, args.title, shell, mermaid_js, notices)
     if not html.endswith("\n"):
         html += "\n"
 
