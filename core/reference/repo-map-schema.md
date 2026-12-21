@@ -269,8 +269,8 @@ order; TypeScript keeps them in source order.
   extension or `index` file finds it. An entry pointing at build output that was
   not scanned (`./dist/index.js`) is not traced back to its source.
 - An import that uses a path alias, such as `@/lib/x`, follows the nearest
-  `tsconfig.json` above the importing file: its `paths`, then its `baseUrl`,
-  inherited through `extends`. It is `resolved` when that leads to exactly one
+  `tsconfig.json` above the importing file: the rule in its `paths` that matches,
+  or its `baseUrl` when none does, both inherited through `extends`. It is `resolved` when that leads to exactly one
   scanned file, and **always** with `low` confidence, because the config guides
   the type checker and a bundler may be set up differently. Draw it dashed. Node
   built-ins and names with a scheme, such as `node:fs`, are never aliases.

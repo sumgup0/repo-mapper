@@ -95,7 +95,7 @@ class AliasTable(NamedTuple):
     exact: dict[str, tuple[str, ...]]
     patterns: tuple[tuple[str, str, tuple[str, ...]], ...]  # (before *, after *, targets), best first
     paths_base: str  # directory the targets are relative to
-    base_url: str | None  # directory for names no rule led anywhere
+    base_url: str | None  # directory for names no rule matched
     incomplete: bool  # an extends target was not scanned, and no aliases were found
 
 
@@ -399,48 +399,55 @@ def governing_config(from_path: str, context: ResolveContext) -> str | None:
     return directory if directory in context.aliases else None
 
 
-def _match_alias(specifier: str, table: AliasTable) -> tuple[bool, list[str]]:
-    """The one rule TypeScript would use: whether it names something in
-    particular, which a catch-all ``*`` does not, and its targets with the matched
-    text in place of the first ``*``."""
+def _match_alias(specifier: str, table: AliasTable) -> tuple[bool, list[str]] | None:
+    """The one rule TypeScript would use, or ``None``: whether it names something
+    in particular, which a catch-all ``*`` does not, and its targets with the
+    matched text in place of the first ``*``. When that text is empty TypeScript
+    leaves the ``*`` as it is, which names no file."""
     if specifier in table.exact:
         return True, list(table.exact[specifier])
     for before, after, targets in table.patterns:
         if len(specifier) >= len(before) + len(after) and specifier.startswith(before) and specifier.endswith(after):
             matched = specifier[len(before) : len(specifier) - len(after)]
-            return bool(before), [target.replace("*", matched, 1) for target in targets]
-    return False, []
+            return bool(before), [target.replace("*", matched or "*", 1) for target in targets]
+    return None
 
 
-def _find_alias_target(path: str, context: ResolveContext) -> str | None:
-    """Find a file in the order of ``_resolve_relative``. A directory with its own
-    ``package.json`` is left to ``_resolve_bare``, since TypeScript reads that
-    file before any index."""
-    found = _find_exact(path, context.files) or _find_with_extension(path, context.files)
-    if found or path in context.packages:
-        return found
-    return _find_index(path, context.files)
+def _find_alias_target(base: str, target: str, context: ResolveContext) -> str | None:
+    """Find a file in the order of ``_resolve_relative``; a target that ends in a
+    slash names a directory. One with its own ``package.json`` is left to
+    ``_resolve_bare``, since TypeScript reads that file before any index."""
+    path = _join(base, target)
+    if not target.endswith("/"):
+        found = _find_exact(path, context.files) or _find_with_extension(path, context.files)
+        if found:
+            return found
+    return None if path in context.packages else _find_index(path, context.files)
 
 
 def _resolve_alias(from_path: str, specifier: str, otherwise: Resolution, context: ResolveContext) -> Resolution:
-    """R15. Follow the alias rules of the nearest ``tsconfig.json``, then its
-    ``baseUrl``. ``otherwise`` is what the specifier is without them, and stays
+    """R15. Follow the alias rule of the nearest ``tsconfig.json`` that matches, or
+    its ``baseUrl`` when none does. ``otherwise`` is what the specifier is without them, and stays
     the answer when they lead nowhere, except that a rule made for the name shows
     it to be an alias and not an unexplained import."""
     directory = governing_config(from_path, context)
     if directory is None:
         return otherwise
     table = context.aliases[directory]
-    particular, targets = _match_alias(specifier, table)
-    found = {_find_alias_target(_join(table.paths_base, target), context) for target in targets} - {None}
+    rule = _match_alias(specifier, table)
+    if rule is not None:
+        found = {_find_alias_target(table.paths_base, target, context) for target in rule[1]} - {None}
+    elif table.base_url is not None:
+        found = {_find_alias_target(table.base_url, specifier, context)} - {None}
+    else:
+        found = set()
     if len(found) > 1:
         # TypeScript takes the first, but an earlier target may be generated code
         # that was not scanned, so which file is meant is not known.
         return _UNRESOLVED_ALIAS
-    if not found and table.base_url is not None:
-        found = {_find_alias_target(_join(table.base_url, specifier), context)} - {None}
     if found:
         return Resolution(found.pop(), "resolved", "low")
+    particular = rule is not None and rule[0]
     return _UNRESOLVED_ALIAS if particular and otherwise == _UNRESOLVED else otherwise
 
 

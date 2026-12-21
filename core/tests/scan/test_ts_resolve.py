@@ -502,8 +502,9 @@ def test_alias_leads_to_a_scanned_file_with_low_confidence(specifier, files, pat
         ("@/x", ["ui/a/x.ts", "ui/b/x.ts"], {"@/*": ["./a/*", "./b/*"]}),
         ("@/../../../../x", ["x.ts"], None),
         ("@/x", ["ui/src/x.ts"], {"@/*": []}),
+        ("@/", ["ui/src/index.ts"], None),
     ],
-    ids=["missing", "looks like a package", "two files", "outside the repository", "no usable target"],
+    ids=["missing", "looks like a package", "two files", "outside the repository", "no usable target", "no name"],
 )
 def test_alias_that_does_not_lead_to_one_scanned_file_is_counted_as_an_alias(specifier, files, paths):
     assert _aliased(specifier, files, paths) == _ALIAS
@@ -523,7 +524,22 @@ def test_rule_for_a_whole_package_leaves_it_to_the_package_entry():
     assert result == ("core/src/index.ts", "resolved", "high", "")
 
 
-def test_base_url_finds_what_no_rule_does():
+@pytest.mark.parametrize("paths", [{"components/*": ["./gone/*"]}, {"*": ["./gone/*"]}], ids=["own rule", "catch-all"])
+def test_base_url_is_not_tried_once_a_rule_matched(paths):
+    """TypeScript stops at the rule, so an edge here would be a false one
+    (comparison with TypeScript 6.0.3, 2026-12-21)."""
+    to_path, resolution, *_rest = _aliased("components/x", ["ui/src/components/x.ts"], paths, base_url="ui/src")
+    assert (to_path, resolution) == (None, "unresolved")
+
+
+@pytest.mark.parametrize(("specifier", "base_url"), [("@/kit/", None), ("kit/", "ui/src")], ids=["rule", "baseUrl"])
+def test_trailing_slash_names_a_directory_and_never_a_file(specifier, base_url):
+    both = ["ui/src/kit.ts", "ui/src/kit/index.ts"]
+    assert _aliased(specifier, both, base_url=base_url)[0] == "ui/src/kit/index.ts"
+    assert _aliased(specifier, both[:1], base_url=base_url)[0] is None
+
+
+def test_base_url_finds_what_no_rule_matches():
     assert _aliased("components/x", ["ui/src/components/x.tsx"], base_url="ui/src") == (
         "ui/src/components/x.tsx", "resolved", "low", "",
     )  # fmt: skip

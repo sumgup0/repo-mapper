@@ -37,6 +37,10 @@ edges to 1,765. R15 is updated in place with these rulings:
   first declared on a tie. A config's own `paths`, even an empty one, replaces
   the inherited one. `baseUrl` is relative to the config that declares it, and
   `paths` targets to `baseUrl`, or else to the config that declares `paths`.
+- **Corrected while implementing:** `baseUrl` is tried only when no rule matches,
+  not when a matching rule finds no file. TypeScript stops at the rule, so the
+  first wording would have drawn false edges. A comparison of random projects
+  with TypeScript 6.0.3 showed it.
 - **Two deliberate differences from TypeScript.** Node built-ins and names with a
   scheme (`node:fs`) are never aliases, because the runtime ignores the config.
   When the targets of one rule lead to more than one scanned file nothing is
@@ -292,7 +296,7 @@ declined, and a real parser removes it.
   nearest ancestor `tsconfig.json` supplies alias rules, following `extends` (a
   string or a list) through scanned files. Comments and trailing commas are
   accepted. A bare specifier is matched as TypeScript does (amendment of
-  2026-12-21) and, if no rule leads to a file, looked up under `baseUrl`. When it
+  2026-12-21) and, if no rule matches, looked up under `baseUrl`. When it
   leads to exactly one scanned file, via R11's probe order, the edge is
   `resolved` at `low` confidence (dashed); promotion to `high` requires measured
   evidence on real repos. More than one file, or a rule that leads to none, is
