@@ -18,6 +18,33 @@ the reusable seam and tree-sitter is only the specifier source.
 
 ---
 
+## Second amendment, 2026-12-21
+
+**R21 and R22 approved.** After R15 the acceptance workspace has 180 unresolved
+TypeScript imports, all naming its own packages. 163 lead to one package whose
+entries are build output that git ignores (`./dist/index.js`), and 17 name a file
+inside a package that has no `exports`. The two rules cover all 180, so resolved
+edges should go from 1,765 to 1,945.
+
+- **The 2026-12-18 ruling that build output is not traced to its source is
+  reopened.** Its reason was that nothing says which source a file was built
+  from. The package's own `tsconfig.json` says it when it sets both the output
+  directory and `rootDir`, and TypeScript maps one to the other the same way for a
+  package that imports itself. Without both settings the ruling stands, and
+  `dist` is never taken to mean `src`.
+- **R21 edges are always `low`.** The package may be built by another tool than
+  the one its `tsconfig.json` configures.
+- **R22 replaces the end of R14**, which left every subpath unresolved.
+
+Not covered, and listed as limits in the docs: `exports` entries with a `*`;
+directories set only in a build tool's own config or in another file, such as
+`tsconfig.build.json`; a package without `rootDir`; a package with
+`typesVersions` and no `exports`, for subpaths; JavaScript sources.
+
+Approaches considered: reading the build command (free text of one tool) and
+scanning the output directory (ignored by git, often absent, and not what a reader
+wants to see). The config is parsed evidence that is already read for R15.
+
 ## Amendment, 2026-12-21
 
 **R15 approved.** On the acceptance workspace 897 imports use an alias, all of
@@ -300,8 +327,8 @@ declined, and a real parser removes it.
   scanned `package.json` resolves to that package's entry file when the entry
   (`exports["."]` string or its `types`/`import`/`default` string, else `types`,
   `module`, `main`) names a scanned file, applying R11's extension mapping.
-  `resolved`/`high`. Subpath and wildcard `exports` stay `third_party` (the
-  package is declared) or `unresolved`.
+  `resolved`/`high`. An entry that names no scanned file goes on to R21, and a
+  subpath to R22.
 - R15. `tsconfig.json` `paths`/`baseUrl` resolution: for each importing file the
   nearest ancestor `tsconfig.json` supplies alias rules, following `extends` (a
   string or a list) through scanned files. Comments and trailing commas are
@@ -315,6 +342,24 @@ declined, and a real parser removes it.
   first. A config that cannot be read, exceeds the limits, or extends itself
   gives a warning and no aliases. An `extends` target that was not scanned gives
   a warning only when an alias under that config stayed unresolved.
+
+- R21. Build output to source: when a file a workspace package names (its entry, or
+  a subpath under R22) was not scanned, and lies under the `outDir` or
+  `declarationDir` of the `tsconfig.json` in that package's own directory, the
+  same path under that config's `rootDir` is looked up with TypeScript's source
+  extension: `.js` and `.d.ts` come from `.ts` or `.tsx`, `.mjs` and `.d.mts` from
+  `.mts`, `.cjs` and `.d.cts` from `.cts`. The three options are inherited through
+  `extends`, each relative to the config that declares it, and one that is
+  absolute, too long or uses `${configDir}` counts as not set. Exactly one scanned
+  source is `resolved`/`low`; none or two stays `unresolved`/`low`, counted by
+  R19's warning.
+- R22. Workspace subpaths: `<package name>/<path>` of a package only one scanned
+  `package.json` names. With an `exports` field only a key equal to `./<path>`
+  counts, and its target is read as R14 reads `"."`. Without one, `<path>` is a
+  file of the package. The file is `resolved`/`high` when it is named exactly or
+  through R11's `.js`-to-`.ts` mapping, and `low` when an extension or `index` had
+  to be added. Otherwise R21 applies. A path with an empty, `.`, `..` or
+  `node_modules` segment is not followed.
 
 **Docs and contract**
 
