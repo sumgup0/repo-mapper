@@ -270,7 +270,8 @@ order; TypeScript keeps them in source order.
 - An import below that name, such as `@acme/core/auth`, leads to the file
   `exports` lists for `./auth`, or, when the package has no `exports`, to that
   file of the package, with the same confidence. A name `exports` does not list
-  is `unresolved` even when such a file exists, because Node refuses it.
+  is `unresolved` even when such a file exists, because Node refuses it, and so is
+  one whose target there lacks its extension.
 - When either names build output that was not scanned (`./dist/index.js`), the
   same path is looked up among the sources, by the `outDir` or `declarationDir`
   and the `rootDir` of the `tsconfig.json` in the package's own directory. The

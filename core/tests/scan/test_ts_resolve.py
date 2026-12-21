@@ -545,6 +545,8 @@ def test_workspace_subpath_leads_to_a_file_of_the_package(subpath, manifest, fil
         ("auth", {"exports": {"./auth": None}}, ["auth.ts"]),
         ("auth", {"exports": {"./auth": "../other/auth.ts"}}, ["../other/auth.ts"]),
         ("auth", {"exports": {"./auth": "auth.ts"}}, ["auth.ts"]),
+        ("auth", {"exports": {"./auth": "./src/auth"}}, ["src/auth.ts"]),
+        ("auth", {"exports": {"./auth": "./src/auth"}}, ["src/auth/index.ts"]),
         ("auth", {"exports": {"./*": "./*.ts"}}, ["auth.ts"]),
         ("*", {"exports": {"./*": "./auth.ts"}}, ["auth.ts"]),
         ("auth", {"exports": None, **_MAIN}, ["src/index.ts"]),
@@ -557,8 +559,9 @@ def test_workspace_subpath_leads_to_a_file_of_the_package(subpath, manifest, fil
     ],
     ids=[
         "file not in exports", "exports is one file", "exports is conditions", "null", "outside the package",
-        "target without ./", "pattern", "star itself", "null exports", "javascript first", "climbs", "slash only",
-        "node_modules", "typesVersions", "too many exports",
+        "target without ./", "target without extension", "target is a directory", "pattern", "star itself",
+        "null exports", "javascript first", "climbs", "slash only", "node_modules", "typesVersions",
+        "too many exports",
     ],
 )  # fmt: skip
 def test_workspace_subpath_that_is_not_certain_stays_unresolved(subpath, manifest, files):

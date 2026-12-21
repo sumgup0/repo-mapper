@@ -346,8 +346,9 @@ def _find_source(owner: str, path: str, context: ResolveContext) -> str | None:
     return found.pop() if len(found) == 1 else None
 
 
-def _find_package_file(owner: str, relative: str, context: ResolveContext) -> Resolution:
+def _find_package_file(owner: str, relative: str, context: ResolveContext, *, search: bool = True) -> Resolution:
     """Find a file that a workspace package names, by its path in the package.
+    ``search`` allows for an extension or ``index`` that was left out.
     Anything less certain than one file stays ``unresolved``/``low`` with the
     ``workspace`` reason, so the run-level warning still counts it."""
     # The same segments R18 refuses, which also keeps the path in the package.
@@ -357,7 +358,7 @@ def _find_package_file(owner: str, relative: str, context: ResolveContext) -> Re
     found = _find_exact(path, context.files)
     if found:
         return Resolution(found, "resolved", "high")
-    found, followed = _find_target(owner, relative, "", context)
+    found, followed = _find_target(owner, relative, "", context) if search else (None, False)
     if found is None:
         found, followed = _find_source(owner, path, context), True
     return Resolution(found, "resolved", "low") if found and followed else _UNRESOLVED_WORKSPACE
@@ -374,7 +375,10 @@ def _resolve_workspace(name: str, subpath: str | None, context: ResolveContext) 
         if package is None or package.subpaths is None:
             return _find_package_file(owners[0], subpath, context)
         target = package.subpaths.get("./" + subpath)
-        return _UNRESOLVED_WORKSPACE if target is None else _find_package_file(owners[0], target[2:], context)
+        if target is None:
+            return _UNRESOLVED_WORKSPACE
+        # Node and TypeScript take a target of ``exports`` as it is written.
+        return _find_package_file(owners[0], target[2:], context, search=False)
     entry = package.entry if package is not None else None
     if entry is None or entry.startswith(("/", "../")) or (entry.startswith(".") and not entry.startswith("./")):
         return _UNRESOLVED_WORKSPACE

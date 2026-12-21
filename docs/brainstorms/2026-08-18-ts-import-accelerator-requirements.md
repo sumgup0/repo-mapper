@@ -357,8 +357,9 @@ declined, and a real parser removes it.
   `package.json` names. With an `exports` field only a key equal to `./<path>`
   counts, and its target is read as R14 reads `"."`. Without one, `<path>` is a
   file of the package. The file is `resolved`/`high` when it is named exactly or
-  through R11's `.js`-to-`.ts` mapping, and `low` when an extension or `index` had
-  to be added. Otherwise R21 applies. A path with an empty, `.`, `..` or
+  through R11's `.js`-to-`.ts` mapping. Without `exports` it is `low` when an
+  extension or `index` had to be added; a target of `exports` is taken as written,
+  as Node and TypeScript do. Otherwise R21 applies. A path with an empty, `.`, `..` or
   `node_modules` segment is not followed.
 
 **Docs and contract**
