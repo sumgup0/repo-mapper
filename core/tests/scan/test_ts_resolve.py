@@ -462,7 +462,7 @@ def test_entry_that_is_build_output_leads_to_its_source_with_low_confidence(mani
         ("./dist/index.mjs", ["src/index.ts"]),
         ("./dist/index.js", ["src/index.ts", "src/index.tsx"]),
         ("./dist/index.js", ["src/index.js"]),
-        ("./distant/index.js", ["src/ant/index.ts", "src/index.ts", "srcant/index.ts"]),
+        ("./distant/index.js", ["src/nt/index.ts", "src/ant/index.ts", "src/index.ts", "srcant/index.ts"]),
         ("./dist/index", ["src/index.ts"]),
         ("./dist/index.css", ["src/index.css", "src/index.ts"]),
         ("./dist/deep/index.js", ["src/index.ts"]),
