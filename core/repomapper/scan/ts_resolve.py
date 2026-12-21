@@ -88,6 +88,17 @@ class PackageSummary(NamedTuple):
     entry: str | None = None  # R14: the target its bare name leads to, as written
 
 
+class AliasTable(NamedTuple):
+    """The alias rules one ``tsconfig.json`` ends up with, ``extends`` applied
+    (R15). Built by ``tsconfig.py``."""
+
+    exact: dict[str, tuple[str, ...]]
+    patterns: tuple[tuple[str, str, tuple[str, ...]], ...]  # (before *, after *, targets), best first
+    paths_base: str  # directory the targets are relative to
+    base_url: str | None  # directory for names no rule led anywhere
+    incomplete: bool  # an extends target was not scanned, and no aliases were found
+
+
 # Directory ("" for the repository root) -> its package.json, parsed or
 # summarized, or None when that file could not be read.
 Packages = Mapping[str, dict[str, Any] | PackageSummary | None]
