@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from repomapper.scan.assemble import build_detail, build_map
+from repomapper.scan.assemble import build_detail, build_map, estimate_tokens
 from repomapper.scan.fsutil import MAX_EDGES_PER_FILE
 from repomapper.scan.imports_ts import (
     MAX_EXPORT_CHARACTERS_PER_SCAN,
@@ -480,6 +480,15 @@ def test_names_past_the_per_file_limit_are_left_out_and_counted(tmp_path):
     assert detail["warnings"] == [expected]
 
 
+def test_a_name_exported_twice_by_a_file_uses_one_place_of_the_per_file_limit(tmp_path):
+    """The signatures of an overloaded function each export the same name."""
+    overloads = "export const overloaded\n" * 3
+    others = "".join(f"export const p{index:04}\n" for index in range(MAX_EXPORTS_PER_FILE - 1))
+    detail = _detail(tmp_path, {"a.ts": overloads + others}, _EXPORTS)
+    assert len(detail["exports"]) == MAX_EXPORTS_PER_FILE
+    assert detail["warnings"] == []
+
+
 def test_names_past_the_per_scan_limit_are_left_out_and_counted(tmp_path):
     per_file = MAX_EXPORTS_PER_FILE
     files_needed = MAX_EXPORTS_PER_SCAN // per_file + 1
@@ -511,6 +520,26 @@ def test_names_past_the_per_scan_character_limit_are_left_out_and_counted(tmp_pa
     assert detail["exports"] == every_name[:kept]
     expected = (
         f"{len(every_name) - kept} typescript exported name(s) left out, "
+        f"over the limit of {MAX_EXPORT_CHARACTERS_PER_SCAN} characters per scan"
+    )
+    assert detail["warnings"] == [expected]
+
+
+@pytest.mark.parametrize("letter", ["\u4e00", "\U00020000"], ids=["basic plane", "astral plane"])
+def test_the_character_limit_counts_names_as_the_map_writes_them(tmp_path, letter):
+    """The map is ASCII JSON, so one such letter is written as 6 or 12 characters."""
+    files = {
+        f"f{number}.ts": "".join(f"export const {letter * 100}{number}n{index:03}\n" for index in range(500))
+        for number in range(2)
+    }
+    detail = _detail(tmp_path, files, _EXPORTS)
+    written = sum(len(json.dumps(name)) - 2 for name in detail["exports"])
+    longest = len(json.dumps(letter * 100)) - 2 + len("0n000")
+    assert MAX_EXPORT_CHARACTERS_PER_SCAN - longest < written <= MAX_EXPORT_CHARACTERS_PER_SCAN
+    assert estimate_tokens(detail["exports"]) <= 30_000  # the bound repo-map-schema.md states
+    left_out = 1000 - len(detail["exports"])
+    expected = (
+        f"{left_out} typescript exported name(s) left out, "
         f"over the limit of {MAX_EXPORT_CHARACTERS_PER_SCAN} characters per scan"
     )
     assert detail["warnings"] == [expected]

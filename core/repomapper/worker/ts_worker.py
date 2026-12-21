@@ -161,8 +161,11 @@ def _names_of_export(statement: Any) -> tuple[list[str], int]:
 def _names_of_declaration(declaration: Any) -> tuple[list[str], int]:
     if declaration.type in _NAMED_DECLARATIONS:
         name = declaration.child_by_field_name("name")
-        # A module named by a string augments another module: no name here.
-        return ([_text(name)], 0) if name is not None and name.type in _NAME_NODES else ([], 0)
+        if name is not None and name.type in _NAME_NODES:
+            return [_text(name)], 0
+        # A module named by a string augments another module: no name here. A
+        # dotted one (namespace A.B) does export something, so it is counted.
+        return [], int(name is not None and name.type != "string")
     if declaration.type in ("lexical_declaration", "variable_declaration"):
         names, left_out = [], 0
         for declarator in declaration.named_children:

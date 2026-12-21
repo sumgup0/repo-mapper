@@ -12,6 +12,7 @@ Requirement numbers refer to
 
 from __future__ import annotations
 
+import json
 import posixpath
 from collections import Counter
 from pathlib import Path
@@ -32,6 +33,9 @@ _COMPONENT_WARNING = "imports inside single-file components (.svelte, .vue, .ast
 # each, so 5,000 such names add about 25k tokens. Names may be 200 characters
 # long, so a count alone would let a repository built to inflate the map reach
 # about 250k; the character limit (owner ruling 2026-12-18) keeps it near 30k.
+# It counts a name as the map writes it: the map is ASCII JSON, so a letter
+# outside ASCII takes 6 or 12 characters. Counting letters instead let such
+# names reach about 290k (measured 2026-12-21).
 MAX_EXPORTS_PER_FILE = 1000
 MAX_EXPORTS_PER_SCAN = 5000
 MAX_EXPORT_CHARACTERS_PER_SCAN = 100_000
@@ -118,13 +122,15 @@ def scan_typescript(root: StrPath, files: list[str], accelerator: TsAccelerator 
             )
         if found.exports_left_out:
             warnings.append(f"{path}: {found.exports_left_out} typescript export(s) {_UNNAMED}")
-        if len(found.exports) > MAX_EXPORTS_PER_FILE:
-            left_out = len(found.exports) - MAX_EXPORTS_PER_FILE
+        # Unique first: each signature of an overloaded function repeats its name.
+        names_of_file = list(dict.fromkeys(found.exports))
+        if len(names_of_file) > MAX_EXPORTS_PER_FILE:
+            left_out = len(names_of_file) - MAX_EXPORTS_PER_FILE
             warnings.append(
                 f"{path}: {left_out} typescript exported name(s) left out, "
                 f"over the limit of {MAX_EXPORTS_PER_FILE} per file"
             )
-        exports.update(found.exports[:MAX_EXPORTS_PER_FILE])
+        exports.update(names_of_file[:MAX_EXPORTS_PER_FILE])
         if len(found.specifiers) > MAX_EDGES_PER_FILE:
             warnings.append(edges_left_out_warning(path, len(found.specifiers) - MAX_EDGES_PER_FILE))
         for specifier in found.specifiers[:MAX_EDGES_PER_FILE]:
@@ -162,8 +168,10 @@ def _limit_exports(names: list[str]) -> tuple[list[str], list[str]]:
         )
         names = names[:MAX_EXPORTS_PER_SCAN]
     total = kept = 0
-    while kept < len(names) and total + len(names[kept]) <= MAX_EXPORT_CHARACTERS_PER_SCAN:
-        total += len(names[kept])
+    for name in names:
+        total += len(json.dumps(name)) - 2  # as the map writes it, without the quotes
+        if total > MAX_EXPORT_CHARACTERS_PER_SCAN:
+            break
         kept += 1
     if kept < len(names):
         warnings.append(
