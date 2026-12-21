@@ -285,3 +285,60 @@ def test_configs_that_inherit_the_same_rules_share_them(tmp_path):
     assert tables["a"].patterns == _AT
     assert tables["a"].patterns is tables["b"].patterns
     assert tables["a"].exact is tables["b"].exact
+
+
+# --- Output and source directories (R21) -------------------------------------------
+
+
+def _directories(tmp_path, files, directory="core"):
+    tables, warnings = _load(tmp_path, files)
+    return tables[directory].outputs, tables[directory].source_root, warnings
+
+
+@pytest.mark.parametrize(
+    ("options", "outputs", "source_root"),
+    [
+        ({"outDir": "./dist", "rootDir": "./src"}, ("core/dist",), "core/src"),
+        ({"outDir": "dist/", "rootDir": "src"}, ("core/dist",), "core/src"),
+        (
+            {"outDir": "./dist", "declarationDir": "./types", "rootDir": "./src"},
+            ("core/types", "core/dist"),
+            "core/src",
+        ),
+        ({"outDir": "./dist"}, ("core/dist",), None),
+        ({"rootDir": "."}, (), "core"),
+    ],
+    ids=["both", "written otherwise", "declarations apart", "no source", "no output"],
+)
+def test_output_and_source_directories_are_kept(tmp_path, options, outputs, source_root):
+    assert _directories(tmp_path, {"core/tsconfig.json": _config(**options)}) == (outputs, source_root, [])
+
+
+def test_directories_are_inherited_from_the_config_that_declares_them(tmp_path):
+    files = {"base.json": _config(outDir="./out"), "core/tsconfig.json": _config("../base.json", rootDir="./src")}
+    assert _directories(tmp_path, files) == (("out",), "core/src", [])
+
+
+@pytest.mark.parametrize("value", [None, 3, "/abs", "${configDir}/x", "x" * (tsconfig._MAX_TEXT + 1)])
+def test_a_directory_that_cannot_be_followed_counts_as_not_set(tmp_path, value):
+    """It still replaces an inherited one, which is not the directory in use."""
+    base = _config(outDir="./dist", rootDir="./src")
+    files = {"base.json": base, "core/tsconfig.json": _config("../base.json", outDir=value)}
+    assert _directories(tmp_path, files) == ((), "src", [])
+    files["core/tsconfig.json"] = _config("../base.json", rootDir=value)
+    assert _directories(tmp_path, files) == (("dist",), None, [])
+
+
+def test_looking_for_directories_does_not_change_the_aliases_of_a_broken_chain(tmp_path):
+    """Its own paths and baseUrl are enough, so extends was never followed. Its
+    own outDir is as certain; rootDir is not found."""
+    own = _config("./tsconfig.json", paths={"@/*": ["./src/*"]}, baseUrl=".", outDir="./dist")
+    tables, warnings = _load(tmp_path, {"core/tsconfig.json": own})
+    assert tables["core"] == AliasTable({}, _AT, "core", "core", False, ("core/dist",), None)
+    assert warnings == []
+
+
+def test_directories_are_kept_when_the_base_url_cannot_be_followed(tmp_path):
+    config = _config(baseUrl="${configDir}", outDir="./dist", rootDir="./src")
+    outputs, source_root, warnings = _directories(tmp_path, {"core/tsconfig.json": config})
+    assert (outputs, source_root, len(warnings)) == (("core/dist",), "core/src", 1)
