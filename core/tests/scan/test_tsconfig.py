@@ -319,6 +319,36 @@ def test_directories_are_inherited_from_the_config_that_declares_them(tmp_path):
     assert _directories(tmp_path, files) == (("out",), "core/src", [])
 
 
+def test_the_last_extended_config_wins_for_directories_too(tmp_path):
+    files = {
+        "a.json": _config(outDir="./one", rootDir="./src"),
+        "b.json": _config(outDir="./two"),
+        "core/tsconfig.json": _config(["../a.json", "../b.json"]),
+    }
+    assert _directories(tmp_path, files) == (("two",), "src", [])
+
+
+@pytest.mark.parametrize("base", ["{", _config(paths={"k" * 999: ["./x"]})], ids=["unreadable", "over the limits"])
+def test_a_base_read_only_for_its_directories_gives_no_warning_about_aliases(tmp_path, base):
+    own = _config("../base.json", paths={"@/*": ["./src/*"]}, baseUrl=".")
+    tables, warnings = _load(tmp_path, {"base.json": base, "core/tsconfig.json": own})
+    assert tables["core"].patterns == _AT
+    assert warnings == []
+
+
+def test_a_base_read_only_for_its_directories_does_not_use_up_the_limit_of_the_scan(tmp_path, monkeypatch):
+    monkeypatch.setattr(tsconfig, "_MAX_RULES_PER_SCAN", 4)
+    base = _config(paths={f"n{index}": ["./x"] for index in range(2)}, rootDir="./src")
+    own = _config("./base.json", paths={"@/*": ["./src/*"]}, baseUrl=".")
+    files = {
+        f"{name}/{file}": config for name in "ab" for file, config in (("base.json", base), ("tsconfig.json", own))
+    }
+    tables, warnings = _load(tmp_path, files)
+    assert [tables[name].patterns for name in "ab"] == [_AT, _AT]
+    assert [tables[name].source_root for name in "ab"] == ["a/src", "b/src"]
+    assert warnings == []
+
+
 @pytest.mark.parametrize("value", [None, 3, "/abs", "${configDir}/x", "x" * (tsconfig._MAX_TEXT + 1)])
 def test_a_directory_that_cannot_be_followed_counts_as_not_set(tmp_path, value):
     """It still replaces an inherited one, which is not the directory in use."""

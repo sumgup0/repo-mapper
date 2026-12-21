@@ -448,6 +448,7 @@ _NOT_FOUND = (None, "unresolved", "low", "workspace")
         ({"main": "./dist/a/b.mjs"}, "src/a/b.mts"),
         ({"types": "./dist/a.d.mts"}, "src/a.mts"),
         ({"main": "./dist/a.cjs"}, "src/a.cts"),
+        ({"types": "./dist/a.d.cts"}, "src/a.cts"),
         ({"exports": {".": {"types": "./dist/index.d.ts", "import": "./dist/index.js"}}}, "src/index.ts"),
         ({"main": "./dist/a.test.js"}, "src/a.test.ts"),
     ],
@@ -508,6 +509,37 @@ def test_declarations_may_have_a_directory_of_their_own():
         assert _built({"main": entry}, ["src/index.ts"], tables=tables) == ("src/index.ts", "resolved", "low", "")
 
 
+def test_declarations_inside_the_output_directory_mirror_the_source_from_there():
+    """outDir dist, declarationDir dist/types: dist/types/index.d.ts is src/index.ts."""
+    outputs = ("packages/core/dist/types", "packages/core/dist")
+    tables = {"packages/core": _CORE_BUILD._replace(outputs=outputs)}
+    entry = {"types": "./dist/types/index.d.ts"}
+    both = ["src/index.ts", "src/types/index.ts"]
+    assert _built(entry, both, tables=tables) == ("src/index.ts", "resolved", "low", "")
+    assert _built(entry, both[1:], tables=tables) == _NOT_FOUND
+    assert _built({"main": "./dist/index.js"}, both, tables=tables) == ("src/index.ts", "resolved", "low", "")
+
+
+def test_package_at_the_repository_root_may_build_into_its_own_directory():
+    table = AliasTable({}, (), "", None, False, ("",), "src")
+    context = build_context(["a.ts", "src/index.ts"], {"": {"name": "app", "main": "./index.js"}}, {"": table})
+    assert resolve_specifier("a.ts", "app", context) == ("src/index.ts", "resolved", "low", "")
+
+
+@pytest.mark.parametrize(
+    ("entry", "files", "packages"),
+    [
+        ("./lib", ["lib/index.ts"], {"packages/core/lib": {"type": "module"}}),
+        ("./x", ["x.js", "x/index.ts"], {}),
+    ],
+    ids=["directory with a package.json", "beside a javascript file"],
+)
+def test_entry_that_names_a_directory_leads_to_its_index(entry, files, packages):
+    """As before R22. TypeScript gives the same file for a package it reaches by name."""
+    found = _workspace("@acme/core", {"main": entry}, [f"packages/core/{path}" for path in files], extra=packages)
+    assert found == (f"packages/core/{files[-1]}", "resolved", "low", "")
+
+
 def test_source_may_be_the_package_directory_itself():
     tables = {"packages/core": _CORE_BUILD._replace(source_root="packages/core")}
     assert _built({"main": "./dist/index.js"}, ["index.ts"], tables=tables) == ("index.ts", "resolved", "low", "")
@@ -544,7 +576,8 @@ def test_workspace_subpath_leads_to_a_file_of_the_package(subpath, manifest, fil
         ("auth", {"exports": {"types": "./src/index.ts"}}, ["auth.ts"]),
         ("auth", {"exports": {"./auth": None}}, ["auth.ts"]),
         ("auth", {"exports": {"./auth": "../other/auth.ts"}}, ["../other/auth.ts"]),
-        ("auth", {"exports": {"./auth": "auth.ts"}}, ["auth.ts"]),
+        ("auth", {"exports": {"./auth": "auth.ts"}}, ["auth.ts", "th.ts"]),
+        ("auth", {"exports": {"auth": "./auth.ts", ".": "./x.ts"}}, ["auth.ts"]),
         ("auth", {"exports": {"./auth": "./src/auth"}}, ["src/auth.ts"]),
         ("auth", {"exports": {"./auth": "./src/auth"}}, ["src/auth/index.ts"]),
         ("auth", {"exports": {"./*": "./*.ts"}}, ["auth.ts"]),
@@ -559,9 +592,9 @@ def test_workspace_subpath_leads_to_a_file_of_the_package(subpath, manifest, fil
     ],
     ids=[
         "file not in exports", "exports is one file", "exports is conditions", "null", "outside the package",
-        "target without ./", "target without extension", "target is a directory", "pattern", "star itself",
-        "null exports", "javascript first", "climbs", "slash only", "node_modules", "typesVersions",
-        "too many exports",
+        "target without ./", "key without ./", "target without extension", "target is a directory",
+        "pattern", "star itself", "null exports", "javascript first", "climbs", "slash only", "node_modules",
+        "typesVersions", "too many exports",
     ],
 )  # fmt: skip
 def test_workspace_subpath_that_is_not_certain_stays_unresolved(subpath, manifest, files):
@@ -578,6 +611,16 @@ def test_subpath_that_is_a_package_of_its_own_is_left_alone():
 def test_subpath_of_a_name_two_packages_share_is_not_resolved():
     context = build_context(["a.ts", "x/b.ts", "y/b.ts"], {"x": {"name": "core"}, "y": {"name": "core"}})
     assert resolve_specifier("a.ts", "core/b", context) == _NOT_FOUND
+
+
+@pytest.mark.parametrize("files", [["n.ts", "b.ts"], ["b.ts"], []], ids=["two files", "one file", "none"])
+def test_imports_entry_with_unlike_workspace_targets_is_a_limit_and_not_a_finding(files):
+    packages = {
+        "ui": {"imports": {"#x": {"node": "@acme/core/n", "default": "@acme/core/b"}}},
+        "core": {"name": "@acme/core"},
+    }
+    context = build_context(["ui/a.ts", *(f"core/{path}" for path in files)], packages)
+    assert resolve_specifier("ui/a.ts", "#x", context) == _NOT_FOUND
 
 
 def test_registry_prefix_does_not_lead_to_the_workspace_copy():
@@ -693,6 +736,67 @@ def test_alias_that_agrees_with_a_package_entry_does_not_weaken_it(paths):
     """package.json proves the edge by itself, so it stays as certain as it was."""
     files = ["core/src/index.ts", "core/dist/index.d.ts"]
     assert _aliased("@acme/core", files, paths) == ("core/src/index.ts", "resolved", "high", "")
+
+
+@pytest.mark.parametrize(
+    ("specifier", "files"),
+    [
+        ("@acme/core/auth", ["core/src/auth.ts", "core/auth.ts"]),
+        ("@acme/core/auth.js", ["core/src/auth.ts", "core/auth.ts"]),
+        ("@acme/core/auth", ["core/src/auth.js", "core/auth.ts"]),
+    ],
+    ids=["two files", "named exactly", "javascript first"],
+)
+def test_package_file_that_an_alias_reaches_only_second_is_not_taken(specifier, files):
+    """The alias leads to its first target, so agreeing on a later one proves nothing."""
+    core = {"": {}, "ui": {}, "core": {"name": "@acme/core"}}
+    context = build_context(["ui/a.ts", *files], core, {"ui": _table({"@acme/core/*": ["../core/src/*", "../core/*"]})})
+    assert resolve_specifier("ui/a.ts", specifier, context) == _ALIAS
+
+
+@pytest.mark.parametrize("beside", ["ui/a/x.js", "ui/a/x.jsx", "ui/a/x.tsx"])
+@pytest.mark.parametrize(("specifier", "targets"), [("@/x.ts", ["./a/*", "./b/*"]), ("@/x", ["./a/x.ts", "./b/*.ts"])])
+def test_missing_ts_file_beside_another_of_its_name_hides_the_later_targets(beside, specifier, targets):
+    """TypeScript reads x.ts as x with any extension once x.ts is not there."""
+    assert _aliased(specifier, [beside, "ui/b/x.ts"], {"@/*": targets}) == _ALIAS
+
+
+def test_javascript_file_an_alias_leads_to_hides_the_package_file():
+    core = {"ui": {}, "core": {"name": "@acme/core"}}
+    files = ["ui/a.ts", "core/src/auth.js", "core/auth.ts"]
+    context = build_context(files, core, {"ui": _table({"@acme/core/*": ["../core/src/*"]})})
+    assert resolve_specifier("ui/a.ts", "@acme/core/auth", context) == _ALIAS
+
+
+def test_package_entry_that_an_alias_reaches_only_second_is_not_taken():
+    files = ["core/src/main.ts", "core/src/index.ts"]
+    paths = {"@acme/core": ["../core/src/main.ts", "../core/src/index.ts"]}
+    assert _aliased("@acme/core", files, paths) == _ALIAS
+
+
+def test_alias_to_the_package_itself_comes_before_its_later_targets():
+    """TypeScript then reads its package.json, so the entry is the answer."""
+    files = ["core/src/index.ts", "core/src/other.ts"]
+    paths = {"@acme/core": ["../core", "../core/src/other.ts"]}
+    assert _aliased("@acme/core", files, paths) == ("core/src/index.ts", "resolved", "high", "")
+    assert _aliased("@acme/core", files[1:], paths) == _ALIAS
+
+
+def test_alias_to_another_package_hides_what_comes_after_it():
+    """TypeScript reads that package.json, which this version does not for an alias."""
+    packages = {
+        "ui": {},
+        "core": {"name": "@acme/core", "exports": {"./sub": "./src/a.ts"}},
+        "core/sub": {"main": "./b.ts"},
+    }
+    files = ["ui/a.ts", "core/src/a.ts", "core/sub/b.ts", "ui/sub.ts"]
+    for targets in (["../core/*"], ["../core/*", "./*"]):
+        context = build_context(files, packages, {"ui": _table({"@acme/core/*": targets})})
+        assert resolve_specifier("ui/a.ts", "@acme/core/sub", context) == _ALIAS
+
+
+def test_catch_all_rule_that_leads_to_javascript_leaves_a_declared_package_alone():
+    assert _aliased("zod", ["ui/types/zod.js"], {"*": ["./types/*"]}) == (None, "third_party", "high", "")
 
 
 def test_alias_that_disagrees_with_a_package_entry_is_followed():

@@ -74,9 +74,9 @@ edges to 1,765. R15 is updated in place with these rulings:
   (`${configDir}`, absolute, too long) is not treated as missing: the config, or
   the rule, then gives no edges. A JavaScript file that TypeScript would take
   first hides what comes after it.
-- **Accepted limit:** a rule whose first target names a `.ts` file that does not
-  exist, beside a `.js` file of the same name, and whose second target does exist,
-  leads to the second here and to the `.js` file in TypeScript.
+- A target that names a missing `x.ts` beside an `x.js` or `x.tsx` hides what comes
+  after it too, as TypeScript takes that file. (First accepted as a limit, closed
+  with the second amendment.)
 - **Two deliberate differences from TypeScript.** Node built-ins and names with a
   scheme (`node:fs`) are never aliases, because the runtime ignores the config.
   When the targets of one rule lead to more than one scanned file nothing is
@@ -335,8 +335,8 @@ declined, and a real parser removes it.
   accepted. A bare specifier is matched as TypeScript does (amendment of
   2026-12-21) and, if no rule matches, looked up under `baseUrl`. When it
   leads to exactly one scanned file, via R11's probe order, the edge is
-  `resolved` at `low` confidence (dashed), unless R14 gives the same file, whose
-  confidence then stands; promotion to `high` requires measured
+  `resolved` at `low` confidence (dashed), unless R14 or R22 gives the first file
+  the rule leads to, whose confidence then stands; promotion to `high` requires measured
   evidence on real repos. More than one file, or a rule that leads to none, is
   `unresolved`/`low` and counted by R19's warning. A `#name` import tries R18
   first. A config that cannot be read, exceeds the limits, or extends itself
@@ -348,7 +348,9 @@ declined, and a real parser removes it.
   `declarationDir` of the `tsconfig.json` in that package's own directory, the
   same path under that config's `rootDir` is looked up with TypeScript's source
   extension: `.js` and `.d.ts` come from `.ts` or `.tsx`, `.mjs` and `.d.mts` from
-  `.mts`, `.cjs` and `.d.cts` from `.cts`. The three options are inherited through
+  `.mts`, `.cjs` and `.d.cts` from `.cts`. A declaration is looked up from the
+  innermost of the output directories that hold it, since `declarationDir` is often
+  inside `outDir`. The three options are inherited through
   `extends`, each relative to the config that declares it, and one that is
   absolute, too long or uses `${configDir}` counts as not set. Exactly one scanned
   source is `resolved`/`low`; none or two stays `unresolved`/`low`, counted by
@@ -358,8 +360,9 @@ declined, and a real parser removes it.
   counts, and its target is read as R14 reads `"."`. Without one, `<path>` is a
   file of the package. The file is `resolved`/`high` when it is named exactly or
   through R11's `.js`-to-`.ts` mapping. Without `exports` it is `low` when an
-  extension or `index` had to be added; a target of `exports` is taken as written,
-  as Node and TypeScript do. Otherwise R21 applies. A path with an empty, `.`, `..` or
+  extension or `index` had to be added, and nothing is drawn when a JavaScript file
+  of that name is there too, which Node loads and TypeScript passes over; a target
+  of `exports` is taken as written, as both do. Otherwise R21 applies. A path with an empty, `.`, `..` or
   `node_modules` segment is not followed.
 
 **Docs and contract**

@@ -277,7 +277,9 @@ order; TypeScript keeps them in source order.
   and the `rootDir` of the `tsconfig.json` in the package's own directory. The
   edge is **always** `low`, because another tool may do the build. Without both
   directories it is not traced: `dist` is never taken to mean `src`.
-- Not followed for a package's own names: `exports` entries with a `*`, output
+- Not followed for a package's own names: `exports` entries with a `*` or with
+  conditions inside conditions (`{"import": {"types": ...}}`), a path that both a
+  JavaScript file and a directory answer to, output
   directories set only in a build tool's config or in another file, such as
   `tsconfig.build.json`, subpaths of a package that has `typesVersions` and no
   `exports`, sources in JavaScript, and a `.mjs` output whose source is not `.mts`.
@@ -286,8 +288,8 @@ order; TypeScript keeps them in source order.
   or its `baseUrl` when none does, both inherited through `extends`. It is
   `resolved` when that leads to exactly one scanned file, with `low` confidence,
   because the config guides the type checker and a bundler may be set up
-  differently. Draw it dashed. When a package's own entry leads to the same file,
-  that rule's confidence stands. Node built-ins and names with a scheme, such as
+  differently. Draw it dashed. When the import also names one of the repository's
+  packages and that leads to the same file, that rule's confidence stands. Node built-ins and names with a scheme, such as
   `node:fs`, are never aliases.
 - Aliases it does not follow: ones defined only in a bundler's config (Vite,
   webpack), `paths` that only a project under `references` has, `${configDir}` or

@@ -101,7 +101,8 @@ def load_alias_tables(root: Path, files: list[str]) -> tuple[dict[str, AliasTabl
     """
     reader = _Reader(root, frozenset(files))
     tables: dict[str, AliasTable] = {}
-    for path in sorted(path for path in files if posixpath.basename(path) == "tsconfig.json"):
+    paths = sorted(path for path in files if posixpath.basename(path) == "tsconfig.json")
+    for path in paths:
         try:
             found = reader.effective(path)
         except _ChainError:
@@ -111,9 +112,15 @@ def load_alias_tables(root: Path, files: list[str]) -> tuple[dict[str, AliasTabl
             # The targets depend on it, so any other directory would be a guess.
             reader.warnings.append(f"{path}: {_BAD_BASE_URL}")
             found = _Effective()
+        tables[posixpath.dirname(path)] = reader.table(found)
+    # Only now, because this may read configs that no alias depends on. They must
+    # not use up the limit on rules, and a warning about their aliases would be wrong.
+    warnings = list(reader.warnings)
+    for path in paths:
         outputs, source_root = reader.build_directories(path)
-        tables[posixpath.dirname(path)] = reader.table(found)._replace(outputs=outputs, source_root=source_root)
-    return tables, reader.warnings
+        directory = posixpath.dirname(path)
+        tables[directory] = tables[directory]._replace(outputs=outputs, source_root=source_root)
+    return tables, warnings
 
 
 def _relative_only(rules: _Rules) -> _Rules:
@@ -188,8 +195,8 @@ class _Reader:
 
     def _directory(self, path: str, option: str) -> str | None:
         """One directory option, inherited like ``baseUrl``. A walk of its own, so
-        that following ``extends`` further for it cannot change what aliases the
-        config has. ``None`` when no config up to the limit has the option."""
+        that a chain broken further up does not cost the config its aliases.
+        ``None`` when no config up to the limit has the option."""
         pending = [path]
         for _ in range(_MAX_CONFIGS_IN_CHAIN):
             if not pending:
