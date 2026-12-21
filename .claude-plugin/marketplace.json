@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "repo-mapper",
-      "description": "Generate a self-contained HTML architecture guide for any local repo at a git ref, grounded in a deterministic scan and honest about what is verified vs inferred.",
+      "description": "Generate a self-contained HTML architecture guide for any repository, grounded in a deterministic scan and honest about what is verified vs inferred.",
       "author": {
         "name": "sumgup0"
       },

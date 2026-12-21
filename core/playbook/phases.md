@@ -31,6 +31,11 @@ Rules:
 
 - **Never execute target-repo code.** No build, no install, no test run, no
   script, no notebook. The scanner reads files; it does not run them.
+- **The scanner reads the files on disk.** `--ref` only labels the result; it
+  checks nothing out. If the user asks for a ref that is not checked out, ask them
+  to check it out, or scan a separate clone that has it checked out. Never switch
+  branches in their working copy yourself. If tracked files have uncommitted
+  changes, say so at Gate A and in the guide, because the scan includes them.
 - If the target is not a git repository, use plain-directory mode
   (`--plain-dir`), which makes no git calls at all. Git-dependent logic is
   disabled rather than allowed to crash-loop.
@@ -52,7 +57,7 @@ python "${CLAUDE_PLUGIN_ROOT}/core/scripts/build_repo_map.py" <repo> \
 This is the ground truth for everything downstream: file tree, languages,
 entrypoints, parsed manifests, resolved import edges (Python, and TypeScript when
 the optional parser is installed), declared dependencies between Cargo packages, config keys, tests, stubs, and redacted secrets. The map is a **shareable intermediate** and is
-redacted accordingly - secret values never enter it.
+redacted accordingly - recognized secret values never enter it. Its `repo_root` is a full local path.
 
 **Read the summary tier first.** `summary` carries modules, entrypoints,
 language/LOC counts, edge counts, and the stub count, and is never pruned. Pull
@@ -281,12 +286,14 @@ python "${CLAUDE_PLUGIN_ROOT}/core/scripts/render_html.py" \
 ```
 
 The renderer inlines the pinned Mermaid source, so the output works offline, in
-CI, and airgapped. **Every rendered `guide.html` is roughly 3.5 MB regardless of
+CI, and airgapped. **Every rendered `guide.html` is roughly 3.7 MB regardless of
 content** because of that vendored payload. This is expected, not a defect - but
 do not render many guides into a size-constrained location.
 
-Emit `guide.html` only after the redaction pass has run, and tell the user the
-artifact may be shared.
+Redaction covers `repo-map.json` only. No tool checks the guide, so before you
+render, read `guide.md` for secret values and for local paths such as a home
+directory, and remove them. Then tell the user to read the guide before sharing
+it.
 
 ---
 
@@ -302,7 +309,7 @@ nothing.** Two runs against the same ref produce the same summary.
 
 | Contract field | Source artifact | Exact origin |
 |---|---|---|
-| Schema version, repo root, ref, timestamp, tool versions | `repo-map.json` | `schema_version`, `repo_root`, `git_ref`, `generated_at`, `tool_versions` - verbatim. Note the `git_ref` placeholder caveat below. |
+| Schema version, repository name, ref, timestamp, tool versions | `repo-map.json` | `schema_version`, `git_ref`, `generated_at`, `tool_versions` - verbatim. The name is the last part of `repo_root`. Never copy the full path: it can hold the user's name, and guides get shared. Note the `git_ref` placeholder caveat below. |
 | Total files scanned | `repo-map.json` | `len(detail.files)` |
 | Files read (count and percent) | `repo-map.json` + `guide.md` | Numerator: distinct `<!-- src: ... -->` entries that match a `detail.files[].path`. Denominator: `len(detail.files)`. Both mechanical counts. |
 | Per-section provenance (cited / inferred / assumed) | `guide.md` | Per section: count of citation blocks (`src:`, `why:` and `scan:`), and counts of `[verified]` / `[inferred]` / `[unverifiable]` tags. A section with no citation and no tag is "assumed". |

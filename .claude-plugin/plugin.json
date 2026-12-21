@@ -1,7 +1,7 @@
 {
   "name": "repo-mapper",
   "version": "1.0.0",
-  "description": "Generate a self-contained HTML architecture guide for any local repo at a git ref — grounded in a deterministic scan, honest about what is verified vs inferred.",
+  "description": "Generate a self-contained HTML architecture guide for any repository, grounded in a deterministic scan and honest about what is verified vs inferred.",
   "author": {
     "name": "sumgup0"
   }

@@ -157,8 +157,9 @@ Declined during design review, recorded so they are not re-proposed as
 oversights:
 
 - **tree-sitter as a hard dependency.** Compiled per-platform bindings undercut
-  the zero-install floor and cross-runtime portability. It stays a possible
-  optional, runtime-detected accelerator; the `ast`/regex path remains the floor.
+  the zero-install floor and cross-runtime portability. It is an
+  optional, runtime-detected accelerator for TypeScript instead; without it the scan
+  still runs.
 - **Regex-based multi-language import resolution.** Python edges come from `ast`,
   TypeScript edges from an optional real parser. Every other language's source
   files are never processed for edges at all - they produce no `import_edges[]`

@@ -1,9 +1,8 @@
 """Tests for ``core/schema/repo-map.schema.json`` itself (Task 25).
 
 This file only checks the schema *document* is well-formed JSON and carries
-the disclosure comment the M5-review integration note requires (see
-``docs/plans/2026-06-27-repo-mapper-implementation.md``, Milestone 6 / Task
-25: the JSON Schema is docs/editor-only and necessarily more permissive than
+the disclosure comment it needs (see ``core/reference/repo-map-schema.md``:
+the JSON Schema is docs/editor-only and necessarily more permissive than
 ``repomapper.scan.validate.validate()`` on the truncation-conditional item
 shapes of ``import_edges[]``/``manifests[]`` -- deliberately not re-validated
 here against a JSON-Schema-spec library, since this project does not add

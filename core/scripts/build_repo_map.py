@@ -54,7 +54,8 @@ examples:
   # artifacts/repo-guide/<repo-name>-<ref>/repo-map.json location.
   python core/scripts/build_repo_map.py .
 
-  # Scan a specific repo at a specific ref, to an explicit path.
+  # Scan another repo, label the result v1.2.3, and write to an explicit path.
+  # Check v1.2.3 out first: the scan reads the files on disk.
   python core/scripts/build_repo_map.py /path/to/repo --ref v1.2.3 \\
       --out /tmp/repo-map.json
 
@@ -144,8 +145,9 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         description=(
             "Build the deterministic repo-map.json ground-truth oracle for a "
             "repository: a stdlib-only, schema-shaped scan covering files, "
-            "languages, manifests, entrypoints, the Python import graph, "
-            "stubs, and redacted secrets."
+            "languages, manifests, entrypoints, the import graph of Python "
+            "and, with an optional parser, TypeScript, Cargo package "
+            "dependencies, stubs, and redacted secrets."
         ),
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -160,7 +162,8 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         "--ref",
         default=None,
         help=(
-            "Git ref this scan represents, recorded as-is in the output. "
+            "Label for the git ref this scan represents, recorded as-is in the "
+            "output. It checks nothing out: the files on disk are scanned. "
             "Default: the repo's current HEAD (via `git rev-parse HEAD`), "
             'or the placeholder "HEAD" if that cannot be resolved (e.g. '
             "--plain-dir mode)."

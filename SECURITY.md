@@ -1,22 +1,30 @@
 # Security policy
 
 repo-mapper reads repositories it must not trust: ones you cloned from somewhere
-else, or that someone else controls. It is built so that such a repository can
-never:
+else, or that someone else controls. Its scanner is built so that such a
+repository cannot:
 
 - run code: nothing from the scanned repository is executed, installed or
   imported;
 - stop a scan: malformed or hostile manifests and source files are refused with
   a warning, and the optional TypeScript parser runs in a separate process with
   memory and time limits;
-- get secrets into the output: secret values are redacted from `repo-map.json`
-  and never appear in a guide;
+- get a recognized secret into `repo-map.json`: known credential formats, and
+  values under secret-looking keys in config files, are redacted;
 - get free text into the map unchecked: names and import strings from the
   repository are checked before they are written.
 
+Two things are instructions to Claude, not checks made by a program: that it runs
+nothing from the repository, and that it puts no secret in a guide. The scanner
+also cannot recognize every kind of secret; the
+[honesty rules](core/reference/honesty-rules.md#secret-redaction-policy) say which
+ones it misses. Read a guide before you share it. `repo-map.json` also holds the
+full path of the scanned folder, which can include your user name.
+
 ## Reporting a vulnerability
 
-If you find a repository that breaks any of these, please report it privately
+If you find a repository that breaks any of these, or that gets Claude to break
+those instructions, please report it privately
 through GitHub: open the repository's **Security** tab and choose **Report a
 vulnerability**. Do not open a public issue.
 

@@ -49,7 +49,8 @@ fences, redaction policy, confidence tags, the under-draw rule - is
 
 ## Phase index
 
-0. **Resolve target and ref** - cwd, an explicit local path, or a URL with
+0. **Resolve target and ref** (the scan reads the files on disk; `--ref` is only a
+   label) - cwd, an explicit local path, or a URL with
    confirm-before-clone (hooks disabled, credential helpers off).
 1. **Build the map** - the ground truth for everything downstream:
 
@@ -100,10 +101,11 @@ fences, redaction policy, confidence tags, the under-draw rule - is
        --title "<Repo> - Architecture Guide"
    ```
 
-   Expect roughly 3.5 MB of output whatever the guide's size - the vendored
+   Expect roughly 3.7 MB of output whatever the guide's size - the vendored
    Mermaid payload is what makes it work offline. Expected, not a defect, but do
    not render many guides into a size-constrained location. Emit `guide.html`
-   only after redaction has run, and tell the user it may be shared.
+   only after checking `guide.md` for secrets and local paths (no tool does), and
+   tell the user to read it before sharing.
 7. **Trust contract** - `coverage-summary.json` plus the guide's Trust contract
    section, every field copied or counted from a machine-produced artifact.
 

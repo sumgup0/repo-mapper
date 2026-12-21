@@ -11,8 +11,8 @@ form is `core/schema/repo-map.schema.json`.
    validator (`repomapper.scan.validate.validate()`), which runs before any map
    is written to disk. When the two disagree, the validator is right.
 2. **The map is a shareable intermediate.** Redaction has already been applied to
-   it. Secret values are not in this file and cannot be recovered from it - only
-   counts and key names.
+   it. Values the scanner recognizes as secrets are not in this file - only counts
+   and key names. `repo_root` is a full local path.
 
 ---
 
@@ -23,10 +23,10 @@ Nine required top-level fields.
 | Field | Type | Meaning |
 |---|---|---|
 | `schema_version` | string | Version of the schema this map was produced against, e.g. `"1.3"`. Version 1.1 added `detail.packages`; older maps lack that key. Version 1.2 made each `modules[]` entry `{name, file_count}` instead of `{name, files}`. Version 1.3 added `detail.exports`. |
-| `repo_root` | string | Absolute, resolved path to the scanned repository root. |
-| `git_ref` | string | The ref this scan represents - **see the caveat below.** |
+| `repo_root` | string | Absolute, resolved path to the scanned repository root. It can include a user name: do not copy it into a guide, and remove it before sharing the map. |
+| `git_ref` | string | The ref this scan represents. A label only: the scan reads the files on disk, whatever `--ref` says - **see the caveat below.** |
 | `generated_at` | string | ISO-8601 UTC timestamp stamped at scan time. |
-| `tool_versions` | object | String-to-string, e.g. `{"python": "3.11.4", "git": "git version 2.43.0"}`. `tree_sitter` and `tree_sitter_typescript` appear only when TypeScript imports were extracted. A plain-directory scan reports no git version at all. |
+| `tool_versions` | object | String-to-string, e.g. `{"python": "3.14.2", "git": "git version 2.43.0"}`. `tree_sitter` and `tree_sitter_typescript` appear only when TypeScript imports were extracted. A plain-directory scan reports no git version at all. |
 | `truncation_applied` | boolean | Whether the detail tier was pruned. **Governs two array shapes - see below.** |
 | `pruning_notes` | string array | What was pruned, in the order the pruning steps ran. Empty when `truncation_applied` is `false`. |
 | `summary` | object | The compact tier. Never pruned. |

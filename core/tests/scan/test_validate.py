@@ -10,9 +10,8 @@ can check ``bool(errors)`` / ``not errors``, and callers that want the
 messages already have them, so a single list serves both without forcing an
 awkward unpacking convention on the common case (`if validate(map): ...`).
 
-The critical integration-note behavior under test throughout this file (see
-``docs/plans/2026-06-27-repo-mapper-implementation.md``, Milestone 6 / Task
-25 "Integration note from M5"): ``build_map``'s truncation logic changes the
+The critical behavior under test throughout this file (see
+``core/reference/repo-map-schema.md``): ``build_map``'s truncation logic changes the
 ITEM SHAPE of ``import_edges[]`` and ``manifests[]`` depending on
 ``truncation_applied``, not just their length:
 

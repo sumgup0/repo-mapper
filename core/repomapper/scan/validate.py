@@ -13,8 +13,7 @@ particular check only ever runs at scan time, never at import time for a
 downstream consumer).
 
 Truncation-conditional item shapes (the one fact this module must respect;
-see ``docs/plans/2026-06-27-repo-mapper-implementation.md``, Milestone 6 /
-Task 25 "Integration note from M5"): ``assemble.build_map``'s pruning logic
+see ``core/reference/repo-map-schema.md``): ``assemble.build_map``'s pruning logic
 (Task 23) changes the ITEM SHAPE of two ``detail`` arrays, not just their
 length, depending on ``truncation_applied``:
 
