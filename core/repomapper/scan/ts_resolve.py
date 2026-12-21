@@ -24,10 +24,12 @@ _EXTENSIONS = (".ts", ".tsx", ".d.ts")
 # compiled file, so the source is looked for first.
 _SOURCE_EXTENSIONS = {
     ".js": _EXTENSIONS,
-    ".jsx": (".tsx",),
-    ".mjs": (".mts",),
-    ".cjs": (".cts",),
+    ".jsx": (".tsx", ".ts", ".d.ts"),
+    ".mjs": (".mts", ".d.mts"),
+    ".cjs": (".cts", ".d.cts"),
 }
+_TYPESCRIPT = (".ts", ".tsx", ".mts", ".cts")  # and so every declaration file
+_JAVASCRIPT = (".js", ".jsx")
 
 # Node's built-in modules that can be imported without the node: prefix, from
 # module.builtinModules in Node 24.22.1 (2026-12-17), without the private
@@ -77,6 +79,15 @@ class _ImportTable(NamedTuple):
     patterns: tuple[tuple[str, str, tuple[str, ...]], ...]  # (before *, after *, targets), best first
 
 
+class PackageEntry(NamedTuple):
+    """The files one name of a package leads to, as its ``package.json`` has them."""
+
+    field: str  # "exports", "typings", "types", "main", "module" or "typesVersions"
+    # The first is the entry. The others are the later conditions that apply too.
+    # Empty when the field decides the entry but is not followed.
+    targets: tuple[str, ...] = ()
+
+
 class PackageSummary(NamedTuple):
     """What resolution needs of one ``package.json``. A type of its own, so that
     no scanned file can pass for one (review, 2026-12-17)."""
@@ -85,9 +96,11 @@ class PackageSummary(NamedTuple):
     declared: frozenset[str]
     imports: _ImportTable | None
     oversized: bool
-    entry: str | None = None  # R14: the target its bare name leads to, as written
+    entry: PackageEntry | None = None  # R14: what its bare name leads to
     # R22: what "./name" leads to by ``exports``, or None when any file may be named.
-    subpaths: dict[str, str] | None = None
+    subpaths: dict[str, PackageEntry] | None = None
+    # R15: what TypeScript reads for a path to its directory, never ``exports``.
+    directory_entry: PackageEntry | None = None
 
 
 class AliasTable(NamedTuple):
@@ -154,6 +167,7 @@ def summarize_package(data: dict[str, Any] | PackageSummary | None) -> PackageSu
         oversized=table is None and isinstance(data.get("imports"), dict),
         entry=_package_entry(data),
         subpaths=_package_subpaths(data),
+        directory_entry=_fields_entry(data, _ENTRY_FIELDS),
     )
 
 
@@ -175,51 +189,69 @@ def build_context(
     )
 
 
-# R14's order inside a conditions object for ".": what TypeScript reads first,
-# then what an ES module import uses, then the fallback.
-_ENTRY_CONDITIONS = ("types", "import", "default")
-_LEGACY_ENTRY_FIELDS = ("types", "module", "main")
+# The conditions of ``exports`` that apply to an import, whatever the settings.
+_ENTRY_CONDITIONS = frozenset({"types", "import", "default"})
+_ENTRY_FIELDS = ("typings", "types", "main")  # TypeScript's order
 
 
-def _package_entry(data: dict[str, Any]) -> str | None:
-    """R14. The target a package's bare name leads to, or ``None`` when there is
-    none this version follows: ``exports["."]`` (a string, or the first of its
-    ``types``/``import``/``default`` conditions), else the first of ``types``,
-    ``module``, ``main``. ``exports`` without ``"."`` is ``None``: Node then
+def _package_entry(data: dict[str, Any]) -> PackageEntry | None:
+    """R14. What a package's bare name leads to: ``exports["."]``, or the other
+    fields without ``exports``. ``exports`` without ``"."`` is ``None``: Node then
     refuses the bare name, so falling back to ``main`` would draw an import that
     cannot happen."""
     exports = data.get("exports")
-    if exports is not None:
-        root = exports
-        if isinstance(exports, dict) and any(isinstance(key, str) and key.startswith(".") for key in exports):
-            root = exports.get(".")
-        return _export_target(root)
-    return _export_target(next((data[key] for key in _LEGACY_ENTRY_FIELDS if key in data), None))
+    if exports is None:
+        # Bundlers read ``module`` and TypeScript never does, so it comes last.
+        return _fields_entry(data, (*_ENTRY_FIELDS, "module"))
+    if isinstance(exports, dict) and any(isinstance(key, str) and key.startswith(".") for key in exports):
+        exports = exports.get(".")
+    return _exports_entry(exports)
 
 
-def _export_target(value: Any) -> str | None:
-    """A target, or the one of the first condition that is followed."""
-    if isinstance(value, dict):
-        value = next((value[key] for key in _ENTRY_CONDITIONS if key in value), None)
-    return value if isinstance(value, str) and len(value) <= _MAX_IMPORT_TARGET_LENGTH else None
+def _fields_entry(data: dict[str, Any], fields: tuple[str, ...]) -> PackageEntry | None:
+    """The first of the fields that names something. ``typesVersions`` may send
+    TypeScript elsewhere, so a package that has it is not followed."""
+    if "typesVersions" in data:
+        return PackageEntry("typesVersions")
+    for field in fields:
+        target = data.get(field)
+        if isinstance(target, str) and target:
+            return PackageEntry(field, (target,) if len(target) <= _MAX_IMPORT_TARGET_LENGTH else ())
+    return None
 
 
-def _package_subpaths(data: dict[str, Any]) -> dict[str, str] | None:
+def _exports_entry(value: Any) -> PackageEntry:
+    """One target of ``exports``, or the ones of its conditions in the order they
+    are written, which is the order Node and TypeScript try them in."""
+    targets: list[str] = []
+    for condition, target in (value if isinstance(value, dict) else {"default": value}).items():
+        if condition in _ENTRY_CONDITIONS and _is_export_target(target):
+            targets.append(target)
+        elif condition in _ENTRY_CONDITIONS or condition == "node" or condition.startswith("types@"):
+            # Where this leads is not known, or whether it applies at all. Only a
+            # TypeScript file before it is certain to be taken first.
+            return PackageEntry("exports", tuple(targets) if targets and targets[0].endswith(_TYPESCRIPT) else ())
+    return PackageEntry("exports", tuple(targets))
+
+
+def _is_export_target(value: Any) -> bool:
+    return isinstance(value, str) and value.startswith("./") and len(value) <= _MAX_IMPORT_TARGET_LENGTH
+
+
+def _package_subpaths(data: dict[str, Any]) -> dict[str, PackageEntry] | None:
     """R22. The subpaths ``exports`` allows, each with its target; Node refuses any
     other. ``None`` without that field, when a subpath is a file of the package,
     unless ``typesVersions`` may send TypeScript elsewhere. Entries with a ``*``
-    are not followed, and neither is a field over the limit."""
+    are not followed, and neither is a field over the limit or one that mixes
+    subpaths with conditions, which Node and TypeScript refuse."""
     exports = data.get("exports")
     if exports is None:
         return {} if "typesVersions" in data else None
     if not isinstance(exports, dict) or len(exports) > _MAX_IMPORT_KEYS:
         return {}
-    found = {}
-    for key, value in exports.items():
-        target = _export_target(value)
-        if key.startswith("./") and "*" not in key and target is not None and target.startswith("./"):
-            found[key] = target
-    return found
+    if not all(key.startswith(".") for key in exports):
+        return {}
+    return {key: _exports_entry(value) for key, value in exports.items() if key.startswith("./") and "*" not in key}
 
 
 def _index_imports(imports: Any) -> _ImportTable | None:
@@ -379,27 +411,55 @@ def _resolve_workspace(name: str, subpath: str | None, context: ResolveContext) 
         return _UNRESOLVED_WORKSPACE  # two packages share the name, so which one is meant is unknown
     owner = owners[0]
     if subpath is None:
-        entry = package.entry
-        if entry is None or entry.startswith(("/", "../")) or (entry.startswith(".") and not entry.startswith("./")):
-            return _UNRESOLVED_WORKSPACE
-        relative = entry.removeprefix("./")
-    elif package.subpaths is not None:
-        # Node and TypeScript take a target of ``exports`` as it is written.
-        target = package.subpaths.get("./" + subpath)
-        return _UNRESOLVED_WORKSPACE if target is None else _find_package_file(owner, target[2:], context)
-    else:
-        relative = subpath
-    result = _find_package_file(owner, relative, context)
-    if result.to_path is not None or not _stays_in_package(relative):
+        return _find_entry(owner, package.entry, context)
+    if package.subpaths is not None:
+        return _find_entry(owner, package.subpaths.get("./" + subpath), context)
+    result = _find_package_file(owner, subpath, context)
+    if result.to_path is not None or not _stays_in_package(subpath):
         return result
-    if subpath is None:
+    # Node loads x.js for a subpath x where TypeScript reads x/index.ts, so with
+    # both there nothing is drawn.
+    found, followed = _find_target(owner, subpath, "", context)
+    return Resolution(found, "resolved", "low") if found and followed else _UNRESOLVED_WORKSPACE
+
+
+def _find_entry(owner: str, entry: PackageEntry | None, context: ResolveContext) -> Resolution:
+    """Find the file an entry names. Node and TypeScript take a target of
+    ``exports`` as it is written, and TypeScript searches from the other fields."""
+    if entry is None or not entry.targets:
+        return _UNRESOLVED_WORKSPACE
+    target = entry.targets[0]
+    if target.startswith(("/", "../")) or (target.startswith(".") and not target.startswith("./")):
+        return _UNRESOLVED_WORKSPACE
+    relative = target.removeprefix("./")
+    result = _find_package_file(owner, relative, context)
+    if result.to_path is None and entry.field != "exports" and _stays_in_package(relative):
         found = _find_by_search(_join(owner, relative), context.files)
-    else:
-        # Node loads x.js for a subpath x where TypeScript reads x/index.ts, so
-        # with both there nothing is drawn.
-        found, followed = _find_target(owner, relative, "", context)
-        found = found if followed else None
-    return Resolution(found, "resolved", "low") if found else _UNRESOLVED_WORKSPACE
+        result = Resolution(found, "resolved", "low") if found else result
+    if result.to_path is None or _comes_second(owner, entry, result.to_path, context):
+        return _UNRESOLVED_WORKSPACE
+    return result._replace(confidence="low") if entry.field == "module" else result
+
+
+def _comes_second(owner: str, entry: PackageEntry, found: str, context: ResolveContext) -> bool:
+    """Whether TypeScript would take another file than the one the entry names. It
+    looks for a TypeScript file everywhere, down to the index of the package,
+    before it takes any other, and it never reads ``module``."""
+    if entry.field == "module":
+        return _find_package_index(owner, context) not in (None, found)
+    if found.endswith(_TYPESCRIPT):
+        return False
+    if entry.field == "exports":
+        later = [_find_exact(_join(owner, target), context.files) for target in entry.targets[1:]]
+        return any(path is not None and path.endswith(_TYPESCRIPT) for path in later)
+    # typings and types can only name a TypeScript file.
+    return entry.field != "main" or _find_index(owner, context.files) is not None
+
+
+def _find_package_index(owner: str, context: ResolveContext) -> str | None:
+    """The index file TypeScript takes for a package whose fields name nothing."""
+    scripts = [_join(owner, "index" + extension) for extension in _JAVASCRIPT]
+    return _find_index(owner, context.files) or next((path for path in scripts if path in context.files), None)
 
 
 def _match_import_entry(specifier: str, table: _ImportTable) -> list[str]:
@@ -513,9 +573,6 @@ def _match_alias(specifier: str, table: AliasTable) -> _AliasRule | None:
     return None
 
 
-_JAVASCRIPT = (".js", ".jsx")
-
-
 def _find_target(base: str, target: str, written: str, context: ResolveContext) -> tuple[str | None, bool]:
     """Find the file a target leads to in TypeScript's order, and whether this
     version follows it. It does not when that is a JavaScript file named without
@@ -536,7 +593,7 @@ def _find_target(base: str, target: str, written: str, context: ResolveContext) 
         stem, extension = posixpath.splitext(path)
         if extension in (".ts", ".tsx"):
             # TypeScript reads the name of a missing x.ts as x with any extension.
-            hiding.extend(stem + other for other in (".ts", ".tsx", *_JAVASCRIPT))
+            hiding.extend(stem + other for other in (*_EXTENSIONS, *_JAVASCRIPT))
         hidden_by = next((candidate for candidate in hiding if candidate in context.files), None)
         if hidden_by:
             return hidden_by, False
@@ -547,6 +604,16 @@ def _find_target(base: str, target: str, written: str, context: ResolveContext) 
         return found, True
     scripts = [posixpath.join(path, "index" + extension) for extension in _JAVASCRIPT]
     return next((script for script in scripts if script in context.files), None), False
+
+
+def _find_by_directory(directory: str, entry: PackageEntry | None, context: ResolveContext) -> str | None:
+    """The file TypeScript takes for a path to a package's directory."""
+    if entry is None:
+        return _find_package_index(directory, context)
+    if not entry.targets:
+        return None
+    found, _ = _find_target(directory, entry.targets[0], "", context)
+    return found or _find_entry(directory, entry, context).to_path  # build output has a source (R21)
 
 
 def _resolve_alias(from_path: str, specifier: str, otherwise: Resolution, context: ResolveContext) -> Resolution:
@@ -572,10 +639,14 @@ def _resolve_alias(from_path: str, specifier: str, otherwise: Resolution, contex
     for target, written in targets:
         path, followed = _find_target(base, target, written, context)
         if path is None and (directory := _join(base, target)) in context.packages:
-            # TypeScript reads that package.json, which only the package's own name
-            # has been followed through here.
+            # TypeScript reads that package.json, but not its exports. Only the
+            # package's own name has been followed here, so the two must agree.
             package = context.packages[directory]
-            path = otherwise.to_path if package is not None and package.name == specifier else None
+            if package is not None and package.name == specifier:
+                path = _find_by_directory(directory, package.directory_entry, context)
+                if path is None and package.directory_entry is None:
+                    continue  # nothing there, so TypeScript goes on
+                path = path if path == otherwise.to_path else None
             followed = path is not None
             path = path or directory
         if path is not None and followed:
