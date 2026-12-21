@@ -189,10 +189,30 @@ modules are the same, and say that confidence is not available. See
 "`truncation_applied` and the conditional shapes" in
 `core/reference/repo-map-schema.md`.
 
-A package diagram is the one other source of arrows: `packages[].depends_on` is
+A package diagram is another source of arrows: `packages[].depends_on` is
 parsed evidence, so its edges are solid. Label nodes with the manifest path, title
 the diagram as declared dependencies, and never mix them with import edges in one
 diagram - they answer different questions.
+
+**Runtime flow.** Events, HTTP calls, queue messages and database writes are not
+in `import_edges[]`. Draw them only in a diagram of their own, titled as runtime
+flow, with thick labelled arrows:
+
+```mermaid
+flowchart LR
+  A[pkg/client.py] ==>|HTTP POST /jobs| B[pkg/api.py]
+  B ==>|writes jobs| T[("jobs table")]
+```
+
+- Draw an arrow only if you read both ends and they share a name: the route, the
+  event, the queue or the table. Cite both files.
+- For an outside system or a table, read the code at the repository's end and
+  give the other end a multi-word label.
+- If you found only one end, describe it in prose and tag it `[inferred]`.
+- Never use a dashed arrow here: dashed means a low-confidence import.
+
+A `sequenceDiagram` needs no special arrow, but the same rule about both ends
+applies.
 
 **Direction.** `LR` for pipelines and request paths; `TD` for hierarchies and
 decision trees.
@@ -336,9 +356,10 @@ block-beta
 
 **What to encode.** One block per unit that has its own manifest. Grouping only -
 `block-beta` deliberately draws no arrows, which makes it the honest choice when
-inter-package edges are unknown. They are known only for Python, from resolved
-imports, and for Cargo, from `packages[]`. TypeScript resolves only relative
-paths between packages, never package names. Add a drill-down flowchart for each significant package rather than
+inter-package edges are unknown. They are known for Python, from resolved
+imports; for Cargo, from `packages[]`; and for TypeScript when `tool_versions`
+has `tree_sitter`, from relative imports and from package names whose entry is a
+scanned file. Add a drill-down flowchart for each significant package rather than
 trying to express depth here.
 
 ---
@@ -351,5 +372,6 @@ trying to express depth here.
 4. Is every claim-bearing label a bare path or bare dotted symbol from
    `repo-map.json`?
 5. Is every conceptual label multi-word, or at least a bare single word?
-6. Are low-confidence edges dashed, and untraceable ones absent entirely?
+6. Are low-confidence edges dashed, runtime arrows thick and in their own diagram,
+   and untraceable ones absent entirely?
 7. Does it carry a `<!-- src: ... -->` citation on its own line?

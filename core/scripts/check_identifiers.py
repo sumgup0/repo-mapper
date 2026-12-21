@@ -8,7 +8,8 @@ every explicit citation (``<!-- src: ... -->`` / ``<!-- why: ... -->``) and
 every file/symbol-shaped Mermaid diagram node against what the scanner
 actually found. A reference that resolves against none of the scanned
 file paths, the reconstructed Python dotted-module namespace, or the
-coarse top-level module groupings is reported as a hard failure -- this is
+coarse top-level module groupings is reported as a hard failure, and so is a
+``<!-- scan: ... -->`` citation that names no field of the map -- this is
 the project's core anti-hallucination guard: a guide must never assert
 repo structure the scan cannot back up.
 
@@ -191,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             "error: the following references in "
             f"{guide_md_path} are fabricated or unresolved -- they do not match "
-            "any scanned file, module, or import-graph symbol:",
+            "any scanned file, module, import-graph symbol, or map field:",
             file=sys.stderr,
         )
         for message in report.hard_failures:

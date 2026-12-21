@@ -140,7 +140,7 @@ Every non-trivial structural claim carries exactly one tag:
 
 | Tag | Means | Test |
 |---|---|---|
-| `[verified]` | Read directly in code or in a parsed manifest. | You can name the file and line that shows it. |
+| `[verified]` | Read directly in code or in a parsed manifest, or produced by the scan. | You can name the file and line, or the map field, that shows it. |
 | `[inferred]` | Guessed from a naming/layout pattern that is usually right. | You have a pattern, not a read. |
 | `[unverifiable]` | Cannot be settled from static reading at all. | Runtime behavior, deployment topology, external service semantics, human intent. |
 
@@ -152,8 +152,9 @@ Rules:
   name and one decorator import suggest an HTTP router `[inferred]`".
 - `[unverifiable]` is a legitimate, useful answer. Shipping an honest
   `[unverifiable]` beats shipping a confident guess.
-- Anything tagged `[verified]` should carry a `<!-- src: ... -->` citation. If it
-  cannot be cited, it is not verified.
+- Anything tagged `[verified]` should carry a `<!-- src: ... -->` citation, or a
+  `<!-- scan: ... -->` one for a number the scanner produced. If it cannot be
+  cited, it is not verified.
 - **Write the tag bare in the guide, never back-ticked.** Write
   `... reads the map at startup [verified]`, not
   ``... reads the map at startup `[verified]` ``. A back-ticked tag lands in the
@@ -163,7 +164,29 @@ Rules:
   (Measured on a self-check run: three back-ticked tags produced three
   advisories; the same tags written bare produced none.)
 
-**Separate the voices.** Mechanism (what the code does) and interpretation (why
+### Claims that something is absent
+
+"No code reads `confidence`" has no line to point at, so it is `[verified]` only
+when all of these hold:
+
+1. You searched the text of every tracked file in the scope you name, not only
+   the map.
+2. You opened every hit and ruled it out.
+3. The sentence states the scope and what you searched for.
+
+```markdown
+A search of `packages/api` for `confidence` finds two writers and no reader [verified].
+<!-- src: packages/api/score.py -->
+```
+
+Cite the files that define or write the thing. If the name could be built at run
+time or used by another repository, say so or tag the claim `[inferred]`. Never
+shorten it to "unused" or "dead code": that is a verdict, and the search does not
+show it.
+
+### Separate the voices
+
+Mechanism (what the code does) and interpretation (why
 it exists, what it means for the domain) must be visually distinct. Render domain
 "why" in a callout - a blockquote block - so a reader never mistakes
 interpretation for mechanism:
@@ -187,12 +210,28 @@ mechanism in the pipeline, and the oracle hard-fails on every unresolved one.
 ```markdown
 <!-- src: core/repomapper/scan/inventory.py, core/repomapper/scan/assemble.py -->
 <!-- why: docs/plans/2026-06-27-repo-mapper-design.md -->
+<!-- scan: detail.files, summary.stub_count -->
 ```
 
 - `src:` cites **mechanism evidence** - the code file(s) a structural claim was
   read from.
 - `why:` cites **domain evidence** - the evidence-ledger entry (README, `docs/**`,
   ADR, design note, docstring) a "why" sentence rests on.
+- `scan:` cites **the map itself**, for a number or list the scanner produced.
+  Name the field in `repo-map.json`, not a repository file:
+
+  ```markdown
+  The scan lists 412 files, 96 of them tests [verified].
+  <!-- scan: detail.files, detail.tests -->
+  ```
+
+  Never put a repository file in `src:` for such a number. That file does not
+  show the number, and the oracle cannot tell that the citation is false. If you
+  worked the number out from a field, say how in the sentence: "counted by
+  top-level directory". Write a key of a list's items as `detail.files[].lang`.
+  The oracle checks that the field is in this map, **not that the number is
+  right**, so copy the number with care. A pruned map has lost some fields; cite
+  the `summary` one that kept the count.
 - Entries are **comma-separated**; surrounding whitespace on each entry is
   trimmed.
 - The prefix is matched **case-insensitively**: `<!-- SRC: ... -->` works.
@@ -299,6 +338,9 @@ that are real mistakes, and report the rest as advisories.
   `core/reference/repo-map-schema.md` before calling an import broken.
 - Only **resolved, high-confidence** edges render as solid arrows. Low-confidence
   edges render dashed.
+- Events, HTTP calls, queue messages and database writes are not imports. They
+  become arrows only when you read both ends, and only thick ones in a diagram of
+  their own; see "Runtime flow" in `core/reference/diagram-cookbook.md`.
 - Dynamic imports, dependency-injection wiring, barrel re-exports, and monorepo
   path aliases go into a **Known limitations** footnote. They do not become
   arrows.
