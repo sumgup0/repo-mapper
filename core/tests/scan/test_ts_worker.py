@@ -5,11 +5,13 @@ every interpreter, with or without tree-sitter."""
 
 from __future__ import annotations
 
+import itertools
 import subprocess
 import sys
 import textwrap
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from repomapper.scan import ts_accelerator
@@ -33,8 +35,6 @@ _FAKE_WORKER = textwrap.dedent(
         if source.startswith(b"ALLOCATE"):
             hoard = bytearray(600 * 1024 * 1024)
             hoard[::4096] = b"x" * len(hoard[::4096])
-        if source.startswith(b"SLOW"):
-            time.sleep(0.4)
         if source.startswith(b"NESTED"):
             stdout.write(b"[" * 100000 + b"\\n")
             stdout.flush()
@@ -121,6 +121,9 @@ def test_failing_file_is_reported_and_the_next_one_still_works(worker, source, s
     extract = worker(seconds_per_file=seconds)
     with pytest.raises(ExtractionFailed, match=f"^{reason}$"):
         extract(source, False)
+    # The limit was for the failing file. The next one starts a new worker, and
+    # a slow start is not what this test is about.
+    extract.seconds_per_file = 60
     assert extract(b"./after", False) == Extraction(["./after", "ts"], 0, False)
     extract.close()
 
@@ -163,12 +166,19 @@ def test_platform_without_a_memory_limit_gets_no_parser(monkeypatch, platform):
 # --- Third review, 2026-12-17 ------------------------------------------------------
 
 
-def test_slow_files_use_up_a_time_budget_for_the_whole_scan(worker):
+def test_slow_files_use_up_a_time_budget_for_the_whole_scan(worker, monkeypatch):
     """M2: files that succeed slowly never count as failures, so without a
-    budget a hostile repository could make a scan take hours."""
+    budget a hostile repository could make a scan take hours.
+
+    The extractor reads its clock before and after each file, so this one makes
+    every file take 0.4 seconds. With real sleeps the worker's own start-up
+    counted too, and a start slower than 0.2 seconds failed the test
+    (2026-12-21)."""
+    clock = itertools.count(0, 0.4)
+    monkeypatch.setattr(ts_accelerator, "time", SimpleNamespace(monotonic=lambda: next(clock)))
     extract = worker(seconds_total=1.0)
     for _ in range(3):
-        extract(b"SLOW", False)
+        assert extract(b"./slow", False).specifiers == ["./slow", "ts"]
     with pytest.raises(ExtractionFailed, match=r"^skipped: the typescript parser used its 1 seconds for this scan$"):
         extract(b"./a", False)
     extract.close()
@@ -241,6 +251,11 @@ def test_worker_dies_when_the_scan_is_killed(tmp_path):
     worker_pid = int(pid_file.read_text())
     scan.kill()
     scan.wait()
-    time.sleep(1)
-    gone = subprocess.run(["tasklist", "/FI", f"PID eq {worker_pid}", "/NH"], capture_output=True, text=True)
-    assert str(worker_pid) not in gone.stdout
+    # Polled, not one fixed wait: Windows ends the job soon after, not at once.
+    # The worker itself would hang for 60 seconds.
+    for _ in range(100):
+        found = subprocess.run(["tasklist", "/FI", f"PID eq {worker_pid}", "/NH"], capture_output=True, text=True)
+        if str(worker_pid) not in found.stdout:
+            break
+        time.sleep(0.1)
+    assert str(worker_pid) not in found.stdout

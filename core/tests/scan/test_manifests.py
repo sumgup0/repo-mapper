@@ -219,19 +219,18 @@ def test_pom_xml_billion_laughs_in_groupid_does_not_hang(tmp_path):
     script = (
         f"import sys; sys.path.insert(0, {str(core_dir)!r}); "
         "from repomapper.scan.manifests import parse_manifest; "
-        "from pathlib import Path; "
+        "from pathlib import Path; import time; start = time.perf_counter(); "
         f"r = parse_manifest(Path({str(tmp_path)!r}), 'pom.xml'); "
-        "print('OK', r.get('declared_dependencies'), r.get('warnings'))"
+        "elapsed = time.perf_counter() - start; "
+        "print('OK', r.get('declared_dependencies'), r.get('warnings')); print(elapsed)"
     )
 
-    start = time.time()
     result = subprocess.run(
         [sys.executable, "-c", script],
         capture_output=True,
         text=True,
         timeout=10,  # hard cap: a genuine hang must fail fast, not block the suite
     )
-    elapsed = time.time() - start
 
     assert result.returncode == 0, f"stderr: {result.stderr}"
     assert result.stdout.startswith("OK"), f"stdout: {result.stdout!r}"
@@ -240,12 +239,12 @@ def test_pom_xml_billion_laughs_in_groupid_does_not_hang(tmp_path):
     # empty-plus-warning shape, same as any other unparsable pom.xml.
     assert "[]" in result.stdout, f"expected no declared_dependencies, got: {result.stdout!r}"
     assert "pom.xml could not be parsed as XML" in result.stdout
-    # The real regression guard: fixed code finishes in ~0.01-0.06s (plus
-    # interpreter startup), pre-fix code takes ~1.7-1.9s on this payload.
-    # 1.0s leaves generous headroom above interpreter-startup noise while
-    # still failing well before the pre-fix floor.
+    # The real regression guard: fixed code finishes in ~0.01-0.06s, pre-fix
+    # code takes ~1.7-1.9s on this payload. Timed inside the subprocess, so a
+    # slow interpreter start is not mistaken for a slow parse.
+    elapsed = float(result.stdout.splitlines()[-1])
     assert elapsed < 1.0, (
-        f"parse took {elapsed:.3f}s (subprocess startup + parse) -- expected "
+        f"parse took {elapsed:.3f}s -- expected "
         "well under 1s; this likely means the O(n^2) entity-expansion "
         "regression has returned"
     )
