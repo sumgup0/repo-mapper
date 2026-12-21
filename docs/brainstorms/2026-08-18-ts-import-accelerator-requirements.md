@@ -324,6 +324,11 @@ declined, and a real parser removes it.
   `.js` file. First hit
   in that order is `resolved`/`high`. No hit is `unresolved`/`high` - a relative
   path that names nothing in the repo is a genuine finding, never `external`.
+  A scanned `<spec>.js` or `<spec>.jsx` ends the search before the index files,
+  also as `unresolved`/`high` (owner, 2026-12-21): TypeScript 6.0.3 takes that
+  script with `bundler`, `node16` and `nodenext`, and the index with `node10`. A
+  specifier that ends in a slash or a dot segment names only the directory, so
+  the script does not count there.
 - R12. Bare specifiers are classified, never resolved to a file, in phase A:
   `node:*` or a top-level name in a hand-maintained Node builtin set is
   `external`/`high`; a top-level package name (with `@scope/name` kept intact
@@ -340,7 +345,10 @@ declined, and a real parser removes it.
   `./` is relative to that `package.json` and must stay inside its directory. It
   is `resolved`/`high` when it names a scanned file exactly or through R11's
   `.js`-to-`.ts` mapping, and `resolved`/`low` when only R11's extension or index
-  search finds it, because Node itself does not search. A target without `./` is
+  search finds it, because Node itself does not search. As in R11, a scanned
+  `.js` or `.jsx` file of that name ends the search before the index files, and the
+  import is `unresolved`/`high` (owner, 2026-12-21): the bundlers that search take
+  that script, and TypeScript 6.0.3 finds nothing. A target without `./` is
   an external package and is classified by R12. A conditions object is resolved
   only when every branch leads to the same file. Anything else, including a
   `null` target, is `unresolved`/`high`.

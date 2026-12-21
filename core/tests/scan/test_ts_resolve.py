@@ -60,6 +60,15 @@ def test_missing_relative_file_is_a_confident_finding():
     assert _resolve("./missing", []) == (None, "unresolved", "high")
 
 
+@pytest.mark.parametrize("index", ["src/b/index.ts", "src/b/index.tsx", "src/b/index.d.ts"])
+@pytest.mark.parametrize("script", ["src/b.js", "src/b.jsx"])
+def test_javascript_file_hides_the_index_from_a_relative_import(script, index):
+    """TypeScript 6.0.3 takes the script, or the index with the older node10
+    setting, so neither is drawn. A trailing slash can only mean the directory."""
+    assert _resolve("./b", [script, index]) == (None, "unresolved", "high")
+    assert _resolve("./b/", [script, index]) == (index, "resolved", "high")
+
+
 # --- Bare specifiers ----------------------------------------------------------
 
 _WORKSPACE = {
@@ -137,6 +146,13 @@ def test_imports_field_names_a_file(imports, specifier, files, expected):
 def test_imports_target_found_only_by_searching_is_low_confidence(found):
     """Node does not add extensions here. Only a bundler would find this file."""
     assert _imports("#lib/c", _LIB, [found]) == (found, "resolved", "low")
+
+
+@pytest.mark.parametrize("index", ["ui/src/lib/c/index.ts", "ui/src/lib/c/index.tsx", "ui/src/lib/c/index.d.ts"])
+@pytest.mark.parametrize("script", ["ui/src/lib/c.js", "ui/src/lib/c.jsx"])
+def test_javascript_file_hides_the_index_from_an_imports_target(script, index):
+    """A bundler that searches takes the script. TypeScript and Node find nothing."""
+    assert _imports("#lib/c", _LIB, [script, index]) == _UNRESOLVED
 
 
 def test_imports_target_can_be_an_external_package():
