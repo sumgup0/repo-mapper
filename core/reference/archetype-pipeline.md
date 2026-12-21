@@ -282,9 +282,10 @@ Keys, layering order, and precedence. **Keys only - never values.**
 
 ### Stubs, fallbacks, and experimental code (ANCHOR)
 
-Everything from `stubs[]` plus anything found by the stub heuristics
-(`NotImplementedError`, bare `raise`, `TODO`/`FIXME`, hardcoded returns,
-`mock`/`fake` in non-test paths). A reader deciding whether to depend on this
+Everything from `stubs[]`, plus unfinished code you met while reading that the
+scan does not look for, such as a bare `raise` or a hardcoded return. What the
+scan does look for is listed under `stubs[]` in
+`core/reference/repo-map-schema.md`. A reader deciding whether to depend on this
 system needs this section more than any other, and it is the section a generated
 guide is most tempted to omit. A pruned map may have emptied `stubs[]`: check
 `summary.stub_count` before writing that there are none.

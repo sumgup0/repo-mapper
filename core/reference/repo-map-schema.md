@@ -424,10 +424,27 @@ self-describing.
 
 ### `stubs[]`
 
-`{path, line, marker}` for every detected stub or unfinished-code marker:
-`NotImplementedError`, bare `raise`, `TODO`/`FIXME`, hardcoded returns, and
-`mock`/`fake` in non-test paths. `summary.stub_count` is the same population,
-counted. Pruning may empty this array, so check that count before reporting none.
+`{path, line, marker}` for every detected stub or unfinished-code marker.
+`summary.stub_count` is the same population, counted. Pruning may empty this
+array, so check that count before reporting none. The markers:
+
+- `TODO` and `FIXME`, in any case, as the first word of a comment. `//` and
+  `/* */` comments are read in JavaScript, TypeScript, Go, Rust, Java, C#,
+  Kotlin, Swift, C, C++, PHP, CSS and single-file components; `#` comments in
+  PHP and in every other file.
+- `NotImplementedError`: a `raise NotImplementedError`, which is Python.
+- `pass-stub`: a `pass` on the line after a `def` or `class`, also Python.
+- `mock-or-fake-in-non-test-path`: `mock` or `fake` in the file name of a file
+  that is not a test.
+
+This is a search for those markers, not proof that code is finished. Other forms
+of unfinished code are not detected and raise no warning: `todo!()` in Rust,
+`throw new Error("not implemented")`, a hardcoded return value, a marker in an
+HTML comment. So report "no markers found", never "nothing is unfinished". When
+files have a type the scan does not recognize, such as `.sql`, a warning names
+the types and counts the files:
+`TODO and FIXME looked for only after # in N file(s) of unrecognized types: ...`.
+Files without an extension, such as `Jenkinsfile`, are not in that count.
 
 This array feeds the guide's Stubs, fallbacks, and experimental code section -
 the section a reader deciding whether to depend on the system needs most.

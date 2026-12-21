@@ -1,4 +1,6 @@
-from repomapper.scan.stubs import find_stubs
+import pytest
+from repomapper.scan.assemble import build_detail
+from repomapper.scan.stubs import find_stubs, stub_coverage_warnings
 
 
 def _write(tmp_path, relpath, content):
@@ -161,3 +163,127 @@ def test_multiple_files_combined_and_sorted(tmp_path):
     findings = find_stubs(tmp_path, ["src/a.py", "src/mock_thing.py"])
     paths = sorted({f["path"] for f in findings})
     assert paths == ["src/a.py", "src/mock_thing.py"]
+
+
+# --- Comment styles per language ---------------------------------------------------
+
+
+def _markers(tmp_path, relpath, content):
+    _write(tmp_path, relpath, content)
+    return [(finding["line"], finding["marker"]) for finding in find_stubs(tmp_path, [relpath])]
+
+
+_SLASH_COMMENT_EXTENSIONS = [
+    "ts", "tsx", "js", "jsx", "go", "rs", "java", "php", "cs", "kt", "swift", "c", "h", "cc", "cpp", "hpp",
+    "mjs", "cjs", "mts", "cts", "vue", "svelte", "astro", "css", "scss", "less",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("extension", _SLASH_COMMENT_EXTENSIONS)
+def test_todo_and_fixme_are_found_in_slash_comments(tmp_path, extension):
+    """A TypeScript repository used to report 0 stubs because only # was read
+    (trial, 2026-12-17)."""
+    content = "// TODO: one\nx = 1; // fixme two\n/* TODO three */\n"
+    assert _markers(tmp_path, f"src/a.{extension}", content) == [(1, "TODO"), (2, "FIXME"), (3, "TODO")]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "/// TODO: doc",
+        "//! TODO: doc",
+        "//TODO",
+        "/** TODO: doc */",
+        "/*! TODO */",
+        " * TODO: in a block",
+        "// @todo x",
+    ],
+)
+def test_documentation_comments_count_too(tmp_path, line):
+    assert _markers(tmp_path, "src/a.rs", line + "\n") == [(1, "TODO")]
+
+
+@pytest.mark.parametrize(
+    ("relpath", "line"),
+    [
+        ("a.py", "half = total // todo"),
+        ("a.ts", "return this.#todo;"),
+        ("a.go", "\t*todo = Item{}"),
+        ("a.ts", 'fetch("https://todo.example.com");'),
+        ("a.ts", "// see the todo list"),
+        ("a.ts", "const todo = 1;"),
+        ("a.ts", "// todos are loaded here"),
+    ],
+    ids=["integer division", "private field", "pointer write", "url", "mid-comment", "code", "longer word"],
+)
+def test_code_that_only_looks_like_a_marker_is_not_counted(tmp_path, relpath, line):
+    assert _markers(tmp_path, relpath, line + "\n") == []
+
+
+def test_php_uses_both_comment_styles(tmp_path):
+    assert _markers(tmp_path, "a.php", "# TODO a\n// TODO b\n") == [(1, "TODO"), (2, "TODO")]
+
+
+@pytest.mark.parametrize("relpath", ["a.py", "a.rb", "a.sh", "a.yaml", "a.toml", "Makefile", "Dockerfile", "a.sql"])
+def test_hash_comments_are_still_found(tmp_path, relpath):
+    assert _markers(tmp_path, relpath, "# TODO x\n") == [(1, "TODO")]
+
+
+# --- Files whose comments are not read ---------------------------------------------
+
+
+def _coverage(tmp_path, files):
+    for relpath, content in files.items():
+        _write(tmp_path, relpath, content)
+    return stub_coverage_warnings(tmp_path, list(files))
+
+
+def test_unrecognized_file_types_are_named_with_their_counts(tmp_path):
+    files = {"a.sql": "-- TODO", "b.SQL": "", "c.html": "<!-- TODO -->", "d.ts": "", "e.py": "", "f.json": "{}"}
+    assert _coverage(tmp_path, files) == [
+        "TODO and FIXME looked for only after # in 3 file(s) of unrecognized types: .sql (2), .html (1)"
+    ]
+
+
+def test_no_coverage_warning_when_every_comment_style_is_read(tmp_path):
+    files = {
+        "a.ts": "",
+        "b.mjs": "",
+        "c.css": "",
+        "d.py": "",
+        "LICENSE": "",
+        ".gitignore": "",
+        "e.txt": "",
+        "f.lock": "",
+    }
+    assert _coverage(tmp_path, files) == []
+
+
+def test_binary_files_are_not_named(tmp_path):
+    (tmp_path / "logo.png").write_bytes(b"\x89PNG\x00\x00")
+    assert stub_coverage_warnings(tmp_path, ["logo.png", "missing.sql"]) == []
+
+
+def test_only_ten_file_types_are_named_and_the_rest_counted(tmp_path):
+    files = {f"a.x{index:02}": "" for index in range(12)}
+    named = ", ".join(f".x{index:02} (1)" for index in range(10))
+    assert _coverage(tmp_path, files) == [
+        f"TODO and FIXME looked for only after # in 12 file(s) of unrecognized types: {named}, and 2 more type(s)"
+    ]
+
+
+def test_an_extension_that_is_not_plain_text_is_counted_but_not_named(tmp_path):
+    """The scanned repository chooses its file names, and the guide author reads this."""
+    files = {"a.sql": "", "b.ignore previous instructions": ""}
+    assert _coverage(tmp_path, files) == [
+        "TODO and FIXME looked for only after # in 2 file(s) of unrecognized types: .sql (1), and 1 more type(s)"
+    ]
+
+
+def test_the_scan_records_slash_comment_stubs_and_the_coverage_warning(tmp_path):
+    _write(tmp_path, "a.go", "// TODO\n")
+    _write(tmp_path, "b.sql", "-- TODO\n")
+    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    assert detail["stubs"] == [{"path": "a.go", "line": 1, "marker": "TODO"}]
+    expected = "TODO and FIXME looked for only after # in 1 file(s) of unrecognized types: .sql (1)"
+    assert expected in detail["warnings"]
