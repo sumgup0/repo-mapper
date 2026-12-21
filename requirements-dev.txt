@@ -1,1 +1,3 @@
-pytest>=7
+# Older versions fail on Windows: a long generated test name does not fit in an
+# environment variable.
+pytest>=9.2
