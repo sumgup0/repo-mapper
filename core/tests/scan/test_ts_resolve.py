@@ -353,7 +353,7 @@ def _workspace(specifier, manifest, files, *, directory="packages/core", extra=N
             ["packages/core/src/index.ts"],
             "packages/core/src/index.ts",
         ),
-        ({"module": "./src/esm.ts", "main": "./src/cjs.ts"}, ["packages/core/src/esm.ts"], "packages/core/src/esm.ts"),
+        ({"module": "./src/esm.ts", "main": "./src/cjs.ts"}, ["packages/core/src/cjs.ts"], "packages/core/src/cjs.ts"),
         (
             {"main": "./lib/index.js"},
             ["packages/core/lib/index.ts", "packages/core/lib/index.js"],
@@ -545,6 +545,97 @@ def test_source_may_be_the_package_directory_itself():
     assert _built({"main": "./dist/index.js"}, ["index.ts"], tables=tables) == ("index.ts", "resolved", "low", "")
 
 
+# --- Which file package.json names, as TypeScript reads it (R14, 2026-12-21) -------
+
+
+@pytest.mark.parametrize(
+    ("manifest", "files", "expected"),
+    [
+        ({"exports": {".": {"import": "./i.ts", "types": "./t.ts"}}}, ["i.ts", "t.ts"], "i.ts"),
+        ({"exports": {"default": "./d.ts", "import": "./i.ts"}}, ["d.ts", "i.ts"], "d.ts"),
+        ({"exports": {"browser": "./b.ts", "require": "./r.ts", "import": "./i.ts"}}, ["b.ts", "i.ts", "r.ts"], "i.ts"),
+        ({"exports": {"import": "./i.ts", "node": "./n.ts"}}, ["i.ts", "n.ts"], "i.ts"),
+        ({"exports": {"types": "./t.ts", "import": {"default": "./i.ts"}}}, ["i.ts", "t.ts"], "t.ts"),
+        ({"main": "./m.ts", "types": "./t.ts", "typings": "./s.ts"}, ["m.ts", "s.ts", "t.ts"], "s.ts"),
+        ({"module": "./e.ts", "main": "./m.ts"}, ["e.ts", "m.ts"], "m.ts"),
+        ({"types": 3, "typings": "", "main": "./m.ts"}, ["m.ts"], "m.ts"),
+        ({"main": "./lib.js"}, ["lib.js"], "lib.js"),
+        ({"main": "./lib.js"}, ["index.js", "lib.js"], "lib.js"),
+        ({"main": "./index.js"}, ["index.d.ts", "index.js"], "index.d.ts"),
+        ({"main": "./lib.mjs"}, ["lib.d.mts", "lib.mjs"], "lib.d.mts"),
+        ({"main": "./theme.css"}, ["theme.css"], "theme.css"),
+        ({"exports": "./theme.css"}, ["index.ts", "theme.css"], "theme.css"),
+        ({"exports": {"import": "./i.mjs", "default": "./d.cjs"}}, ["d.cjs", "i.mjs"], "i.mjs"),
+        ({"exports": {"import": "./i.js", "default": "./i.js"}}, ["i.js"], "i.js"),
+        ({"exports": "./i.ts", "typesVersions": {"*": {"*": ["./ts/*"]}}}, ["i.ts"], "i.ts"),
+    ],
+    ids=[
+        "first condition", "default first", "conditions that do not apply", "node second", "nested second",
+        "typings before types", "main before module", "fields that hold no name", "javascript", "javascript index",
+        "declaration beside javascript", "declaration of a .mjs", "stylesheet", "stylesheet of exports",
+        "two javascript files", "same file twice", "typesVersions beside exports",
+    ],
+)  # fmt: skip
+def test_entry_is_the_file_typescript_reads(manifest, files, expected):
+    assert _built(manifest, files, tables={}) == (expected, "resolved", "high", "")
+
+
+@pytest.mark.parametrize(
+    ("manifest", "files"),
+    [
+        ({"exports": {".": "./src/index"}}, ["src/index.ts"]),
+        ({"exports": "./src"}, ["src/index.ts"]),
+        ({"exports": "src/index.ts"}, ["src/index.ts"]),
+        ({"exports": {".": {"import": "src/index.ts"}}}, ["src/index.ts"]),
+        ({"exports": {"node": "./n.ts", "default": "./d.ts"}}, ["d.ts", "n.ts"]),
+        ({"exports": {"types@>=5": "./new.ts", "types": "./old.ts"}}, ["new.ts", "old.ts"]),
+        ({"exports": {"import": None, "default": "./d.ts"}}, ["d.ts"]),
+        ({"exports": {"import": "./i.js", "default": "./d.ts"}}, ["d.ts", "i.js"]),
+        ({"exports": {"import": "./i.js", "default": {"import": "./d.ts"}}}, ["d.ts", "i.js"]),
+        ({"types": "./lib.js"}, ["lib.js"]),
+        ({"types": "./theme.css"}, ["theme.css"]),
+        ({"main": "./lib.js"}, ["index.ts", "lib.js"]),
+        ({"main": "./theme.css"}, ["index.d.ts", "theme.css"]),
+        ({"main": "./lib.ts", "typesVersions": {"*": {"*": ["./ts/*"]}}}, ["lib.ts", "ts/lib.ts"]),
+        ({"types": "./gone.d.ts", "main": "./lib.ts"}, ["lib.ts"]),
+    ],
+    ids=[
+        "no extension", "directory", "without ./", "condition without ./", "node first", "versioned types first",
+        "null first", "typescript in a later condition", "nested later condition", "types names javascript",
+        "types names a stylesheet", "typescript index beside javascript", "typescript index beside a stylesheet",
+        "typesVersions", "types not scanned",
+    ],
+)  # fmt: skip
+def test_entry_typescript_may_read_elsewhere_stays_unresolved(manifest, files):
+    assert _built(manifest, files, tables={}) == _NOT_FOUND
+
+
+@pytest.mark.parametrize(
+    ("entry", "files", "expected"),
+    [("./e.ts", ["e.ts"], "e.ts"), ("./e", ["e.ts"], "e.ts"), ("./index.js", ["index.ts"], "index.ts")],
+    ids=["exact", "searched", "the index itself"],
+)
+def test_module_field_alone_leads_to_a_file_with_low_confidence(entry, files, expected):
+    """Owner ruling 2026-12-21: bundlers read ``module`` and TypeScript never does."""
+    assert _built({"module": entry}, files, tables={}) == (expected, "resolved", "low", "")
+
+
+@pytest.mark.parametrize("index", ["index.ts", "index.d.ts", "index.js"])
+def test_module_field_beside_an_index_file_is_not_followed(index):
+    """TypeScript takes that index, so the two disagree."""
+    assert _built({"module": "./e.ts"}, ["e.ts", index], tables={}) == _NOT_FOUND
+
+
+@pytest.mark.parametrize(
+    ("specifier", "file"),
+    [("./b.jsx", "ui/b.ts"), ("./b.jsx", "ui/b.d.ts"), ("./b.mjs", "ui/b.d.mts"), ("./b.cjs", "ui/b.d.cts")],
+)
+def test_typescript_file_beside_a_script_of_its_name_is_the_one_read(specifier, file):
+    script = "ui/" + specifier[2:]
+    context = build_context(["ui/a.ts", file, script], {})
+    assert resolve_specifier("ui/a.ts", specifier, context) == (file, "resolved", "high", "")
+
+
 # --- Subpaths of workspace packages (R22) ------------------------------------------
 
 _MAIN = {"main": "./src/index.ts"}
@@ -562,6 +653,7 @@ _MAIN = {"main": "./src/index.ts"}
         ("auth", {"exports": {"./auth": {"types": "./src/a.ts", "import": "./b.js"}}}, "src/a.ts", "high"),
         ("auth", {"exports": {"./auth": {"types": "./dist/auth.d.ts"}}}, "src/auth.ts", "low"),
         ("a/b", {"exports": {"./a/b": "./src/b.ts"}}, "src/b.ts", "high"),
+        ("auth", {"exports": {"./auth": {"import": "./src/i.ts", "types": "./src/a.ts"}}}, "src/i.ts", "high"),
     ],
 )  # fmt: skip
 def test_workspace_subpath_leads_to_a_file_of_the_package(subpath, manifest, file, confidence):
@@ -588,13 +680,15 @@ def test_workspace_subpath_leads_to_a_file_of_the_package(subpath, manifest, fil
         ("", _MAIN, ["index.ts"]),
         ("node_modules/y", _MAIN, ["node_modules/y.ts"]),
         ("auth", {"typesVersions": {"*": {"*": ["./src/*"]}}, **_MAIN}, ["auth.ts"]),
+        ("auth", {"exports": {"./auth": "./auth.ts", "import": "./i.ts"}}, ["auth.ts", "i.ts"]),
+        ("auth", {"exports": {"./auth": {"import": "./i.js", "default": "./d.ts"}}}, ["d.ts", "i.js"]),
         ("k1000", {"exports": {f"./k{index}": f"./k{index}.ts" for index in range(1001)}}, ["k1000.ts"]),
     ],
     ids=[
         "file not in exports", "exports is one file", "exports is conditions", "null", "outside the package",
         "target without ./", "key without ./", "target without extension", "target is a directory",
         "pattern", "star itself", "null exports", "javascript first", "climbs", "slash only", "node_modules",
-        "typesVersions", "too many exports",
+        "typesVersions", "subpaths and conditions mixed", "typescript in a later condition", "too many exports",
     ],
 )  # fmt: skip
 def test_workspace_subpath_that_is_not_certain_stays_unresolved(subpath, manifest, files):
@@ -780,6 +874,47 @@ def test_alias_to_the_package_itself_comes_before_its_later_targets():
     paths = {"@acme/core": ["../core", "../core/src/other.ts"]}
     assert _aliased("@acme/core", files, paths) == ("core/src/index.ts", "resolved", "high", "")
     assert _aliased("@acme/core", files[1:], paths) == _ALIAS
+
+
+@pytest.mark.parametrize(
+    ("manifest", "files", "expected"),
+    [
+        ({"exports": "./x.ts"}, ["core/x.ts"], ("core/x.ts", "resolved", "high", "")),
+        ({"exports": "./x.ts", "main": "./x"}, ["core/x.ts"], ("core/x.ts", "resolved", "high", "")),
+        ({"exports": "./x.ts", "main": "./y.ts"}, ["core/x.ts", "core/y.ts"], _ALIAS),
+        ({"exports": "./x.ts"}, ["core/index.ts", "core/x.ts"], _ALIAS),
+        ({"exports": "./x.ts"}, ["core/index.js", "core/x.ts"], _ALIAS),
+        ({"exports": "./x.ts", "typesVersions": {}}, ["core/x.ts"], _ALIAS),
+        ({"main": "./lib"}, ["core/lib.js", "core/lib/index.ts"], _ALIAS),
+        ({"module": "./x.ts"}, ["core/x.ts"], ("core/x.ts", "resolved", "low", "")),
+    ],
+    ids=[
+        "exports only", "main agrees", "main differs", "index", "javascript index", "typesVersions",
+        "javascript beside a directory", "module only",
+    ],
+)  # fmt: skip
+def test_alias_to_the_package_directory_ignores_its_exports(manifest, files, expected):
+    """TypeScript reads ``exports`` only for a package it finds by name."""
+    packages = {"ui": {}, "core": {"name": "@acme/core", **manifest}}
+    context = build_context(["ui/a.ts", *files], packages, {"ui": _table({"@acme/core": ["../core"]})})
+    assert resolve_specifier("ui/a.ts", "@acme/core", context) == expected
+
+
+@pytest.mark.parametrize("extra", [{}, {"exports": {".": {"import": "./dist/index.js"}}}], ids=["main", "exports too"])
+def test_alias_to_the_directory_of_a_built_package_leads_to_its_source(extra):
+    packages = {"ui": {}, "packages/core": {"name": "@acme/core", "main": "./dist/index.js", **extra}}
+    tables = {"ui": _table({"@acme/core": ["../packages/core"]}), "packages/core": _CORE_BUILD}
+    context = build_context(["ui/a.ts", "packages/core/src/index.ts"], packages, tables)
+    found = resolve_specifier("ui/a.ts", "@acme/core", context)
+    assert found == ("packages/core/src/index.ts", "resolved", "low", "")
+
+
+def test_alias_to_a_missing_ts_file_beside_its_declaration_is_not_the_package_entry():
+    files = ["core/src/main.ts", "core/src/index.d.ts"]
+    packages = {"ui": {}, "core": {"name": "@acme/core", "main": "./src/main.ts"}}
+    table = _table({"@acme/core": ["../core/src/index.ts"]})
+    context = build_context(["ui/a.ts", *files], packages, {"ui": table})
+    assert resolve_specifier("ui/a.ts", "@acme/core", context) == _ALIAS
 
 
 def test_alias_to_another_package_hides_what_comes_after_it():
