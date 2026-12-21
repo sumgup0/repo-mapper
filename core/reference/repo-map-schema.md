@@ -262,7 +262,9 @@ order; TypeScript keeps them in source order.
   bundler does and Node does not. Relative imports may cross from one package to
   another. An import of `./b` with both `b.js` (or `b.jsx`) and an index file in
   `b/` is `unresolved` with `high` confidence, because which one is meant depends
-  on the project's settings. `./b/` still leads to the index file.
+  on the project's settings. `./b/` still leads to the index file. A `#name` whose
+  target is such a path is `unresolved` in the same way, because bundlers take the
+  JavaScript file.
 - An import of one of this repository's own packages by its bare name follows
   that package's `exports["."]` (a string, or the first of its `types`, `import`
   and `default` conditions in the order the package writes them) to a scanned

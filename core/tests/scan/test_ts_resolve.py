@@ -148,6 +148,13 @@ def test_imports_target_found_only_by_searching_is_low_confidence(found):
     assert _imports("#lib/c", _LIB, [found]) == (found, "resolved", "low")
 
 
+@pytest.mark.parametrize("index", ["ui/src/lib/c/index.ts", "ui/src/lib/c/index.tsx", "ui/src/lib/c/index.d.ts"])
+@pytest.mark.parametrize("script", ["ui/src/lib/c.js", "ui/src/lib/c.jsx"])
+def test_javascript_file_hides_the_index_from_an_imports_target(script, index):
+    """A bundler that searches takes the script. TypeScript and Node find nothing."""
+    assert _imports("#lib/c", _LIB, [script, index]) == _UNRESOLVED
+
+
 def test_imports_target_can_be_an_external_package():
     assert _imports("#z", {"#z": "zod"}, []) == (None, "third_party", "high")
     assert _imports("#fs", {"#fs": "node:fs"}, []) == (None, "external", "high")

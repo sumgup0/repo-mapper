@@ -305,6 +305,12 @@ def _find_by_search(path: str, files: frozenset[str]) -> str | None:
     return _find_with_extension(path, files) or _find_index(path, files)
 
 
+def _names_script(path: str, files: frozenset[str]) -> bool:
+    """Whether a JavaScript file has this name without its extension. It comes
+    before the index file of a directory of the same name."""
+    return any(path + extension in files for extension in _JAVASCRIPT)
+
+
 def _resolve_relative(from_path: str, specifier: str, context: ResolveContext) -> Resolution:
     """R11, R13. A miss is a finding about the repository, so it is confident."""
     path = _join(posixpath.dirname(from_path), specifier)
@@ -317,7 +323,7 @@ def _resolve_relative(from_path: str, specifier: str, context: ResolveContext) -
         # TypeScript reads that package.json (types, main) before any index file.
         # Following it is phase B, so this is a package of the repository.
         return _UNRESOLVED_WORKSPACE
-    if not names_directory and any(path + extension in context.files for extension in _JAVASCRIPT):
+    if not names_directory and _names_script(path, context.files):
         # Node and TypeScript take the script before the directory, but with the
         # node10 setting TypeScript takes the index, so neither is drawn.
         return _UNRESOLVED
@@ -514,8 +520,11 @@ def _resolve_import_target(target: str, package_dir: str, context: ResolveContex
     if found:
         return Resolution(found, "resolved", "high")
     # Node would stop here. Bundlers go on to search, so the target is likely
-    # but not certain.
-    found = _find_by_search(path, context.files)
+    # but not certain. They take a script before the directory, and it is not
+    # followed here.
+    found = _find_with_extension(path, context.files)
+    if found is None and not _names_script(path, context.files):
+        found = _find_index(path, context.files)
     return Resolution(found, "resolved", "low") if found else _UNRESOLVED
 
 

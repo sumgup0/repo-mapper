@@ -345,7 +345,10 @@ declined, and a real parser removes it.
   `./` is relative to that `package.json` and must stay inside its directory. It
   is `resolved`/`high` when it names a scanned file exactly or through R11's
   `.js`-to-`.ts` mapping, and `resolved`/`low` when only R11's extension or index
-  search finds it, because Node itself does not search. A target without `./` is
+  search finds it, because Node itself does not search. As in R11, a scanned
+  `.js` or `.jsx` file of that name ends the search before the index files, and the
+  import is `unresolved`/`high` (owner, 2026-12-21): the bundlers that search take
+  that script, and TypeScript 6.0.3 finds nothing. A target without `./` is
   an external package and is classified by R12. A conditions object is resolved
   only when every branch leads to the same file. Anything else, including a
   `null` target, is `unresolved`/`high`.
