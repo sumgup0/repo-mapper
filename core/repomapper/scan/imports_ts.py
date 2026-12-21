@@ -156,13 +156,13 @@ def scan_typescript(root: StrPath, files: list[str], accelerator: TsAccelerator 
             )
 
     warnings.extend(
-        f"{config}: extends a config that was not scanned, so path aliases may be missing"
+        f"{config}: extends a config that was not followed, so path aliases may be missing"
         for config in sorted(incomplete_configs)
     )
     if reasons["workspace"] or reasons["alias"]:
         warnings.append(
-            f"typescript imports not resolved in this version: {reasons['workspace']} naming a package "
-            f"of this repository, {reasons['alias']} using a build-tool alias"
+            f"typescript imports left unresolved: {reasons['workspace']} naming a package "
+            f"of this repository, {reasons['alias']} using a path or build-tool alias"
         )
     edges.sort(key=lambda edge: (edge["from_path"], edge["raw_specifier"]))
     names, limit_warnings = _limit_exports(sorted(exports))

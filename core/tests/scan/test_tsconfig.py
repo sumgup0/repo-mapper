@@ -192,6 +192,12 @@ def test_own_base_url_replaces_one_that_cannot_be_followed(tmp_path):
     assert _load(tmp_path, files) == ({"ui": AliasTable({}, (), "ui/src", "ui/src", False)}, [])
 
 
+@pytest.mark.parametrize("extends", [["@x/base", "../plain.json"], ["../plain.json", "@x/base"]])
+def test_an_unscanned_base_counts_wherever_it_is_in_the_list(tmp_path, extends):
+    tables, _warnings = _load(tmp_path, {"plain.json": _config(), "ui/tsconfig.json": _config(extends)})
+    assert tables["ui"].incomplete is True
+
+
 def test_an_unscanned_base_may_hold_the_rules_a_base_url_is_for(tmp_path):
     tables, _warnings = _load(tmp_path, {"tsconfig.json": _config("@acme/cfg/base.json", baseUrl="./src")})
     assert tables[""] == AliasTable({}, (), "src", "src", True)

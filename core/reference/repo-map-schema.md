@@ -283,8 +283,9 @@ order; TypeScript keeps them in source order.
   Warnings name a config that could not be read (`<path>: could not be read, path
   aliases in it not resolved`), has too many or too long aliases, has a `baseUrl`
   that cannot be followed, or extends itself or too many configs. One that extends
-  a config outside the scan, such as an npm package, is named only when it has no
-  `paths` of its own and an import under it stayed unresolved.
+  a config that was not followed, because it is not in the scan or is named by its
+  package, is named only when it has no `paths` of its own and an import under it
+  stayed unresolved.
 - `unresolved` with `low` confidence is **not** the alarming kind. It is an import
   of one of this repository's own packages that could not be followed that way (a
   subpath such as `@acme/core/auth`, an entry that is not a scanned file, `exports`

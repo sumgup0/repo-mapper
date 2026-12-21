@@ -298,8 +298,8 @@ established from the scan, say that instead of inventing one.
 
 ### Known limitations (ANCHOR)
 
-Unresolved edges, dynamic imports, DI wiring, barrel re-exports, path aliases,
-languages whose imports were never extracted (see `warnings[]`), and anything the scanner
+Unresolved edges, dynamic imports, DI wiring, barrel re-exports, path aliases left
+`unresolved`, languages whose imports were never extracted (see `warnings[]`), and anything the scanner
 skipped.
 
 ### Trust contract (ANCHOR)

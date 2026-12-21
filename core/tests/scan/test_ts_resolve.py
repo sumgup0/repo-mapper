@@ -484,10 +484,12 @@ def _aliased(specifier, files, paths=None, *, base_url=None, from_path="ui/src/a
         ("@/x", ["ui/src/x.ts"], {"@/*": ["./src/*", "./src/x"]}, "ui/src/x.ts"),
         ("#/x", ["ui/src/x.ts"], {"#/*": ["./src/*"]}, "ui/src/x.ts"),
         ("@/x.gen", ["ui/out/x.ts"], {"@/*.gen": ["./out/*"]}, "ui/out/x.ts"),
+        ("@/x", ["ui/x/*.ts", "ui/x/x.ts"], {"@/*": ["./*/*"]}, "ui/x/*.ts"),
     ],
     ids=[
         "under the target", "js extension", "index file", "not typescript", "longest text first", "exact name first",
         "workspace subpath", "second target", "two targets one file", "hash name", "text after the star",
+        "only the first star",
     ],
 )  # fmt: skip
 def test_alias_leads_to_a_scanned_file_with_low_confidence(specifier, files, paths, expected):

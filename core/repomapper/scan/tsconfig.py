@@ -205,7 +205,8 @@ class _Reader:
 
     def _scanned(self, directory: str, extends: str) -> str | None:
         """The scanned file an ``extends`` entry names, or ``None``. A package
-        name leads into ``node_modules``, which is never scanned."""
+        name is not followed: it leads into ``node_modules``, which is never
+        scanned, or to a workspace package, which this version does not look up."""
         if not extends.startswith(("./", "../")):
             return None
         path = _join(directory, extends)
