@@ -18,6 +18,46 @@ the reusable seam and tree-sitter is only the specifier source.
 
 ---
 
+## Third amendment, 2026-12-21
+
+**R14 follows TypeScript's order.** A comparison of random packages with TypeScript
+6.0.3 found edges for a package's plain name that TypeScript does not draw. R14 is
+updated in place with these rulings, which replace parts of the 2026-12-18 ones:
+
+- **Conditions are tried in the order the package writes them**, not in the fixed
+  order `types`, `import`, `default`. When `node` or a versioned `types@...` comes
+  first, nothing is drawn: whether it applies depends on settings.
+- **A target of `exports` is taken as written.** It must start with `./`, and no
+  extension or `index` is added, as R22 already had it.
+- **Without `exports` the order is `typings`, `types`, `main`, `module`.** It was
+  `types`, `module`, `main`. TypeScript never reads `module`, but bundlers do, so
+  a package that has only that field keeps an edge, at `low`, unless its directory
+  has an index file that TypeScript would take instead. A package with
+  `typesVersions` and no `exports` is not followed.
+- **TypeScript looks for a TypeScript file everywhere before it takes any other.**
+  An entry that leads to a JavaScript file is therefore not followed when a later
+  condition leads to a TypeScript file, when the package directory has a TypeScript
+  index file (without `exports`), or when `typings` or `types` names it.
+- **An alias to a package's directory does not read its `exports`** (R15), because
+  TypeScript does not. The edge is drawn when the other fields, or the index file,
+  lead to the same file, and when the directory has neither.
+- **R11's mapping covers every file TypeScript tries:** `.jsx` also as `.ts` and
+  `.d.ts`, `.mjs` as `.d.mts`, `.cjs` as `.d.cts`.
+- **One deliberate difference stays:** an entry that names a stylesheet or another
+  file that is not a script is still drawn, as it is for a relative import.
+
+Measured on 120,000 generated imports, about 67,000 of them of a plain name without
+an alias. The generator makes unusual packages on purpose, so the rates say nothing
+about real ones. Edges that TypeScript does not draw, plain names with and without
+an alias: none are left except for `module` alone and for stylesheets.
+
+Not covered: `require` for an import from a CommonJS file, and the entry
+`index.ts` of a package whose fields name nothing.
+
+Approaches considered: dropping `module` altogether (stricter, but bundlers do read
+it and nothing in the package contradicts it), and drawing nothing whenever
+`module` and `main` differ (loses the edge TypeScript is sure of).
+
 ## Second amendment, 2026-12-21
 
 **R21 and R22 approved.** After R15 the acceptance workspace has 180 unresolved
@@ -103,7 +143,8 @@ Key Decisions). Reading the config is the only one backed by parsed evidence.
   without `./` is relative to the package; an entry found only by adding an
   extension or `index` is `resolved`/`low`, as in R18; a name two scanned
   packages share is not resolved; an entry naming unscanned build output is not
-  traced to its source.
+  traced to its source. (The order of conditions, and adding an extension to a
+  target of `exports`, were changed by the third amendment of 2026-12-21.)
 
 ## Amendments, 2026-12-17
 
@@ -279,7 +320,8 @@ declined, and a real parser removes it.
   file list: the exact path when it names a scanned file; then `<spec>.ts`,
   `.tsx`, `.d.ts`; then `<spec>/index.ts`, `index.tsx`, `index.d.ts`. A written
   `.js`/`.jsx`/`.mjs`/`.cjs` extension is also tried as its `.ts`/`.tsx`/`.mts`/
-  `.cts` sibling (TS ESM convention) before the literal `.js` file. First hit
+  `.cts` sibling (TS ESM convention), or its declaration file, before the literal
+  `.js` file. First hit
   in that order is `resolved`/`high`. No hit is `unresolved`/`high` - a relative
   path that names nothing in the repo is a genuine finding, never `external`.
 - R12. Bare specifiers are classified, never resolved to a file, in phase A:
@@ -325,10 +367,14 @@ declined, and a real parser removes it.
 
 - R14. Workspace package resolution: a bare specifier equal to the `name` of a
   scanned `package.json` resolves to that package's entry file when the entry
-  (`exports["."]` string or its `types`/`import`/`default` string, else `types`,
-  `module`, `main`) names a scanned file, applying R11's extension mapping.
-  `resolved`/`high`. An entry that names no scanned file goes on to R21, and a
-  subpath to R22.
+  names a scanned file, applying R11's extension mapping: `resolved`/`high`. The
+  entry is `exports["."]`, a string or the first of its `types`, `import` and
+  `default` conditions as written; without `exports`, the first of `typings`,
+  `types`, `main` and `module` that names something. Found only by adding an
+  extension or `index`, which a target of `exports` never gets, or through `module`,
+  it is `low`. Nothing is drawn when TypeScript would take another file (third
+  amendment of 2026-12-21). An entry that names no scanned file goes on to R21, and
+  a subpath to R22.
 - R15. `tsconfig.json` `paths`/`baseUrl` resolution: for each importing file the
   nearest ancestor `tsconfig.json` supplies alias rules, following `extends` (a
   string or a list) through scanned files. Comments and trailing commas are

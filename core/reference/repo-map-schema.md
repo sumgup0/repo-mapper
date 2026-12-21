@@ -262,11 +262,18 @@ order; TypeScript keeps them in source order.
   bundler does and Node does not. Relative imports may cross from one package to
   another.
 - An import of one of this repository's own packages by its bare name follows
-  that package's `exports["."]` (a string, or its first `types`, `import` or
-  `default` condition), else its first `types`, `module` or `main`, to a scanned
-  file. It is `resolved` with `high` confidence when the entry names the file
-  outright or through the `.js`-to-`.ts` mapping, and `low` when only an added
-  extension or `index` file finds it.
+  that package's `exports["."]` (a string, or the first of its `types`, `import`
+  and `default` conditions in the order the package writes them) to a scanned
+  file, and without `exports` the first of `typings`, `types`, `main` and `module`.
+  It is `resolved` with `high` confidence when the entry names the file outright or
+  through the `.js`-to-`.ts` mapping, and `low` when only an added extension or
+  `index` file finds it, which `exports` does not allow. A package that has only
+  `module` gives a `low` edge, because bundlers read that field and TypeScript does
+  not.
+- It is `unresolved` when TypeScript would take another file: the entry is not a
+  TypeScript file, and `types` or `typings` names it, a later condition leads to a
+  TypeScript one, or the package has a TypeScript index file and no `exports`; or
+  only `module` names it and the package has any index file.
 - An import below that name, such as `@acme/core/auth`, leads to the file
   `exports` lists for `./auth`, or, when the package has no `exports`, to that
   file of the package, with the same confidence. A name `exports` does not list
@@ -278,11 +285,12 @@ order; TypeScript keeps them in source order.
   edge is **always** `low`, because another tool may do the build. Without both
   directories it is not traced: `dist` is never taken to mean `src`.
 - Not followed for a package's own names: `exports` entries with a `*` or with
-  conditions inside conditions (`{"import": {"types": ...}}`), a path that both a
+  conditions inside conditions (`{"import": {"types": ...}}`), ones where `node` or
+  `types@...` comes first, a path that both a
   JavaScript file and a directory answer to, output
   directories set only in a build tool's config or in another file, such as
-  `tsconfig.build.json`, subpaths of a package that has `typesVersions` and no
-  `exports`, sources in JavaScript, and a `.mjs` output whose source is not `.mts`.
+  `tsconfig.build.json`, a package that has `typesVersions` and no `exports`,
+  sources in JavaScript, and a `.mjs` output whose source is not `.mts`.
 - An import that uses a path alias, such as `@/lib/x`, follows the nearest
   `tsconfig.json` above the importing file: the rule in its `paths` that matches,
   or its `baseUrl` when none does, both inherited through `extends`. It is
