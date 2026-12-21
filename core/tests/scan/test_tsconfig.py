@@ -124,11 +124,15 @@ def test_base_url_is_inherited_apart_from_paths(tmp_path):
     assert _load(tmp_path, files) == ({"ui": AliasTable({}, (("@/", "", ("x/*",)),), "src", "src", False)}, [])
 
 
-def test_target_that_is_not_relative_needs_a_base_url(tmp_path):
-    """TypeScript refuses it too."""
-    paths = {"@/*": ["src/*", "./lib/*"], "x": ["src/x"]}
+@pytest.mark.parametrize(
+    "target", ["src/*", "${configDir}/src/*", "/src/*"], ids=["not relative", "configDir", "absolute"]
+)
+def test_a_target_that_cannot_be_followed_takes_its_whole_rule_with_it(tmp_path, target):
+    """It may be where the import leads, so a later target proves nothing. The
+    first kind needs a ``baseUrl``; TypeScript refuses it too."""
+    paths = {"@/*": [target, "./lib/*"], "x": ["./x"]}
     tables, _warnings = _load(tmp_path, {"tsconfig.json": _config(paths=paths)})
-    assert tables[""] == AliasTable({"x": ()}, (("@/", "", ("./lib/*",)),), "", None, False)
+    assert tables[""] == AliasTable({"x": ("./x",)}, (("@/", "", ()),), "", None, False)
 
 
 def test_patterns_are_ordered_as_typescript_tries_them(tmp_path):
@@ -142,15 +146,55 @@ def test_patterns_are_ordered_as_typescript_tries_them(tmp_path):
 
 
 def test_rules_that_cannot_be_followed_are_ignored_and_the_rest_kept(tmp_path):
-    paths = {"*/*": ["./x/*"], "a": "./a", "b": [3, None, "${configDir}/b", "", "./b"], "@/*": ["./src/*"]}
+    paths = {"*/*": ["./x/*"], "a": "./a", "b": [3, None, "", "./b"], "@/*": ["./src/*"]}
     tables, warnings = _load(tmp_path, {"tsconfig.json": _config(paths=paths)})
     assert tables[""] == AliasTable({"b": ("./b",)}, _AT, "", None, False)
     assert warnings == []
 
 
-@pytest.mark.parametrize("options", [{"paths": []}, {"baseUrl": 3}, {"baseUrl": "/abs"}, {"baseUrl": "${configDir}"}])
-def test_options_of_the_wrong_kind_are_as_good_as_missing(tmp_path, options):
-    assert _load(tmp_path, {"tsconfig.json": _config(**options)}) == ({"": _EMPTY}, [])
+@pytest.mark.parametrize("value", [None, [], 3])
+def test_paths_that_are_not_rules_still_replace_the_inherited_ones(tmp_path, value):
+    files = {"base.json": _config(paths={"@/*": ["./*"]}), "ui/tsconfig.json": _config("../base.json", paths=value)}
+    assert _load(tmp_path, files) == ({"ui": _EMPTY}, [])
+
+
+@pytest.mark.parametrize("value", [None, 3])
+def test_a_base_url_that_is_not_text_unsets_the_inherited_one(tmp_path, value):
+    own = _config("../base.json", baseUrl=value, paths={"@/*": ["./*"]})
+    files = {
+        "base.json": _config(baseUrl="."),
+        "ui/tsconfig.json": own,
+        "b/tsconfig.json": _config("../base.json", baseUrl=value),
+    }
+    rules = AliasTable({}, (("@/", "", ("./*",)),), "ui", None, False)
+    assert _load(tmp_path, files) == ({"b": _EMPTY, "ui": rules}, [])
+
+
+@pytest.mark.parametrize(
+    "value", ["${configDir}/src", "/src", "s" * (tsconfig._MAX_TEXT + 1)], ids=["configDir", "absolute", "long"]
+)
+@pytest.mark.parametrize("inherited", [False, True], ids=["own", "inherited"])
+def test_a_base_url_that_cannot_be_followed_leaves_no_aliases_and_is_stated(tmp_path, value, inherited):
+    """Targets depend on it, so any other directory would be a guess."""
+    options = {"baseUrl": value, "paths": {"@/*": ["./*"]}}
+    files = {
+        "base.json": _config(baseUrl=".", paths={"~/*": ["./*"]}),
+        "ui/tsconfig.json": _config("../base.json", **options),
+    }
+    if inherited:
+        files = {"base.json": _config(**options), "ui/tsconfig.json": _config("../base.json")}
+    message = "ui/tsconfig.json: its baseUrl is absolute, too long or uses ${configDir}, path aliases not resolved"
+    assert _load(tmp_path, files) == ({"ui": _EMPTY}, [message])
+
+
+def test_own_base_url_replaces_one_that_cannot_be_followed(tmp_path):
+    files = {"base.json": _config(baseUrl="${configDir}"), "ui/tsconfig.json": _config("../base.json", baseUrl="./src")}
+    assert _load(tmp_path, files) == ({"ui": AliasTable({}, (), "ui/src", "ui/src", False)}, [])
+
+
+def test_an_unscanned_base_may_hold_the_rules_a_base_url_is_for(tmp_path):
+    tables, _warnings = _load(tmp_path, {"tsconfig.json": _config("@acme/cfg/base.json", baseUrl="./src")})
+    assert tables[""] == AliasTable({}, (), "src", "src", True)
 
 
 def test_an_unscanned_base_matters_only_when_no_aliases_were_found(tmp_path):
@@ -229,7 +273,7 @@ def test_the_whole_scan_has_a_limit_too(tmp_path, monkeypatch):
 
 def test_configs_that_inherit_the_same_rules_share_them(tmp_path):
     """Or thousands of small configs could multiply one large one in memory."""
-    files = {"base.json": _config(paths={"@/*": ["./src/*", "dropped/*"], "x": ["./x"]})}
+    files = {"base.json": _config(paths={"@/*": ["./src/*"], "x": ["./x"], "y": ["not/relative"]})}
     files |= {f"{name}/tsconfig.json": _config("../base.json") for name in "ab"}
     tables, _warnings = _load(tmp_path, files)
     assert tables["a"].patterns == _AT

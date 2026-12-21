@@ -41,6 +41,15 @@ edges to 1,765. R15 is updated in place with these rulings:
   not when a matching rule finds no file. TypeScript stops at the rule, so the
   first wording would have drawn false edges. A comparison of random projects
   with TypeScript 6.0.3 showed it.
+- **Added after review:** an import that R14 already resolves keeps that result
+  when the alias leads to the same file, since `package.json` proves the edge by
+  itself. A `baseUrl` or target that is declared but cannot be followed
+  (`${configDir}`, absolute, too long) is not treated as missing: the config, or
+  the rule, then gives no edges. A JavaScript file that TypeScript would take
+  first hides what comes after it.
+- **Accepted limit:** a rule whose first target names a `.ts` file that does not
+  exist, beside a `.js` file of the same name, and whose second target does exist,
+  leads to the second here and to the `.js` file in TypeScript.
 - **Two deliberate differences from TypeScript.** Node built-ins and names with a
   scheme (`node:fs`) are never aliases, because the runtime ignores the config.
   When the targets of one rule lead to more than one scanned file nothing is
@@ -49,7 +58,8 @@ edges to 1,765. R15 is updated in place with these rulings:
 
 Not covered, and listed as limits in the docs: aliases defined only in a bundler
 config, which is code and not data; `paths` reached only through project
-`references`; `${configDir}` targets; `rootDirs`; JavaScript files.
+`references`; `${configDir}` in targets or `baseUrl`; `rootDirs`; JavaScript
+files.
 
 Approaches considered: assuming that `@/` means `src/` (a guess, against the
 under-draw rule) and running TypeScript as the resolver (already rejected under
@@ -298,7 +308,8 @@ declined, and a real parser removes it.
   accepted. A bare specifier is matched as TypeScript does (amendment of
   2026-12-21) and, if no rule matches, looked up under `baseUrl`. When it
   leads to exactly one scanned file, via R11's probe order, the edge is
-  `resolved` at `low` confidence (dashed); promotion to `high` requires measured
+  `resolved` at `low` confidence (dashed), unless R14 gives the same file, whose
+  confidence then stands; promotion to `high` requires measured
   evidence on real repos. More than one file, or a rule that leads to none, is
   `unresolved`/`low` and counted by R19's warning. A `#name` import tries R18
   first. A config that cannot be read, exceeds the limits, or extends itself

@@ -32,6 +32,7 @@ _MAX_RULES_PER_SCAN = 20_000
 _UNREAD = "could not be read, path aliases in it not resolved"
 _OVER_LIMIT = "too many or too long path aliases to follow, none of them resolved"
 _BAD_CHAIN = "extends itself or too many configs, path aliases not resolved"
+_BAD_BASE_URL = "its baseUrl is absolute, too long or uses ${configDir}, path aliases not resolved"
 
 # A whole string, kept as it is, or the thing to remove. Strings come first
 # because "@/*", the alias this module exists to read, holds a comment opener.
@@ -56,19 +57,26 @@ class _Rules(NamedTuple):
     patterns: tuple[tuple[str, str, tuple[str, ...]], ...]
 
 
+class _BaseUrl(NamedTuple):
+    """A declared ``baseUrl``, which replaces an inherited one whatever it holds."""
+
+    directory: str | None = None  # from the repository root; None when it unsets the option
+    followed: bool = True  # False when it names a directory this version cannot tell
+
+
 class _Config(NamedTuple):
     """What one file itself declares. Never the parsed file, which can be large."""
 
     extends: tuple[str | None, ...] = ()  # scanned files, or None for one that is not scanned
-    base_url: str | None = None  # from the repository root
-    rules: _Rules | None = None  # None when the file has no ``paths``
+    base_url: _BaseUrl | None = None  # None when the file does not have the option
+    rules: _Rules | None = None  # None when the file does not have ``paths``
 
 
 class _Effective(NamedTuple):
     """What a file ends up with, its rules as the file that declares them."""
 
     rules_from: str | None = None
-    base_url: str | None = None
+    base_url: _BaseUrl | None = None
     incomplete: bool = False
 
 
@@ -92,15 +100,21 @@ def load_alias_tables(root: Path, files: list[str]) -> tuple[dict[str, AliasTabl
         except _ChainError:
             reader.warnings.append(f"{path}: {_BAD_CHAIN}")
             found = _Effective()
+        if found.base_url is not None and not found.base_url.followed:
+            # The targets depend on it, so any other directory would be a guess.
+            reader.warnings.append(f"{path}: {_BAD_BASE_URL}")
+            found = _Effective()
         tables[posixpath.dirname(path)] = reader.table(found)
     return tables, reader.warnings
 
 
 def _relative_only(rules: _Rules) -> _Rules:
-    """Drop the targets TypeScript refuses when there is no ``baseUrl``."""
+    """Empty the rules with a target TypeScript refuses when there is no
+    ``baseUrl``. The refused one may be where the import leads, so the other
+    targets of its rule prove nothing."""
 
     def keep(targets: tuple[str, ...]) -> tuple[str, ...]:
-        return tuple(target for target in targets if target.startswith(("./", "../")))
+        return targets if all(target.startswith(("./", "../")) for target in targets) else ()
 
     return _Rules(
         {name: keep(targets) for name, targets in rules.exact.items()},
@@ -122,10 +136,10 @@ class _Reader:
         self.relative_rules: dict[str, _Rules] = {}
 
     def table(self, found: _Effective) -> AliasTable:
-        base_url = found.base_url
+        base_url = found.base_url.directory if found.base_url is not None else None
         rules = self.config(found.rules_from).rules if found.rules_from is not None else None
         if found.rules_from is None or rules is None or not (rules.exact or rules.patterns):
-            incomplete = found.incomplete and found.rules_from is None and base_url is None
+            incomplete = found.incomplete and found.rules_from is None
             return AliasTable({}, (), base_url or "", base_url, incomplete)
         if base_url is not None:
             return AliasTable(rules.exact, rules.patterns, base_url, base_url, False)
@@ -177,22 +191,17 @@ class _Reader:
         options = data.get("compilerOptions")
         options = options if isinstance(options, dict) else {}
         rules = None
-        if isinstance(options.get("paths"), dict):
-            rules = _index_paths(options["paths"])
+        if "paths" in options:
+            # Anything but an object holds no rule, and still replaces the inherited ones.
+            rules = _index_paths(options["paths"] if isinstance(options["paths"], dict) else {})
             size = 0 if rules is None else _size(rules)
             if rules is None or self.rules_kept + size > _MAX_RULES_PER_SCAN:
                 self.warnings.append(f"{path}: {_OVER_LIMIT}")
                 rules = _Rules({}, ())
             else:
                 self.rules_kept += size
-        base_url = options.get("baseUrl")
-        if not isinstance(base_url, str) or len(base_url) > _MAX_TEXT or base_url.startswith(("/", "${")):
-            base_url = None
-        return _Config(
-            tuple(self._scanned(directory, base) for base in bases),
-            None if base_url is None else _join(directory, base_url),
-            rules,
-        )
+        base_url = _read_base_url(directory, options["baseUrl"]) if "baseUrl" in options else None
+        return _Config(tuple(self._scanned(directory, base) for base in bases), base_url, rules)
 
     def _scanned(self, directory: str, extends: str) -> str | None:
         """The scanned file an ``extends`` entry names, or ``None``. A package
@@ -201,6 +210,16 @@ class _Reader:
             return None
         path = _join(directory, extends)
         return next((candidate for candidate in (path, path + ".json") if candidate in self.files), None)
+
+
+def _read_base_url(directory: str, value: Any) -> _BaseUrl:
+    """``null`` unsets the option, and TypeScript reads a value of the wrong
+    kind the same way."""
+    if not isinstance(value, str):
+        return _BaseUrl()
+    if len(value) > _MAX_TEXT or value.startswith(("/", "${")):
+        return _BaseUrl(followed=False)
+    return _BaseUrl(_join(directory, value))
 
 
 def _load_object(path: Path) -> dict[str, Any] | None:
@@ -233,9 +252,11 @@ def _index_paths(paths: dict[str, Any]) -> _Rules | None:
         targets = tuple(target for target in value if isinstance(target, str) and target)
         if any(len(target) > _MAX_TEXT for target in targets):
             return None
-        # ${configDir} names the directory of the config being used, which this
-        # version does not follow.
-        targets = tuple(target for target in targets if not target.startswith("${"))
+        # ${configDir} is the directory of the config being used, which this version
+        # does not follow. It may be where the import leads, as may an absolute
+        # path, so the other targets of the rule then prove nothing.
+        if any(target.startswith(("${", "/")) for target in targets):
+            targets = ()
         if "*" in name:
             before, after = name.split("*")
             patterns.append((before, after, targets))

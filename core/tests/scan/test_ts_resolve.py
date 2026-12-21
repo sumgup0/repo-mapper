@@ -518,6 +518,46 @@ def test_catch_all_rule_that_leads_nowhere_changes_nothing(specifier, expected):
     assert _aliased(specifier, [], {"*": ["./types/*"]}) == expected
 
 
+@pytest.mark.parametrize(
+    "paths",
+    [{"@acme/core": ["../core/src/index.ts"]}, {"@acme/*": ["../*/src"]}, {"@acme/*": ["../*/src", "../*/dist"]}],
+    ids=["exact", "pattern", "source and build output"],
+)
+def test_alias_that_agrees_with_a_package_entry_does_not_weaken_it(paths):
+    """package.json proves the edge by itself, so it stays as certain as it was."""
+    files = ["core/src/index.ts", "core/dist/index.d.ts"]
+    assert _aliased("@acme/core", files, paths) == ("core/src/index.ts", "resolved", "high", "")
+
+
+def test_alias_that_disagrees_with_a_package_entry_is_followed():
+    files = ["core/src/index.ts", "core/next/index.ts"]
+    result = _aliased("@acme/core", files, {"@acme/core": ["../core/next"]})
+    assert result == ("core/next/index.ts", "resolved", "low", "")
+
+
+@pytest.mark.parametrize("first", ["ui/a/x.js", "ui/a/x.jsx", "ui/a/x/index.js"])
+def test_javascript_file_in_an_earlier_target_hides_the_later_ones(first):
+    """With allowJs it is where the import leads. Javascript is not followed here."""
+    paths = {"@/*": ["./a/*", "./b/*"]}
+    assert _aliased("@/x", [first, "ui/b/x.ts"], paths) == _ALIAS
+    assert _aliased("@/x", ["ui/a/x.ts", first.replace("/a/", "/b/")], paths) == ("ui/a/x.ts", "resolved", "low", "")
+
+
+@pytest.mark.parametrize("script", ["ui/src/x.js", "ui/src/x.jsx"])
+def test_javascript_file_hides_the_index_of_a_directory_of_the_same_name(script):
+    """TypeScript takes the file. Without it the index is the answer."""
+    assert _aliased("@/x", [script, "ui/src/x/index.ts"]) == _ALIAS
+    assert _aliased("@/x", ["ui/src/x/index.ts"]) == ("ui/src/x/index.ts", "resolved", "low", "")
+
+
+def test_target_written_with_an_extension_names_that_very_file():
+    """An import of x.js finds x.ts, but a rule that says x.js means x.js."""
+    files = ["ui/src/x.js", "ui/src/x.ts"]
+    assert _aliased("@/x", files, {"@/*": ["./src/*.js"]}) == ("ui/src/x.js", "resolved", "low", "")
+    assert _aliased("@/x.js", files) == ("ui/src/x.ts", "resolved", "low", "")
+    assert _aliased("@/x", files[1:], {"@/*": ["./src/*.js"]}) == ("ui/src/x.ts", "resolved", "low", "")
+
+
 def test_rule_for_a_whole_package_leaves_it_to_the_package_entry():
     """TypeScript reads that package.json too, and R14 already follows it."""
     result = _aliased("@acme/core", ["core/src/index.ts", "core/index.ts"], {"@acme/core": ["../core"]})
