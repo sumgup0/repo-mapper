@@ -109,7 +109,10 @@ job: never copy a secret value from a file you read. Secrets are reported as
 Two tiers, deliberately asymmetric to balance precision against recall:
 
 - **Tier (a) - high-precision patterns, applied globally.** Recognizable vendor
-  formats: AWS `AKIA...`, GitHub `ghp_...`, Slack `xox[baprs]-...`, JWTs, and
+  formats: AWS (`AKIA...`, `ASIA...`), GitHub (`ghp_...`, `github_pat_...`,
+  `gho_...`, `ghu_...`, `ghs_...`, `ghr_...`), Google (`AIza...`), OpenAI, Anthropic
+  and OpenRouter (`sk-...`), Hugging Face (`hf_...`), Slack `xox[baprs]-...`, JWTs,
+  database URLs that contain a password, and
   `-----BEGIN ... PRIVATE KEY-----` blocks. Near-zero false-positive rate, so
   they run over all scanned text.
 - **Tier (b) - the fuzzy high-entropy heuristic (20+ chars), applied narrowly.**
@@ -129,7 +132,8 @@ Summarize configuration as **keys, not values**, always.
 catch recognizable vendor-format secrets and suspicious-key-named config-line
 values. They do **not** catch a generic, unprefixed high-entropy secret embedded
 outside a `KEY=VALUE`-shaped line - for example `os.environ["X"] = "..."` in
-Python source, a JSON-quoted value, or a shell `export` line. Widening tier (b)
+Python source, a JSON-quoted value, or a shell `export` line. Nor do they recognize every
+vendor: Stripe, GitLab, npm, PyPI, Telegram and SendGrid tokens are not covered. Widening tier (b)
 to arbitrary source text would reopen the over-redaction problem it was narrowed
 to avoid. State this boundary in the guide's trust contract rather than implying
 full coverage; flag it explicitly for repositories with unconventional secret
