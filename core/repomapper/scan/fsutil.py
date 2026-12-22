@@ -19,7 +19,7 @@ StrPath = Union[str, "os.PathLike[str]"]
 # blob cannot blow up memory or dominate runtime.
 MAX_READ_BYTES = 2 * 1024 * 1024  # 2 MB
 
-# Upper bound on import edges kept from any single file, Python or TypeScript.
+# Upper bound on import edges kept from any single file, in any language.
 # Measured 2026-12-17 over about 15,600 real files (the Python 3.14 standard
 # library and two large site-packages trees, sympy, numpy and torch among them):
 # the most any file produced was 1,283. A hostile file of 200,000 "import a"

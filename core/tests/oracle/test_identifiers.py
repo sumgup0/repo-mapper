@@ -356,3 +356,10 @@ def test_scan_citations_are_a_channel_of_their_own():
     assert claims.scan_fields == ["detail.files", "summary.stub_count"]
     assert claims.citations == ["core/a.py"]
     assert claims.hard == ["core/a.py"]
+
+
+def test_every_extension_the_scanner_calls_code_looks_like_a_file():
+    from repomapper.oracle.identifiers import _CODE_EXTENSIONS
+    from repomapper.scan.languages import EXT_LANG
+
+    assert set(EXT_LANG) == _CODE_EXTENSIONS

@@ -178,7 +178,7 @@
         },
         "import_edges": {
           "type": "array",
-          "description": "Resolved import graph for Python, and for TypeScript when tool_versions has tree_sitter, plus external/third-party/unresolved edges. ITEM SHAPE DEPENDS ON truncation_applied (see that property): full per-edge {from_path, to_path, raw_specifier, lang, resolution, confidence} when truncation_applied is false; collapsed per-module aggregate {from_module, to_module, count} when true. This is a deliberate, reviewed design choice -- aggregate counts assert nothing about which specific edges 'mattered', which is more honest under the project's under-draw/anti-hallucination principle than dropping specific edges would be. This schema permissively accepts either shape via oneOf, since draft-07 cannot reference the sibling truncation_applied field to make this conditional precise -- repomapper.scan.validate.validate() enforces the real, branched requirement.",
+          "description": "Resolved import graph for Python, and for TypeScript and JavaScript when tool_versions has tree_sitter, plus external/third-party/unresolved edges. ITEM SHAPE DEPENDS ON truncation_applied (see that property): full per-edge {from_path, to_path, raw_specifier, lang, resolution, confidence} when truncation_applied is false; collapsed per-module aggregate {from_module, to_module, count} when true. This is a deliberate, reviewed design choice -- aggregate counts assert nothing about which specific edges 'mattered', which is more honest under the project's under-draw/anti-hallucination principle than dropping specific edges would be. This schema permissively accepts either shape via oneOf, since draft-07 cannot reference the sibling truncation_applied field to make this conditional precise -- repomapper.scan.validate.validate() enforces the real, branched requirement.",
           "items": {
             "oneOf": [
               {
@@ -283,7 +283,7 @@
         },
         "exports": {
           "type": "array",
-          "description": "Sorted, unique names that the top-level export statements of scanned TypeScript files give them (TypeScript only today, and only when tool_versions has tree_sitter). No file paths. Names quiet the oracle's prose advisories only; they never satisfy a citation or a diagram node. Added in schema 1.3 and deliberately absent from 'required', because maps saved by earlier versions are still accepted. Never pruned; capped at 1000 names per file, 5000 names and 100000 characters per scan, with a warning in warnings[]. validate() also enforces that every name is a plain identifier, which this schema cannot express.",
+          "description": "Sorted, unique names that the top-level export statements of scanned TypeScript and JavaScript files give them (those two languages only today, and only when tool_versions has tree_sitter). No file paths. Names quiet the oracle's prose advisories only; they never satisfy a citation or a diagram node. Added in schema 1.3 and deliberately absent from 'required', because maps saved by earlier versions are still accepted. Never pruned; capped at 1000 names per file, 5000 names and 100000 characters per scan, with a warning in warnings[]. validate() also enforces that every name is a plain identifier, which this schema cannot express.",
           "items": { "type": "string" },
           "uniqueItems": true
         },

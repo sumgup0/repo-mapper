@@ -24,7 +24,7 @@ from repomapper.scan.ts_accelerator import Extraction, ExtractionFailed, TsAccel
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "build_repo_map.py"
 _GENERIC = (
     "cross-language import resolution not implemented: import edges come only from Python, "
-    "and from TypeScript when its optional parser runs"
+    "and from TypeScript and JavaScript when their optional parser runs"
 )
 _COMPONENTS = "imports inside single-file components (.svelte, .vue, .astro) not extracted"
 _HAS_ACCELERATOR = detect_ts_accelerator()[0] is not None
@@ -202,7 +202,7 @@ def test_file_cut_off_at_the_read_limit_is_stated(tmp_path, monkeypatch):
     assert warnings == ["a.ts: typescript parse errors, imports after the first one were left out"]
 
 
-def test_only_tsx_files_use_the_tsx_grammar(tmp_path):
+def test_only_tsx_and_javascript_files_use_the_tsx_grammar(tmp_path):
     seen = {}
 
     def extract(source, is_tsx):
@@ -210,7 +210,7 @@ def test_only_tsx_files_use_the_tsx_grammar(tmp_path):
         return Extraction([], 0, False)
 
     _detail(tmp_path, {"a.ts": "1", "b.tsx": "2", "c.d.ts": "3", "d.js": "4"}, TsAccelerator({}, extract))
-    assert seen == {b"1": False, b"2": True, b"3": False}
+    assert seen == {b"1": False, b"2": True, b"3": False, b"4": True}
 
 
 def test_generic_warning_stays_for_other_languages_only(tmp_path):
@@ -602,3 +602,93 @@ def test_unreadable_tsconfig_is_stated_and_does_not_end_the_scan(tmp_path):
 def test_without_the_accelerator_no_tsconfig_is_read(tmp_path):
     detail = _detail(tmp_path, {"tsconfig.json": "{", "a.ts": ""}, None, "not installed")
     assert detail["warnings"] == ["typescript imports not extracted (tree-sitter accelerator not installed)"]
+
+
+# --- JavaScript ---------------------------------------------------------------
+
+
+def _javascript(detail):
+    return [edge for edge in detail["import_edges"] if edge["lang"] == "javascript"]
+
+
+@pytest.mark.parametrize("name", ["a.js", "a.jsx", "a.mjs", "a.cjs"])
+def test_javascript_import_becomes_a_complete_edge(tmp_path, name):
+    detail = _detail(tmp_path, {f"src/{name}": 'import "./b";', "src/b.js": ""})
+    assert detail["import_edges"] == [
+        {
+            "from_path": f"src/{name}",
+            "to_path": "src/b.js",
+            "raw_specifier": "./b",
+            "lang": "javascript",
+            "resolution": "resolved",
+            "confidence": "high",
+        }
+    ]
+    assert detail["warnings"] == []
+
+
+def test_each_language_resolves_by_its_own_order(tmp_path):
+    files = {"a.js": 'import "./c.js";', "b.ts": 'import "./c.js";', "c.js": "", "c.ts": ""}
+    edges = _detail(tmp_path, files)["import_edges"]
+    assert [(edge["from_path"], edge["to_path"]) for edge in edges] == [("a.js", "c.js"), ("b.ts", "c.ts")]
+
+
+@pytest.mark.parametrize(
+    ("files", "languages"),
+    [({"a.js": ""}, "javascript"), ({"a.js": "", "b.ts": ""}, "typescript and javascript")],
+)
+def test_without_the_accelerator_the_warning_names_each_language(tmp_path, files, languages):
+    detail = _detail(tmp_path, files, None, "not installed")
+    assert detail["import_edges"] == []
+    assert detail["warnings"] == [f"{languages} imports not extracted (tree-sitter accelerator not installed)"]
+
+
+def test_typescript_is_parsed_first_and_javascript_as_jsx(tmp_path):
+    """A bundle that uses up the limits of the parser must not cost TypeScript edges."""
+    seen = []
+
+    def extract(source, is_tsx):
+        seen.append((source, is_tsx))
+        return Extraction([], 0, False)
+
+    _write(tmp_path, {"a.js": "1", "b.ts": "2", "c.mjs": "3", "d.tsx": "4"})
+    extract_ts_edges(tmp_path, ["a.js", "b.ts", "c.mjs", "d.tsx"], TsAccelerator({}, extract), "")
+    assert seen == [(b"2", False), (b"4", True), (b"1", True), (b"3", True)]
+
+
+def test_warnings_about_a_javascript_file_name_its_language(tmp_path):
+    files = {
+        "lib/package.json": '{"name": "lib", "main": "./gone.js"}',
+        "a.js": 'import "lib"; import "https://x.example"; SYNTAX ERROR',
+    }
+    assert _detail(tmp_path, files)["warnings"] == [
+        "a.js: 1 javascript import(s) left out because the specifier is not a plain path or name",
+        "a.js: javascript parse errors, imports after the first one were left out",
+        "javascript imports left unresolved: 1 naming a package of this repository, 0 using a path or build-tool alias",
+    ]
+
+
+@requires_tree_sitter
+def test_real_parser_reads_commonjs_and_jsx(tmp_path):
+    accelerator, _reason = detect_ts_accelerator()
+    files = {
+        "a.js": '#!/usr/bin/env node\nconst b = require("./b");\nmodule.exports = { b };\n',
+        "b.js": 'import c from "./c";\nexport const View = () => <c.D x={1}>hi</c.D>;\n',
+        "c.jsx": 'export default function Page() { return <></>; }\nimport("./a.js");\n',
+    }
+    detail = _detail(tmp_path, files, accelerator)
+    assert [(edge["from_path"], edge["to_path"]) for edge in _javascript(detail)] == [
+        ("a.js", "b.js"),
+        ("b.js", "c.jsx"),
+        ("c.jsx", "a.js"),
+    ]
+    assert detail["exports"] == ["Page", "View"]
+    assert detail["warnings"] == []
+
+
+@requires_tree_sitter
+def test_parser_versions_are_recorded_for_a_javascript_repository(tmp_path):
+    _write(tmp_path / "repo", {"a.js": 'require("./b");', "b.js": ""})
+    written = _cli(tmp_path / "repo", tmp_path / "map.json")
+    assert set(written["tool_versions"]) == {"python", "git", "tree_sitter", "tree_sitter_typescript"}
+    assert [edge["to_path"] for edge in written["detail"]["import_edges"]] == ["b.js"]

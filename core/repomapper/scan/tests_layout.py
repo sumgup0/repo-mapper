@@ -34,7 +34,7 @@ _TEST_DIR_SEGMENTS = frozenset({"tests", "test", "__tests__", "spec"})
 # - *.test.ts / *.test.js: Jest "test" convention
 _PY_TEST_FILE_RE = re.compile(r"^(test_.+\.py|.+_test\.py)$")
 _GO_TEST_FILE_RE = re.compile(r"^.+_test\.go$")
-_JS_TEST_FILE_RE = re.compile(r"^.+\.(spec|test)\.(ts|js|tsx|jsx)$")
+_JS_TEST_FILE_RE = re.compile(r"^.+\.(spec|test)\.(ts|js|tsx|jsx|mjs|cjs)$")
 
 # Manifest dependency names that imply a JS test framework.
 _JS_FRAMEWORK_DEPS = {
@@ -49,7 +49,7 @@ def is_test_file(relpath: str) -> bool:
     """Return ``True`` if ``relpath`` matches a recognized test-file pattern.
 
     Matches Python (``test_*.py``, ``*_test.py``), Go (``*_test.go``), and
-    JS/TS (``*.spec.{js,ts,jsx,tsx}``, ``*.test.{js,ts,jsx,tsx}``) naming
+    JS/TS (``*.spec.{js,ts,jsx,tsx}``, ``*.test.{js,ts,jsx,tsx}``, and the same with ``.mjs`` and ``.cjs``) naming
     conventions. This is the one predicate for "is this a test file" used
     throughout the scanner; other modules should call this rather than
     re-implementing the pattern set.
