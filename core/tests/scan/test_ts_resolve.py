@@ -4,7 +4,14 @@ and parsed ``package.json`` files alone."""
 from __future__ import annotations
 
 import pytest
-from repomapper.scan.ts_resolve import AliasTable, PackageSummary, build_context, governing_config, resolve_specifier
+from repomapper.scan.ts_resolve import (
+    AliasTable,
+    PackageSummary,
+    build_context,
+    governing_config,
+    resolve_specifier,
+    script_context,
+)
 
 
 def _resolve(specifier, files, *, from_path="src/a.ts", packages=None):
@@ -1040,3 +1047,103 @@ def test_governing_config_is_the_nearest_one_above(from_path, expected):
 
 def test_file_above_every_config_has_none():
     assert governing_config("a.ts", build_context([], {}, {"ui": _table()})) is None
+
+
+# --- Imports written in JavaScript files -----------------------------------------
+
+
+def _from_js(specifier, files, *, from_path="src/a.js", packages=None, aliases=None):
+    context = script_context(build_context([from_path, *files], packages or {}, aliases))
+    result = resolve_specifier(from_path, specifier, context)
+    return result.to_path, result.resolution, result.confidence
+
+
+@pytest.mark.parametrize(
+    ("specifier", "files", "expected"),
+    [
+        ("./b", ["src/b.js", "src/b.json", "src/b.ts", "src/b/index.js"], "src/b.js"),
+        ("./b", ["src/b.json", "src/b.jsx", "src/b/index.js"], "src/b.json"),
+        ("./b", ["src/b.jsx"], "src/b.jsx"),
+        ("./b", ["src/b.ts"], "src/b.ts"),
+        ("./b", ["src/b/index.js", "src/b/index.ts"], "src/b/index.js"),
+        ("./b", ["src/b.d.ts", "src/b/index.js"], "src/b/index.js"),
+        ("./b/", ["src/b.js", "src/b/index.js"], "src/b/index.js"),
+        ("./b.js", ["src/b.js", "src/b.ts", "src/b.d.ts"], "src/b.js"),
+        ("./b.js", ["src/b.ts"], "src/b.ts"),
+        ("./b.mjs", ["src/b.mjs", "src/b.mts"], "src/b.mjs"),
+        ("./b.cjs", ["src/b.cjs"], "src/b.cjs"),
+        ("./b.test", ["src/b.test.js"], "src/b.test.js"),
+        ("./cli", ["src/cli", "src/cli.js"], "src/cli"),
+        ("..", ["index.js"], "index.js"),
+    ],
+)
+def test_relative_import_in_javascript_follows_the_order_of_node(specifier, files, expected):
+    assert _from_js(specifier, files) == (expected, "resolved", "high")
+
+
+@pytest.mark.parametrize("files", [[], ["src/b.d.ts"], ["src/b.mjs"], ["src/b/index.d.ts"]])
+def test_javascript_import_that_node_cannot_follow_is_unresolved(files):
+    assert _from_js("./b", files) == (None, "unresolved", "high")
+
+
+@pytest.mark.parametrize(
+    ("manifest", "files", "expected"),
+    [
+        ({"main": "./lib.js", "types": "./lib.d.ts"}, ["lib.js", "lib.d.ts"], ("lib.js", "high")),
+        ({"main": "lib"}, ["lib.js", "lib/index.js"], ("lib.js", "low")),
+        ({"main": "./lib.js"}, ["lib.js", "index.js"], ("lib.js", "high")),
+        ({}, ["index.js", "index.d.ts"], ("index.js", "high")),
+        ({"exports": {"types": "./i.d.ts", "default": "./i.js"}}, ["i.d.ts", "i.js"], ("i.js", "high")),
+        ({"exports": {"import": "./i.js", "require": "./i.js"}}, ["i.js"], ("i.js", "high")),
+        ({"exports": {"import": "./i.js"}}, ["i.js"], ("i.js", "high")),
+    ],
+    ids=[
+        "types beside main",
+        "main without extension",
+        "index beside main",
+        "no main",
+        "types condition",
+        "one file",
+        "import only",
+    ],
+)
+def test_javascript_import_of_a_workspace_package_finds_the_file_node_runs(manifest, files, expected):
+    packages = {"lib": {"name": "@acme/lib", **manifest}}
+    path, confidence = expected
+    found = _from_js("@acme/lib", [f"lib/{name}" for name in files], packages=packages)
+    assert found == (f"lib/{path}", "resolved", confidence)
+
+
+@pytest.mark.parametrize("other", ["require", "default"])
+@pytest.mark.parametrize("key", [".", "./sub"])
+def test_package_with_another_file_for_require_is_not_followed_from_javascript(key, other):
+    """import and require() lead to different files, and which one was written is
+    not recorded."""
+    packages = {"lib": {"name": "lib", "exports": {key: {"import": "./i.js", other: "./r.js"}}}}
+    specifier = "lib" if key == "." else "lib/sub"
+    assert _from_js(specifier, ["lib/i.js", "lib/r.js"], packages=packages) == (None, "unresolved", "low")
+
+
+def test_javascript_import_below_a_package_name_adds_the_extension():
+    packages = {"lib": {"name": "lib"}}
+    assert _from_js("lib/util/x", ["lib/util/x.js"], packages=packages) == ("lib/util/x.js", "resolved", "low")
+
+
+def test_javascript_import_of_a_package_directory_reads_main_and_never_exports():
+    """What the tests of a CommonJS library do: require("../")."""
+    packages = {"": {"name": "acme", "main": "./lib/m.js", "exports": "./other.js"}}
+    files = ["lib/m.js", "other.js", "index.js"]
+    for specifier in ("..", "../"):
+        assert _from_js(specifier, files, from_path="test/a.js", packages=packages) == ("lib/m.js", "resolved", "high")
+
+
+def test_names_that_are_no_file_mean_the_same_in_javascript():
+    packages = {"": {"dependencies": {"express": "4"}}}
+    assert _from_js("express", [], packages=packages) == (None, "third_party", "high")
+    assert _from_js("fs", []) == (None, "external", "high")
+
+
+def test_the_view_for_javascript_leaves_the_one_for_typescript_alone():
+    context = build_context(["src/a.ts", "src/b.d.ts", "src/b/index.js"], {})
+    script_context(context)
+    assert resolve_specifier("src/a.ts", "./b", context).to_path == "src/b.d.ts"

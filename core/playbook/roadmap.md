@@ -158,16 +158,17 @@ oversights:
 
 - **tree-sitter as a hard dependency.** Compiled per-platform bindings undercut
   the zero-install floor and cross-runtime portability. It is an
-  optional, runtime-detected accelerator for TypeScript instead; without it the scan
+  optional, runtime-detected accelerator for TypeScript and JavaScript instead; without it the scan
   still runs.
 - **Regex-based multi-language import resolution.** Python edges come from `ast`,
-  TypeScript edges from an optional real parser. Every other language's source
+  TypeScript and JavaScript edges from an optional real parser. Every other language's source
   files are never processed for edges at all - they produce no `import_edges[]`
   entries, not `unresolved` ones - and a single run-level warning records the
   omission. Guessing edges with regex would trade the under-draw guarantee - the
   guarantee the whole anti-hallucination stack rests on - for arrows nobody can
   trust. Multi-language resolution arrives
-  through the optional-accelerator seam or not at all. TypeScript uses it for
+  through the optional-accelerator seam or not at all. JavaScript uses it with
+  Node's file order. TypeScript uses it for
   relative and `#name` imports, for `tsconfig` path aliases (R15), and for the
   names of workspace packages and the files below them, traced from build output
   to source where the config says how (R14, R21, R22, 2026-12-21). `exports`

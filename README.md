@@ -92,16 +92,15 @@ scan can establish by itself, and so how much of the guide it can back up.
 | Language | Import graph | Dependencies read from | Entry points found |
 |---|---|---|---|
 | Python | Yes | `pyproject.toml`, `requirements*.txt` | `__main__` guards, common file names |
-| TypeScript (`.ts`, `.tsx`) | With an [optional parser](#optional-typescript-imports); not on macOS | `package.json` | `package.json` `bin` and `start` |
-| JavaScript (`.js`, `.jsx`) | No | `package.json` | `package.json` `bin` and `start`, `index.js` |
+| TypeScript (`.ts`, `.tsx`) | With an [optional parser](#optional-typescript-and-javascript-imports); not on macOS | `package.json` | `package.json` `bin` and `start` |
+| JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`) | With the same optional parser; not on macOS | `package.json` | `package.json` `bin` and `start`, `index.js` |
 | Rust | Between Cargo packages, not between files | `Cargo.toml` | Cargo binaries |
 | Go | No | `go.mod` | No |
 | Java | No | `pom.xml`, not Gradle | No |
 | C, C++, C#, Kotlin, PHP, Ruby, Shell, Swift | No | No | No |
 
 A `Dockerfile` with `CMD` or `ENTRYPOINT` is found as an entry point whatever the
-language. Other file types, including `.vue`, `.svelte`, `.mjs`, `.cjs`, HTML, CSS
-and SQL, are listed and counted as "other".
+language. Other file types, including `.vue`, `.svelte`, HTML, CSS and SQL, are listed and counted as "other".
 
 When the scan cannot establish something, the guide says so instead of guessing.
 
@@ -131,9 +130,9 @@ When the scan cannot establish something, the guide says so instead of guessing.
 
 To report a security problem, see [SECURITY.md](SECURITY.md).
 
-## Optional: TypeScript imports
+## Optional: TypeScript and JavaScript imports
 
-To add TypeScript to the import graph, install a parser into the Python that runs
+To add TypeScript and JavaScript to the import graph, install a parser into the Python that runs
 the scan:
 
 ```text
@@ -145,9 +144,10 @@ limits, which macOS cannot enforce, so it is not used there. Other versions are
 ignored, with a warning. `--no-accelerators` turns it off for one scan.
 
 It follows relative imports, `#name` imports, imports of the repository's own
-workspace packages, and path aliases in `tsconfig.json`. It does not read imports
-inside `.svelte`, `.vue` and `.astro` files, or aliases set only in a bundler's
-config. The [schema guide](core/reference/repo-map-schema.md) has the details.
+workspace packages, and path aliases in `tsconfig.json`. In JavaScript it reads `import` and `require`,
+and looks files up in the order Node does. It does not read imports
+inside `.svelte`, `.vue` and `.astro` files, or aliases set only in
+`jsconfig.json` or a bundler's config. The [schema guide](core/reference/repo-map-schema.md) has the details.
 
 ## Using the scanner alone
 

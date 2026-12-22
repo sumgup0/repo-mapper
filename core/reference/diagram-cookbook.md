@@ -357,7 +357,7 @@ block-beta
 **What to encode.** One block per unit that has its own manifest. Grouping only -
 `block-beta` deliberately draws no arrows, which makes it the honest choice when
 inter-package edges are unknown. They are known for Python, from resolved
-imports; for Cargo, from `packages[]`; and for TypeScript when `tool_versions`
+imports; for Cargo, from `packages[]`; and for TypeScript and JavaScript when `tool_versions`
 has `tree_sitter`, from relative imports, package names and `tsconfig` path aliases
 that the map shows as `resolved`, dashed when their confidence is `low`. Add a
 drill-down flowchart for each significant package rather than trying to express

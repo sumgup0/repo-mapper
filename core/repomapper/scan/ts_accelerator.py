@@ -1,4 +1,4 @@
-"""Extract TypeScript import specifiers with tree-sitter, when it is installed.
+"""Extract TypeScript and JavaScript import specifiers with tree-sitter, when it is installed.
 
 Optional by design (decision D8): a missing or untested install is reported as a
 reason instead of raised, and the rest of the scanner never sees a tree-sitter

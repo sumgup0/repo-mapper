@@ -225,8 +225,8 @@ _MERMAID_KEYWORDS = frozenset(
 # fmt: off
 _CODE_EXTENSIONS = frozenset(
     {
-        "py", "js", "jsx", "ts", "tsx", "go", "rs", "java", "rb", "php",
-        "cs", "kt", "swift", "c", "h", "cc", "cpp", "hpp", "sh",
+        "py", "js", "jsx", "mjs", "cjs", "ts", "tsx", "go", "rs", "java",
+        "rb", "php", "cs", "kt", "swift", "c", "h", "cc", "cpp", "hpp", "sh",
         "yaml", "yml", "toml", "json", "md",
     }
 )

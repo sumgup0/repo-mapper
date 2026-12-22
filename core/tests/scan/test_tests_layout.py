@@ -111,3 +111,9 @@ def test_frameworks_deduplicated(tmp_path):
     manifest = parse_manifest(tmp_path, "requirements.txt")
     result = detect_test_layout(tmp_path, files, [manifest])
     assert result["frameworks"].count("pytest") == 1
+
+
+def test_module_extensions_of_node_count_as_test_files():
+    assert is_test_file("web/x.test.mjs")
+    assert is_test_file("web/x.spec.cjs")
+    assert not is_test_file("web/x.mjs")

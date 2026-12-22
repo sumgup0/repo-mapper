@@ -40,6 +40,7 @@ if str(_CORE_DIR) not in sys.path:
     sys.path.insert(0, str(_CORE_DIR))
 
 from repomapper.scan.assemble import build_map  # noqa: E402  (see sys.path setup above)
+from repomapper.scan.imports_ts import LANGUAGES  # noqa: E402
 from repomapper.scan.inventory import GitInventoryError  # noqa: E402
 from repomapper.scan.ts_accelerator import detect_ts_accelerator  # noqa: E402
 from repomapper.scan.validate import validate  # noqa: E402
@@ -146,8 +147,8 @@ def _build_argument_parser() -> argparse.ArgumentParser:
             "Build the deterministic repo-map.json ground-truth oracle for a "
             "repository: a stdlib-only, schema-shaped scan covering files, "
             "languages, manifests, entrypoints, the import graph of Python "
-            "and, with an optional parser, TypeScript, Cargo package "
-            "dependencies, stubs, and redacted secrets."
+            "and, with an optional parser, TypeScript and JavaScript, Cargo "
+            "package dependencies, stubs, and redacted secrets."
         ),
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -199,7 +200,7 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Do not use optional installed parsers. Without this, TypeScript "
-            "imports are extracted when tested versions of tree-sitter and "
+            "and JavaScript imports are extracted when tested versions of tree-sitter and "
             "tree-sitter-typescript are installed."
         ),
     )
@@ -246,6 +247,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
+    parsed = not set(LANGUAGES).isdisjoint(result["detail"]["languages"])
     repo_map = {
         "schema_version": SCHEMA_VERSION,
         "repo_root": str(Path(root).resolve()),
@@ -259,7 +261,7 @@ def main(argv: list[str] | None = None) -> int:
             # machine that ran the scan.
             "git": _PLAIN_DIR_GIT_VERSION if args.plain_dir else _git_version(),
             # Same rule: installed but unused must not be reported.
-            **(accelerator.versions if accelerator and "typescript" in result["detail"]["languages"] else {}),
+            **(accelerator.versions if accelerator and parsed else {}),
         },
         "truncation_applied": result["truncation_applied"],
         "pruning_notes": result["pruning_notes"],

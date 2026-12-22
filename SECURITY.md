@@ -7,7 +7,7 @@ repository cannot:
 - run code: nothing from the scanned repository is executed, installed or
   imported;
 - stop a scan: malformed or hostile manifests and source files are refused with
-  a warning, and the optional TypeScript parser runs in a separate process with
+  a warning, and the optional TypeScript and JavaScript parser runs in a separate process with
   memory and time limits;
 - get a recognized secret into `repo-map.json`: known credential formats, and
   values under secret-looking keys in config files, are redacted;

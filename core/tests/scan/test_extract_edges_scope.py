@@ -6,7 +6,7 @@ from repomapper.scan.imports_py import build_module_map, extract_edges
 # even in maps that also hold TypeScript edges.
 _SCOPE_WARNING = (
     "cross-language import resolution not implemented: import edges come only from Python, "
-    "and from TypeScript when its optional parser runs"
+    "and from TypeScript and JavaScript when their optional parser runs"
 )
 
 

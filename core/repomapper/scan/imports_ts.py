@@ -1,5 +1,5 @@
-"""TypeScript import edges and exported names: read each file, extract, resolve,
-and state the gaps.
+"""TypeScript and JavaScript import edges and exported names: read each file,
+extract, resolve, and state the gaps.
 
 Joins the two halves that know nothing of each other: ``ts_accelerator.py``
 (bytes to specifiers, needs tree-sitter) and ``ts_resolve.py`` (specifier to
@@ -22,8 +22,13 @@ from .fsutil import MAX_EDGES_PER_FILE, MAX_READ_BYTES, StrPath, edges_left_out_
 from .languages import detect_language
 from .npm import read_package_json
 from .ts_accelerator import ExtractionFailed, TsAccelerator
-from .ts_resolve import build_context, governing_config, resolve_specifier, summarize_package
+from .ts_resolve import build_context, governing_config, resolve_specifier, script_context, summarize_package
 from .tsconfig import load_alias_tables
+
+# The languages read here, in the order they are parsed. They share the limits of
+# one parser, so a repository's bundled JavaScript cannot use them up before its
+# TypeScript is read.
+LANGUAGES = ("typescript", "javascript")
 
 _COMPONENT_SUFFIXES = (".svelte", ".vue", ".astro")
 _COMPONENT_WARNING = "imports inside single-file components (.svelte, .vue, .astro) not extracted"
@@ -44,7 +49,7 @@ _UNNAMED = "without a recorded name (destructuring, export =, export import, or 
 
 
 class TsScan(NamedTuple):
-    """What the TypeScript files of a scan give the map."""
+    """What the TypeScript and JavaScript files of a scan give the map."""
 
     edges: list[dict[str, Any]]
     warnings: list[str]
@@ -54,15 +59,16 @@ class TsScan(NamedTuple):
 def extract_ts_edges(
     root: StrPath, files: list[str], accelerator: TsAccelerator | None, unavailable: str
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Return ``(edges, warnings)`` for every scanned ``.ts`` and ``.tsx`` file.
+    """Return ``(edges, warnings)`` for every scanned file of ``LANGUAGES``.
     See ``scan_typescript``, which also returns the exported names."""
     scan = scan_typescript(root, files, accelerator, unavailable)
     return scan.edges, scan.warnings
 
 
 def scan_typescript(root: StrPath, files: list[str], accelerator: TsAccelerator | None, unavailable: str) -> TsScan:
-    """Return the edges, warnings and exported names of every scanned ``.ts``
-    and ``.tsx`` file.
+    """Return the edges, warnings and exported names of every scanned file
+    of ``LANGUAGES``. JavaScript is parsed as TSX, which reads JSX and CommonJS
+    too; Flow types are parse errors.
 
     Args:
         root: Repository root.
@@ -86,11 +92,13 @@ def scan_typescript(root: StrPath, files: list[str], accelerator: TsAccelerator 
     warnings = [_COMPONENT_WARNING] if any(path.endswith(_COMPONENT_SUFFIXES) for path in lowered) else []
     if any(path.endswith((".mts", ".cts")) for path in lowered):
         warnings.append("imports in .mts and .cts files not extracted")
-    sources = [path for path in files if detect_language(path) == "typescript"]
+    by_language = {language: [path for path in files if detect_language(path) == language] for language in LANGUAGES}
+    sources = [(path, language) for language, paths in by_language.items() for path in paths]
+    languages = " and ".join(language for language, paths in by_language.items() if paths)
     if not sources:
         return TsScan([], warnings, [])
     if accelerator is None:
-        return TsScan([], [f"typescript imports not extracted (tree-sitter accelerator {unavailable})", *warnings], [])
+        return TsScan([], [f"{languages} imports not extracted (tree-sitter accelerator {unavailable})", *warnings], [])
 
     manifests = [path for path in files if posixpath.basename(path) == "package.json"]
     # Summarized one at a time, so at most one parsed manifest is held at once.
@@ -98,6 +106,7 @@ def scan_typescript(root: StrPath, files: list[str], accelerator: TsAccelerator 
     aliases, alias_warnings = load_alias_tables(root_path, files)
     warnings.extend(alias_warnings)
     context = build_context(files, packages, aliases)
+    contexts = {"typescript": context, "javascript": script_context(context)}
     for directory, table in sorted(context.packages.items()):
         if table is not None and table.oversized:
             manifest = posixpath.join(directory, "package.json")
@@ -107,38 +116,40 @@ def scan_typescript(root: StrPath, files: list[str], accelerator: TsAccelerator 
     exports: set[str] = set()
     incomplete_configs: set[str] = set()
     reasons: Counter[str] = Counter()
-    for path in sources:
+    for path, language in sources:
         source = _read(root_path / path)
         if source is None:
-            warnings.append(f"{path}: could not be read, typescript imports not extracted")
+            warnings.append(f"{path}: could not be read, {language} imports not extracted")
             continue
         try:
-            found = accelerator.extract(source[:MAX_READ_BYTES], path.lower().endswith(".tsx"))
+            found = accelerator.extract(
+                source[:MAX_READ_BYTES], language == "javascript" or path.lower().endswith(".tsx")
+            )
         except ExtractionFailed as failure:
             warnings.append(f"{path}: {failure}, imports not extracted")
             continue
         if found.has_errors or len(source) > MAX_READ_BYTES:
-            warnings.append(f"{path}: typescript parse errors, imports after the first one were left out")
+            warnings.append(f"{path}: {language} parse errors, imports after the first one were left out")
         if found.left_out:
             warnings.append(
-                f"{path}: {found.left_out} typescript import(s) left out because the specifier "
+                f"{path}: {found.left_out} {language} import(s) left out because the specifier "
                 "is not a plain path or name"
             )
         if found.exports_left_out:
-            warnings.append(f"{path}: {found.exports_left_out} typescript export(s) {_UNNAMED}")
+            warnings.append(f"{path}: {found.exports_left_out} {language} export(s) {_UNNAMED}")
         # Unique first: each signature of an overloaded function repeats its name.
         names_of_file = list(dict.fromkeys(found.exports))
         if len(names_of_file) > MAX_EXPORTS_PER_FILE:
             left_out = len(names_of_file) - MAX_EXPORTS_PER_FILE
             warnings.append(
-                f"{path}: {left_out} typescript exported name(s) left out, "
+                f"{path}: {left_out} {language} exported name(s) left out, "
                 f"over the limit of {MAX_EXPORTS_PER_FILE} per file"
             )
         exports.update(names_of_file[:MAX_EXPORTS_PER_FILE])
         if len(found.specifiers) > MAX_EDGES_PER_FILE:
             warnings.append(edges_left_out_warning(path, len(found.specifiers) - MAX_EDGES_PER_FILE))
         for specifier in found.specifiers[:MAX_EDGES_PER_FILE]:
-            target = resolve_specifier(path, specifier, context)
+            target = resolve_specifier(path, specifier, contexts[language])
             reasons[target.reason] += 1
             if target.reason == "alias":
                 config = governing_config(path, context)
@@ -149,7 +160,7 @@ def scan_typescript(root: StrPath, files: list[str], accelerator: TsAccelerator 
                     "from_path": path,
                     "to_path": target.to_path,
                     "raw_specifier": specifier,
-                    "lang": "typescript",
+                    "lang": language,
                     "resolution": target.resolution,
                     "confidence": target.confidence,
                 }
@@ -161,21 +172,21 @@ def scan_typescript(root: StrPath, files: list[str], accelerator: TsAccelerator 
     )
     if reasons["workspace"] or reasons["alias"]:
         warnings.append(
-            f"typescript imports left unresolved: {reasons['workspace']} naming a package "
+            f"{languages} imports left unresolved: {reasons['workspace']} naming a package "
             f"of this repository, {reasons['alias']} using a path or build-tool alias"
         )
     edges.sort(key=lambda edge: (edge["from_path"], edge["raw_specifier"]))
-    names, limit_warnings = _limit_exports(sorted(exports))
+    names, limit_warnings = _limit_exports(sorted(exports), languages)
     return TsScan(edges, [*warnings, *limit_warnings], names)
 
 
-def _limit_exports(names: list[str]) -> tuple[list[str], list[str]]:
+def _limit_exports(names: list[str], languages: str) -> tuple[list[str], list[str]]:
     """Keep the first names of a sorted list within the per-scan limits. Cut
     alphabetically, so which names stay does not depend on file order."""
     warnings = []
     if len(names) > MAX_EXPORTS_PER_SCAN:
         warnings.append(
-            f"{len(names) - MAX_EXPORTS_PER_SCAN} typescript exported name(s) left out, "
+            f"{len(names) - MAX_EXPORTS_PER_SCAN} {languages} exported name(s) left out, "
             f"over the limit of {MAX_EXPORTS_PER_SCAN} per scan"
         )
         names = names[:MAX_EXPORTS_PER_SCAN]
@@ -187,7 +198,7 @@ def _limit_exports(names: list[str]) -> tuple[list[str], list[str]]:
         kept += 1
     if kept < len(names):
         warnings.append(
-            f"{len(names) - kept} typescript exported name(s) left out, "
+            f"{len(names) - kept} {languages} exported name(s) left out, "
             f"over the limit of {MAX_EXPORT_CHARACTERS_PER_SCAN} characters per scan"
         )
     return names[:kept], warnings

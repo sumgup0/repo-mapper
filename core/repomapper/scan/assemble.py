@@ -327,7 +327,7 @@ def build_detail(
             every other M1-M4 call in this function takes the already-
             resolved ``files`` list and has no git-vs-filesystem
             distinction of its own.
-        ts_accelerator: Extracts TypeScript imports, from
+        ts_accelerator: Extracts TypeScript and JavaScript imports, from
             ``detect_ts_accelerator``. Passed in rather than detected here, so
             that what is installed on a machine changes a map only when the
             caller asked for it and can record it in ``tool_versions``.
