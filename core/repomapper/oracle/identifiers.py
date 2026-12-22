@@ -9,9 +9,9 @@ whether a claim is true.
 
 The oracle operates on the guide's Markdown SOURCE, not rendered HTML.
 ``<!-- src: ... -->`` / ``<!-- why: ... -->`` HTML comments and fenced
-```mermaid blocks survive Markdown-to-HTML rendering verbatim (M7's
-``render_html.py`` / ``repomapper.render.markdown`` never touch HTML comment
-or fenced-code-block content -- verified by
+```mermaid blocks keep their meaning through Markdown-to-HTML rendering (M7's
+``render_html.py`` copies a closed HTML comment and only HTML-escapes a fence,
+which mermaid.js decodes again -- see
 ``core/tests/render/test_cli.py::test_html_comment_and_mermaid_survive_in_rendered_output``),
 so scanning the Markdown source directly is equivalent to scanning the
 rendered output for these two constructs, and is simpler: no HTML parser
