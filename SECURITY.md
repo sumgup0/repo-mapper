@@ -1,7 +1,7 @@
 # Security policy
 
 repo-mapper reads repositories it must not trust: ones you cloned from somewhere
-else, or that someone else controls. Its scanner is built so that such a
+else, or that someone else controls. Its scripts are built so that such a
 repository cannot:
 
 - run code: nothing from the scanned repository is executed, installed or
@@ -11,12 +11,14 @@ repository cannot:
   memory and time limits;
 - get a recognized secret into `repo-map.json`: known credential formats, and
   values under secret-looking keys in config files, are redacted;
+- get a credential in a known format into `guide.html`: the renderer refuses the
+  guide;
 - get free text into the map unchecked: names and import strings from the
   repository are checked before they are written.
 
 Two things are instructions to Claude, not checks made by a program: that it runs
-nothing from the repository, and that it puts no secret in a guide. The scanner
-also cannot recognize every kind of secret; the
+nothing from the repository, and that it puts no other kind of secret in a guide.
+The scripts cannot recognize every kind of secret; the
 [honesty rules](core/reference/honesty-rules.md#secret-redaction-policy) say which
 ones it misses. Read a guide before you share it. `repo-map.json` also holds the
 full path of the scanned folder, which can include your user name.

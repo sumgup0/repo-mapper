@@ -14,6 +14,10 @@ This renderer does not read ``repo-map.json`` -- it is a pure
 ``guide.md -> guide.html`` converter. The LLM-driven phases that read
 ``repo-map.json`` and write ``guide.md`` are separate, later work.
 
+It refuses to render a guide that holds a credential in one of the formats the
+scanner recognizes, because ``guide.html`` is the file people share. It knows
+only those formats: a guide that renders is not proven free of secrets.
+
 Usage::
 
     python core/scripts/render_html.py <guide.md> [--out PATH] [--title TITLE]
@@ -39,6 +43,7 @@ if str(_CORE_DIR) not in sys.path:
     sys.path.insert(0, str(_CORE_DIR))
 
 from repomapper.render.nav import assemble_html  # noqa: E402  (see sys.path setup above)
+from repomapper.scan.secrets import find_secrets  # noqa: E402
 
 DEFAULT_TITLE = "Repository Guide"
 
@@ -70,7 +75,8 @@ def _build_argument_parser() -> argparse.ArgumentParser:
             "single self-contained guide.html file: dark-theme shell, "
             "rendered Markdown content, a heading-derived sticky nav, and "
             "the pinned Mermaid.js source inlined so the result never "
-            "depends on a CDN."
+            "depends on a CDN. Refuses, with exit code 1, a guide that holds a "
+            "credential in a recognized format."
         ),
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -112,6 +118,18 @@ def main(argv: list[str] | None = None) -> int:
         md = guide_md_path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as exc:
         print(f"error: could not read {guide_md_path} ({exc}).", file=sys.stderr)
+        return 1
+
+    # Report where each credential is and its type, never the credential itself.
+    findings = [f"line {line}: {type_name}" for line, type_name in find_secrets(md)]
+    findings += [f"--title: {type_name}" for _, type_name in find_secrets(args.title)]
+    if findings:
+        print(f"error: {guide_md_path} was not rendered because it holds credentials:", file=sys.stderr)
+        for finding in findings:
+            print(f"  - {finding}", file=sys.stderr)
+        print("Remove each one, or name the setting that holds it, then render again.", file=sys.stderr)
+        if out_path.exists():
+            print(f"{out_path} is from an earlier render and was not changed; check it too.", file=sys.stderr)
         return 1
 
     try:

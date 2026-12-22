@@ -1,6 +1,6 @@
 import time
 
-from repomapper.scan.secrets import redact
+from repomapper.scan.secrets import find_secrets, redact
 
 
 def test_aws_access_key_redacted_and_counted():
@@ -192,3 +192,23 @@ def test_counts_keys_are_exact_type_names():
     _, counts = redact(text)
     assert set(counts.keys()) <= PATTERN_TYPE_NAMES
     assert set(counts.keys()) == PATTERN_TYPE_NAMES
+
+
+def test_find_secrets_gives_line_and_type_in_order():
+    # Joined from pieces so secret scanners do not report this file.
+    aws = "AKIA" + "ABCDEFGH23456789"
+    pem = "-----BEGIN " + "PRIVATE KEY-----\nc2FtcGxl\n-----END " + "PRIVATE KEY-----"
+    text = f"intro\n{pem}\nthen {aws} and {aws}\n"
+
+    assert find_secrets(text) == [(2, "private_key"), (5, "aws_access_key"), (5, "aws_access_key")]
+
+
+def test_find_secrets_is_empty_for_ordinary_text():
+    assert find_secrets("commit 550e8400 uses API_SECRET\n") == []
+
+
+def test_find_secrets_stays_fast_when_every_line_matches():
+    text = ("AKIA" + "ABCDEFGH23456789" + "\n") * 50_000
+    start = time.perf_counter()
+    assert len(find_secrets(text)) == 50_000
+    assert time.perf_counter() - start < 2.0

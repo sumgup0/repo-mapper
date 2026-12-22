@@ -14,6 +14,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "render_html.py"
 _ASSETS = Path(__file__).resolve().parents[2] / "assets"
 
@@ -197,3 +199,87 @@ def test_notices_cannot_end_the_script_element_that_holds_them():
     notices = (_ASSETS / "THIRD_PARTY_NOTICES.txt").read_text(encoding="utf-8").lower()
     assert "</script" not in notices
     assert "<!--" not in notices
+
+
+# --- A guide holding a recognizable credential is refused ----------------
+#
+# Sample credentials are joined from pieces so that secret scanners watching
+# this repository do not report the tests themselves.
+
+_SAMPLE_CREDENTIALS = {
+    "aws_access_key": "AKIA" + "ABCDEFGH23456789",
+    "github_pat": "ghp" + "_" + "a1B2" * 9,
+    "slack_token": "xoxb" + "-" + "123456789012-abcdefghijkl",
+    "jwt": "eyJ" + "hbGciOiJ9" + "." + "eyJ" + "zdWIiOiJ9" + "." + "c2lnbmF0dXJl",
+    "private_key": "-----BEGIN " + "PRIVATE KEY-----\nc2FtcGxl\n-----END " + "PRIVATE KEY-----",
+}
+
+
+@pytest.mark.parametrize("type_name", sorted(_SAMPLE_CREDENTIALS))
+def test_guide_with_a_credential_is_refused_without_repeating_it(tmp_path, type_name):
+    credential = _SAMPLE_CREDENTIALS[type_name]
+    guide_md = tmp_path / "guide.md"
+    guide_md.write_text(f"# Title\n\nText.\n\n{credential}\n", encoding="utf-8")
+    guide_html = tmp_path / "guide.html"
+
+    result = _run_cli([str(guide_md), "--out", str(guide_html)])
+
+    assert result.returncode == 1
+    assert not guide_html.exists()
+    assert f"line 5: {type_name}" in result.stderr
+    for part in credential.splitlines():
+        assert part not in result.stdout + result.stderr
+
+
+def test_credential_inside_an_html_comment_is_refused(tmp_path):
+    # Comments are invisible on the page but stay in guide.html's source.
+    guide_md = tmp_path / "guide.md"
+    guide_md.write_text(f"# Title\n<!-- {_SAMPLE_CREDENTIALS['github_pat']} -->\n", encoding="utf-8")
+
+    result = _run_cli([str(guide_md)])
+
+    assert result.returncode == 1
+    assert "line 2: github_pat" in result.stderr
+    assert not (tmp_path / "guide.html").exists()
+
+
+def test_credential_in_the_title_is_refused(tmp_path):
+    guide_md = tmp_path / "guide.md"
+    guide_md.write_text(_FIXTURE_MD, encoding="utf-8")
+    credential = _SAMPLE_CREDENTIALS["aws_access_key"]
+
+    result = _run_cli([str(guide_md), "--title", f"Guide {credential}"])
+
+    assert result.returncode == 1
+    assert "--title: aws_access_key" in result.stderr
+    assert credential not in result.stderr
+    assert not (tmp_path / "guide.html").exists()
+
+
+def test_refused_guide_leaves_an_earlier_render_alone_and_says_so(tmp_path):
+    guide_md = tmp_path / "guide.md"
+    guide_md.write_text(f"{_SAMPLE_CREDENTIALS['jwt']}\n", encoding="utf-8")
+    guide_html = tmp_path / "guide.html"
+    guide_html.write_text("earlier render", encoding="utf-8")
+
+    result = _run_cli([str(guide_md)])
+
+    assert result.returncode == 1
+    assert guide_html.read_text(encoding="utf-8") == "earlier render"
+    assert "earlier render" in result.stderr
+
+
+def test_guide_that_only_discusses_secrets_still_renders(tmp_path):
+    guide_md = tmp_path / "guide.md"
+    guide_md.write_text(
+        "# Title\n\nThe API reads `API_SECRET` and `DB_PASSWORD` from `.env`.\n\n"
+        "token: issued by the login endpoint and checked on every request\n\n"
+        "Built from commit 550e8400e29b41d4a716446655440000deadbeef.\n\n"
+        "The scan redacted 3 values (`aws_access_key`, `github_pat`), such as keys starting `AKIA`.\n",
+        encoding="utf-8",
+    )
+
+    result = _run_cli([str(guide_md)])
+
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+    assert (tmp_path / "guide.html").exists()

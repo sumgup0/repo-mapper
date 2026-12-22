@@ -219,6 +219,24 @@ def redact(text: str) -> tuple[str, dict[str, int]]:
     return text, counts
 
 
+def find_secrets(text: str) -> list[tuple[int, str]]:
+    """Locate what :func:`redact` would replace, as ``(line, type)`` pairs.
+
+    Lines count from 1 and the list is sorted. The matched text is left out on
+    purpose: callers print these results, and a report must not repeat a secret.
+    """
+    starts = [(m.start(), type_name) for type_name, pattern in _SIMPLE_PATTERNS for m in pattern.finditer(text)]
+    starts += [(start, PRIVATE_KEY) for start, _ in _find_pem_spans(text)]
+    found: list[tuple[int, str]] = []
+    line, cursor = 1, 0
+    # One forward pass, so a text full of matches does not cost a full recount each.
+    for start, type_name in sorted(starts):
+        line += text.count("\n", cursor, start)
+        cursor = start
+        found.append((line, type_name))
+    return found
+
+
 # --- Key-scoped entropy heuristic (tier b) ----------------------------------
 #
 # This tier exists because tier (a)'s exact patterns cannot recognize a
