@@ -82,25 +82,67 @@ StrPath = Union[str, "os.PathLike[str]"]
 
 AWS_ACCESS_KEY = "aws_access_key"
 GITHUB_PAT = "github_pat"
+GITHUB_TOKEN = "github_token"
+GOOGLE_API_KEY = "google_api_key"
+OPENAI_API_KEY = "openai_api_key"
+ANTHROPIC_API_KEY = "anthropic_api_key"
+OPENROUTER_API_KEY = "openrouter_api_key"
+HUGGINGFACE_TOKEN = "huggingface_token"
+DATABASE_URL = "database_url"
 SLACK_TOKEN = "slack_token"
 JWT = "jwt"
 PRIVATE_KEY = "private_key"
 
-_AWS_ACCESS_KEY_RE = re.compile(r"AKIA[0-9A-Z]{16}")
-_GITHUB_PAT_RE = re.compile(r"ghp_[0-9A-Za-z]{20,}")
+# AKIA is a long-lived key, ASIA a temporary one. ASIA must stand alone, because
+# base64 data can hold those letters by chance.
+_AWS_ACCESS_KEY_RE = re.compile(r"AKIA[0-9A-Z]{16}|(?<![0-9A-Za-z+/])ASIA[0-9A-Z]{16}(?![0-9A-Za-z+/])")
+_GITHUB_PAT_RE = re.compile(r"ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{60,}")
+# Since 2026 an installation token (ghs_) can be a JWT of about 520 characters.
+# That form comes first, so the whole token goes and _JWT_RE does not count it
+# again. Its first two parts are bounded to keep repeated near-matches linear.
+_GITHUB_TOKEN_RE = re.compile(r"ghs_eyJ[\w-]{1,200}\.[\w-]{1,2000}\.[\w-]+|gh[ousr]_[0-9A-Za-z]{20,}")
+_GOOGLE_API_KEY_RE = re.compile(r"AIza[\w-]{35}")
+# The lookbehinds keep words such as "task-proj-..." from matching as "sk-proj-".
+# The minimum lengths let placeholders such as "sk-ant-api03-your-key" through.
+_OPENAI_API_KEY_RE = re.compile(
+    r"(?<![0-9A-Za-z])sk-(?:(?:proj|svcacct|admin)-[\w-]{40,}|[0-9A-Za-z]{20}T3BlbkFJ[0-9A-Za-z]{20})"
+)
+_ANTHROPIC_API_KEY_RE = re.compile(r"(?<![0-9A-Za-z])sk-ant-[\w-]{40,}")
+_OPENROUTER_API_KEY_RE = re.compile(r"(?<![0-9A-Za-z])sk-or-v1-[0-9a-f]{40,}")
+_HUGGINGFACE_TOKEN_RE = re.compile(r"(?<![0-9A-Za-z_])hf_[0-9A-Za-z]{34}(?![0-9A-Za-z_])")
+
+# A database URL has no vendor prefix, and documentation is full of examples
+# such as postgres://user:password@localhost. So this pattern also judges the
+# password: a template, a mask, a stock word or a repeat of the user name is not
+# a secret. Only the part up to "@" matches, which keeps the host readable.
+_PLACEHOLDER_PASSWORD = (
+    r"(?:<[^>@]{0,100}>|\$\{[^}@]{0,100}\}|\$\([^)@]{0,100}\)|\$[A-Z_][A-Z0-9_]{0,100}"
+    r"|#?\{{1,2}[^{}@]{0,100}\}{1,2}|%\([^)@]{0,100}\)s|%s|\[[^\]@]{0,100}\]{1,2}|\*{1,100}|\.{1,100}|(?P=user)"
+    r"|(?i:x{1,100}|change[_-]?me|tiger|p|(?:(?:your|my|db|database|the|secret)[_-]?){0,3}(?:password|passwd|pass|pwd|pw|secret)))"
+)
+_DATABASE_URL_RE = re.compile(
+    r"(?:postgres(?:ql)?|mysql|mariadb|mssql|mongodb|rediss?|amqps?)(?:\+[a-z0-9]{1,20})?://"
+    r"(?P<user>[^\s:/@]{0,100}):(?!" + _PLACEHOLDER_PASSWORD + r"@)[^\s/@\"'`<>]{1,200}@"
+)
 _SLACK_TOKEN_RE = re.compile(r"xox[baprs]-[0-9A-Za-z-]+")
 _JWT_RE = re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]+")
 
 # Simple, single-quantifier patterns applied via re.sub in a fixed order.
 # Order matters only in that later patterns run against text already
 # redacted by earlier ones -- none of these patterns can match inside
-# another's replacement token (`‹redacted:TYPE›` contains no dashes,
-# digits-only-16, "ghp_", "xox?-", or "eyJ...." shapes), so in practice the
-# order is not load-bearing for correctness, only kept stable for
-# deterministic `by_type` ordering in tests/diffs.
+# another's replacement token (`‹redacted:TYPE›`). Order matters in one place:
+# _GITHUB_TOKEN_RE must run before _JWT_RE, because a ghs_ token can contain a
+# JWT. Otherwise the order is only kept stable for `by_type` in tests and diffs.
 _SIMPLE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (AWS_ACCESS_KEY, _AWS_ACCESS_KEY_RE),
     (GITHUB_PAT, _GITHUB_PAT_RE),
+    (GITHUB_TOKEN, _GITHUB_TOKEN_RE),
+    (GOOGLE_API_KEY, _GOOGLE_API_KEY_RE),
+    (OPENAI_API_KEY, _OPENAI_API_KEY_RE),
+    (ANTHROPIC_API_KEY, _ANTHROPIC_API_KEY_RE),
+    (OPENROUTER_API_KEY, _OPENROUTER_API_KEY_RE),
+    (HUGGINGFACE_TOKEN, _HUGGINGFACE_TOKEN_RE),
+    (DATABASE_URL, _DATABASE_URL_RE),
     (SLACK_TOKEN, _SLACK_TOKEN_RE),
     (JWT, _JWT_RE),
 ]
@@ -181,14 +223,15 @@ def _redact_pem_blocks(text: str, counts: dict[str, int]) -> str:
 def redact(text: str) -> tuple[str, dict[str, int]]:
     """Redact high-precision secret patterns from ``text``.
 
-    Applies, in order: AWS access keys (``AKIA`` + 16 alphanumeric),
-    GitHub PATs (``ghp_`` + 20-or-more alphanumeric), Slack tokens
-    (``xox[baprs]-...``), JWT-shaped strings (``eyJ...\\.eyJ...\\....``), and
+    Applies every pattern in ``_SIMPLE_PATTERNS``, in order: vendor tokens
+    (AWS, GitHub, Google, OpenAI, Anthropic, OpenRouter, Hugging Face, Slack),
+    database URLs that contain a password, and JWT-shaped strings
+    (``eyJ...\\.eyJ...\\....``). Then it applies
     PEM private-key blocks (``-----BEGIN ... PRIVATE KEY-----`` through the
     matching ``-----END ... PRIVATE KEY-----``, spanning newlines). Each
     match is replaced with ``‹redacted:TYPE›`` using the pattern's
-    type name as ``TYPE`` (the exact strings ``"aws_access_key"``,
-    ``"github_pat"``, ``"slack_token"``, ``"jwt"``, ``"private_key"``).
+    type name as ``TYPE``: the constants defined above, such as
+    ``"aws_access_key"`` or ``"private_key"``.
 
     Safe to call on arbitrary text: never raises regardless of how
     malformed, binary-derived (e.g. containing the Unicode replacement
@@ -225,12 +268,15 @@ def find_secrets(text: str) -> list[tuple[int, str]]:
     Lines count from 1 and the list is sorted. The matched text is left out on
     purpose: callers print these results, and a report must not repeat a secret.
     """
-    starts = [(m.start(), type_name) for type_name, pattern in _SIMPLE_PATTERNS for m in pattern.finditer(text)]
-    starts += [(start, PRIVATE_KEY) for start, _ in _find_pem_spans(text)]
+    spans = [(*m.span(), type_name) for type_name, pattern in _SIMPLE_PATTERNS for m in pattern.finditer(text)]
+    spans += [(start, end, PRIVATE_KEY) for start, end in _find_pem_spans(text)]
     found: list[tuple[int, str]] = []
-    line, cursor = 1, 0
+    line, cursor, covered = 1, 0, 0
     # One forward pass, so a text full of matches does not cost a full recount each.
-    for start, type_name in sorted(starts):
+    for start, end, type_name in sorted(spans):
+        if start < covered:
+            continue  # part of the match before it, such as the JWT in a ghs_ token
+        covered = end
         line += text.count("\n", cursor, start)
         cursor = start
         found.append((line, type_name))
