@@ -18,6 +18,15 @@ All outputs land under the WORKING DIRECTORY, in
 `artifacts/repo-guide/<repo>-<ref>/`. **Never write state under
 `${CLAUDE_PLUGIN_ROOT}`** - the plugin root is ephemeral across plugin updates.
 
+## Finding the plugin root
+
+The plugin root is two folders above the one holding this file, so from here the
+playbook is `../../core/playbook/phases.md`. Some runtimes fill in the
+CLAUDE_PLUGIN_ROOT placeholder in this file; others leave it. Wherever you still
+see it, here or in the playbook, put the root's absolute path in its place before
+you open the file or run the command. Never pass it to a shell unfilled: an unset
+variable expands to nothing, and the path is then wrong.
+
 ## The two gates
 
 > **STOP - GATE A** (after Phase 1). Present the scan's headline facts and ask
