@@ -7,7 +7,7 @@ hand: the scanned file list, the parsed ``package.json`` files and the alias
 tables ``tsconfig.py`` made. It opens nothing, so an import can never lead to something that was not scanned.
 
 Requirement numbers (R11, R12, ...) refer to
-``docs/brainstorms/2026-08-18-ts-import-accelerator-requirements.md``.
+https://github.com/sumgup0/repo-mapper/blob/v1.0.3/docs/brainstorms/2026-08-18-ts-import-accelerator-requirements.md
 """
 
 from __future__ import annotations

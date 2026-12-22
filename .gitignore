@@ -9,3 +9,5 @@ venv/
 .claude/settings.local.json
 .claude/launch.json
 .visual-design-loop/
+/docs/brainstorms/
+/docs/plans/

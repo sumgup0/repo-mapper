@@ -5,7 +5,7 @@ The one place that knows the format. It opens only scanned files and runs
 nothing; ``ts_resolve.py`` matches imports against what it returns.
 
 Requirement numbers (R15, ...) refer to
-``docs/brainstorms/2026-08-18-ts-import-accelerator-requirements.md``.
+https://github.com/sumgup0/repo-mapper/blob/v1.0.3/docs/brainstorms/2026-08-18-ts-import-accelerator-requirements.md
 """
 
 from __future__ import annotations

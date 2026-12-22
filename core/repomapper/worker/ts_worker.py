@@ -17,7 +17,7 @@ export statements give it (schema 1.3); ``exports_left_out`` counts the export
 statements whose name could not be recorded.
 
 Requirement numbers refer to
-``docs/brainstorms/2026-08-18-ts-import-accelerator-requirements.md``.
+https://github.com/sumgup0/repo-mapper/blob/v1.0.3/docs/brainstorms/2026-08-18-ts-import-accelerator-requirements.md
 """
 
 from __future__ import annotations
