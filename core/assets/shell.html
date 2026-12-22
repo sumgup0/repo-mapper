@@ -336,7 +336,10 @@
   window.addEventListener("resize", schedule);
   update();
 })();
-mermaid.initialize({startOnLoad:false,theme:"dark",securityLevel:"loose",flowchart:{curve:"basis"}});
+/* "strict" because diagram text can come from an untrusted repository. It
+   removes scripts from label HTML, blocks click callbacks and cleans link
+   targets. A diagram cannot turn it off with its own config. */
+mermaid.initialize({startOnLoad:false,theme:"dark",securityLevel:"strict",flowchart:{curve:"basis"}});
 /* Render, then let wide diagrams scroll at natural size instead of
    downscaling to the column (visual-design-loop run 2, iteration A): a
    14-node module graph squeezed to fit renders its labels illegibly.

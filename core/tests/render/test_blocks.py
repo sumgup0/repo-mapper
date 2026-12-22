@@ -83,17 +83,15 @@ def test_fenced_code_block_not_run_through_inline_rendering():
     assert render_markdown(md) == "<pre><code>**not bold**</code></pre>"
 
 
-def test_mermaid_fence_passes_through_verbatim_unescaped():
+def test_mermaid_fence_is_escaped_inside_its_own_element():
     md = "```mermaid\nflowchart TD\n  A --> B\n```"
-    assert render_markdown(md) == '<pre class="mermaid">flowchart TD\n  A --> B</pre>'
+    assert render_markdown(md) == '<pre class="mermaid">flowchart TD\n  A --&gt; B</pre>'
 
 
-def test_mermaid_fence_does_not_escape_special_characters():
+def test_mermaid_fence_escapes_special_characters_and_keeps_quotes():
     md = '```mermaid\nflowchart LR\n  A -->|"a < b"| B\n```'
     result = render_markdown(md)
-    assert "&lt;" not in result
-    assert "&gt;" not in result
-    assert 'A -->|"a < b"| B' in result
+    assert 'A --&gt;|"a &lt; b"| B' in result
 
 
 def test_pipe_table():
@@ -195,4 +193,4 @@ def test_mixed_document():
     assert "<p>A paragraph with <strong>bold</strong> and <code>code</code>.</p>" in result
     assert "<ul>\n<li>item one</li>\n<li>item two</li>\n</ul>" in result
     assert "<!-- src: a.py -->" in result
-    assert '<pre class="mermaid">flowchart TD\n  A --> B</pre>' in result
+    assert '<pre class="mermaid">flowchart TD\n  A --&gt; B</pre>' in result

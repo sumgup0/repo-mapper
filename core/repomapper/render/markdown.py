@@ -36,7 +36,10 @@ inline-markdown renderer, and the classic source of subtle bugs):
   4. Links (``[text](url)``) last, since link text itself may contain bold
      or italic markup that should already have been rendered to HTML by
      the time the link wrapper is applied (link *text* becomes inline
-     HTML; the URL is used as-is inside the ``href`` attribute).
+     HTML; the URL goes into the ``href`` attribute with its quotes escaped).
+     A URL whose scheme is not in ``_ALLOWED_URL_SCHEMES`` makes no link: the
+     source stays visible as text, because a ``javascript:`` link copied from
+     a scanned repository would run code when clicked.
   5. Restore the code-span placeholders with their (already-escaped, HTML
      text-node-safe) content wrapped in ``<code>...</code>``.
 
@@ -57,6 +60,14 @@ _BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 _ITALIC_RE = re.compile(r"\*(.+?)\*")
 _LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)]*)\)")
 
+# A target with no scheme (a path, "#anchor" or "?query") is allowed as well.
+_ALLOWED_URL_SCHEMES = frozenset({"http", "https", "mailto"})
+_URL_SCHEME_RE = re.compile(r"([a-z][a-z0-9+.\-]*):", re.IGNORECASE)
+# Browsers drop leading control characters and spaces, and tabs and newlines
+# anywhere, before they read the scheme. Dropping all of them everywhere can
+# only refuse more.
+_URL_IGNORED_CHARS_RE = re.compile(r"[\x00-\x20]")
+
 # Delimiter-free placeholder prefix/suffix. A random UUID per render call
 # (see render_inline) keeps this from ever colliding with content that
 # happens to already contain the literal string "CODE_SPAN_PLACEHOLDER".
@@ -64,12 +75,19 @@ _PLACEHOLDER_TEMPLATE = "\x00CODE_SPAN_{token}_{index}\x00"
 
 
 def _escape_html(text: str) -> str:
-    """Escape ``&``, ``<``, ``>`` for safe inclusion in HTML text/attributes.
+    """Escape ``&``, ``<``, ``>`` for safe inclusion in HTML text.
+
+    Not enough for an attribute value: quotes are left alone.
 
     Order matters: ``&`` must be escaped first, otherwise the ``&`` inserted
     by escaping ``<``/``>`` would itself get re-escaped into ``&amp;amp;``.
     """
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _is_allowed_url(url: str) -> bool:
+    scheme = _URL_SCHEME_RE.match(_URL_IGNORED_CHARS_RE.sub("", url))
+    return scheme is None or scheme.group(1).lower() in _ALLOWED_URL_SCHEMES
 
 
 def render_inline(text: str) -> str:
@@ -95,13 +113,25 @@ def render_inline(text: str) -> str:
 
     bolded = _BOLD_RE.sub(r"<strong>\1</strong>", protected)
     italicized = _ITALIC_RE.sub(r"<em>\1</em>", bolded)
-    linked = _LINK_RE.sub(r'<a href="\2">\1</a>', italicized)
+
+    placeholder_re = re.compile(re.escape("\x00CODE_SPAN_" + token + "_") + r"(?P<index>\d+)" + re.escape("\x00"))
+
+    def _link(match: re.Match[str]) -> str:
+        # Backticks in a URL are part of the URL. Restoring them here also keeps
+        # the final pass from putting a <code> element, and any quote in it,
+        # inside the attribute.
+        url = placeholder_re.sub(lambda span: f"`{code_spans[int(span.group('index'))]}`", match.group(2))
+        if not _is_allowed_url(url):
+            return match.group(0)
+        href = url.replace('"', "&quot;")
+        return f'<a href="{href}">{match.group(1)}</a>'
+
+    linked = _LINK_RE.sub(_link, italicized)
 
     def _restore_code_span(match: re.Match[str]) -> str:
         index = int(match.group("index"))
         return f"<code>{code_spans[index]}</code>"
 
-    placeholder_re = re.compile(re.escape("\x00CODE_SPAN_" + token + "_") + r"(?P<index>\d+)" + re.escape("\x00"))
     return placeholder_re.sub(_restore_code_span, linked)
 
 

@@ -27,13 +27,11 @@ Recognized block types, each producing one HTML element:
   ``<pre><code>...</code></pre>`` with content HTML-escaped but *not* run
   through ``render_inline`` -- code-block content is literal text, not
   Markdown.
-* The one exception to that: a fence opened with ```` ```mermaid ```` ->
-  ``<pre class="mermaid">...</pre>``, with content passed through
-  completely verbatim and *unescaped*. Mermaid diagram syntax
-  (``flowchart TD``, ``-->``, etc.) must reach the browser exactly as
-  written or the bundled mermaid.js cannot parse it; HTML-escaping it (as a
-  generic code fence would) would turn e.g. ``-->`` arrows or comparison
-  operators into entities and break every diagram.
+* A fence opened with ```` ```mermaid ```` -> ``<pre class="mermaid">...</pre>``,
+  with its content HTML-escaped in the same way. Diagram text can come from a
+  scanned repository, so raw markup in it would run in the reader's browser.
+  Escaping does not change the diagram: mermaid.js decodes the element's source
+  once before it parses it, so ``-->`` and ``<br/>`` arrive as written.
 * GitHub-style pipe tables: a header row (``| a | b |``) immediately
   followed by a separator row (``|---|---|``, dashes/colons only) starts a
   table; every following ``| ... |`` line is a data row, until a
@@ -44,8 +42,8 @@ Recognized block types, each producing one HTML element:
   rendered via ``render_inline``. (Single-line only -- this project's
   guides do not need multi-line blockquote merging.)
 * HTML comments (``<!-- ... -->``, single-line or spanning multiple lines)
-  are recognized *before* every other rule and passed through completely
-  untouched, byte-for-byte, on their own output line. This is deliberate
+  are recognized *before* every other rule and each comment is passed
+  through byte-for-byte on its own output line. This is deliberate
   and load-bearing: Milestone 8 (the oracle) emits ``<!-- src: ... -->`` /
   ``<!-- why: ... -->`` citation comments into guide.md specifically so
   they survive into guide.html unmodified, and no other block rule (in
@@ -60,6 +58,10 @@ Recognized block types, each producing one HTML element:
   citation. A comment with prose after it on the same line is deliberately
   left alone (inline and escaped): splitting a line into three blocks would
   reorder the author's sentence.
+  Only what a browser also reads as one closed comment is passed through (see
+  ``_CLOSED_HTML_COMMENT_RE``). Anything else on the lines a comment block
+  covers is rendered as an escaped paragraph, because raw it would be live
+  markup.
 
 Blank lines separate blocks but never appear in the output themselves.
 """
@@ -81,15 +83,20 @@ _BLOCKQUOTE_RE = re.compile(r"^>\s?(.*)$")
 _HTML_COMMENT_START_RE = re.compile(r"^\s*<!--")
 _HTML_COMMENT_END_RE = re.compile(r"-->\s*$")
 
+# One comment that a browser ends exactly where this pattern does. Browsers also
+# end a comment at "--!>", and end one that starts "<!-->" or "<!--->" at once;
+# text after that point is live markup, so those forms do not match.
+_CLOSED_HTML_COMMENT = r"<!--(?!-?>)(?:(?!--!?>).)*-->"
+_CLOSED_HTML_COMMENT_RE = re.compile(_CLOSED_HTML_COMMENT, re.DOTALL)
+
 # A paragraph line ending in a COMPLETE, single-line HTML comment, e.g.
 # "Some sentence. <!-- src: a.py -->". The text part must contain at least
 # one non-space character (a line that is only a comment is already handled
-# by _HTML_COMMENT_START_RE, which takes priority). "(?:(?!-->).)*" keeps the
-# comment body from swallowing an earlier "-->" so the match really is one
-# complete comment, and the trailing "\s*$" anchors it to the end of the
+# by _HTML_COMMENT_START_RE, which takes priority). _CLOSED_HTML_COMMENT keeps
+# the match to one complete comment, and the trailing "\s*$" anchors it to the end of the
 # line -- a comment with prose after it deliberately does not match; see
 # render_markdown.
-_TRAILING_HTML_COMMENT_RE = re.compile(r"^(?P<text>.*\S)\s*(?P<comment><!--(?:(?!-->).)*-->)\s*$")
+_TRAILING_HTML_COMMENT_RE = re.compile(r"^(?P<text>.*\S)\s*(?P<comment>" + _CLOSED_HTML_COMMENT + r")\s*$")
 
 
 def _split_table_row(line: str) -> list[str]:
@@ -106,12 +113,29 @@ def _is_table_separator_row(line: str) -> bool:
     return len(cells) > 0 and all(_TABLE_SEPARATOR_CELL_RE.match(cell) for cell in cells)
 
 
+def _render_comment_block(text: str) -> list[str]:
+    """Pass the closed comments in ``text`` through and escape everything else."""
+    blocks: list[str] = []
+
+    def _append_escaped(rest: str) -> None:
+        if rest.strip():
+            blocks.append(f"<p>{render_inline(rest.strip())}</p>")
+
+    position = 0
+    for match in _CLOSED_HTML_COMMENT_RE.finditer(text):
+        _append_escaped(text[position : match.start()])
+        blocks.append(match.group())
+        position = match.end()
+    _append_escaped(text[position:])
+    return blocks
+
+
 def render_markdown(md: str) -> str:
     """Render the block-Markdown subset in ``md`` to an HTML string.
 
     See the module docstring for the recognized block types and the exact
-    rules governing each (especially HTML comments and ``mermaid`` fences,
-    both of which are handled differently from every other rule).
+    rules governing each (especially HTML comments, which are the only author
+    text that reaches the output unescaped).
     """
     lines = md.split("\n")
     output: list[str] = []
@@ -143,16 +167,17 @@ def render_markdown(md: str) -> str:
     while index < total:
         line = lines[index]
 
-        # HTML comments take priority over every other rule and are copied
-        # through verbatim, never merged into a paragraph. A comment may
-        # open and close on the same line, or span multiple lines.
+        # HTML comments take priority over every other rule and are never
+        # merged into a paragraph. A comment may open and close on the same
+        # line, or span multiple lines. The oracle's _scan_fences collects
+        # the same lines, so change this loop only together with that one.
         if _HTML_COMMENT_START_RE.match(line):
             _flush_open_blocks()
             comment_lines = [line]
             while not _HTML_COMMENT_END_RE.search(comment_lines[-1]) and index + 1 < total:
                 index += 1
                 comment_lines.append(lines[index])
-            output.append("\n".join(comment_lines))
+            output.extend(_render_comment_block("\n".join(comment_lines)))
             index += 1
             continue
 
@@ -184,11 +209,11 @@ def render_markdown(md: str) -> str:
             # fence at EOF still renders everything collected so far).
             if index < total:
                 index += 1
-            content = "\n".join(fence_lines)
+            content = _escape_code_block("\n".join(fence_lines))
             if language == "mermaid":
                 output.append(f'<pre class="mermaid">{content}</pre>')
             else:
-                output.append(f"<pre><code>{_escape_code_block(content)}</code></pre>")
+                output.append(f"<pre><code>{content}</code></pre>")
             continue
 
         unordered_match = _UNORDERED_LIST_ITEM_RE.match(line)

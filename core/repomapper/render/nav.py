@@ -26,6 +26,7 @@ heading text, so there is exactly one place the slugging scheme is defined
 
 from __future__ import annotations
 
+import html
 import re
 
 from repomapper.render.blocks import render_markdown
@@ -34,6 +35,8 @@ from repomapper.render.markdown import render_inline, slugify
 # Matches only h2/h3 (## or ###, not # or ####) -- deliberately narrower
 # than blocks.py's _ATX_HEADING_RE, which accepts h1 through h4.
 _NAV_HEADING_RE = re.compile(r"^(##|###)\s+(.*)$", re.MULTILINE)
+
+_PLACEHOLDER_RE = re.compile(r"\{\{(?:TITLE|NAV|CONTENT|THIRD_PARTY_NOTICES|MERMAID_JS)\}\}")
 
 
 def build_nav(md: str) -> str:
@@ -67,23 +70,18 @@ def assemble_html(md: str, title: str, shell: str, mermaid_js: str, notices: str
     never referenced by a ``src="..."`` URL -- which is what makes the
     resulting document self-contained (no network dependency to render
     diagrams). ``notices`` holds the licenses of that source, which have to
-    travel with every copy of it. ``title`` is inserted verbatim into both the shell's
-    ``<title>`` and its ``<h1>`` slot; callers are responsible for passing
-    already-safe plain text (this project's CLI always does).
+    travel with every copy of it. ``title`` is plain text; it is escaped here for
+    the shell's ``<title>`` and ``<h1>`` slots.
 
-    Substitution order does not matter here since none of ``content``,
-    ``nav``, ``mermaid_js`` or ``notices`` can themselves contain a literal
-    ``{{...}}`` placeholder token that would be mistaken for one of the
-    shell's own markers -- rendered Markdown output never emits that
-    syntax, and the vendored JS predates and is unrelated to it.
+    All placeholders are filled in one pass, so a value is never searched for
+    placeholders itself. A guide can contain ``{{CONTENT}}`` as text; filling
+    that in could put the page body inside a link's ``href``.
     """
-    content = render_markdown(md)
-    nav = build_nav(md)
-
-    result = shell
-    result = result.replace("{{TITLE}}", title)
-    result = result.replace("{{NAV}}", nav)
-    result = result.replace("{{CONTENT}}", content)
-    result = result.replace("{{THIRD_PARTY_NOTICES}}", notices)
-    result = result.replace("{{MERMAID_JS}}", mermaid_js)
-    return result
+    values = {
+        "{{TITLE}}": html.escape(title),
+        "{{NAV}}": build_nav(md),
+        "{{CONTENT}}": render_markdown(md),
+        "{{THIRD_PARTY_NOTICES}}": notices,
+        "{{MERMAID_JS}}": mermaid_js,
+    }
+    return _PLACEHOLDER_RE.sub(lambda match: values[match.group()], shell)
