@@ -172,5 +172,5 @@ oversights:
   relative and `#name` imports, for `tsconfig` path aliases (R15), and for the
   names of workspace packages and the files below them, traced from build output
   to source where the config says how (R14, R21, R22, 2026-12-21). `exports`
-  entries with a `*` and project `references` are not followed; see
-  `docs/brainstorms/2026-08-18-ts-import-accelerator-requirements.md`.
+  entries with a `*` and project `references` are not followed; see the
+  [requirements document](https://github.com/sumgup0/repo-mapper/blob/v1.0.3/docs/brainstorms/2026-08-18-ts-import-accelerator-requirements.md).

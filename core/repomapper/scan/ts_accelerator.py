@@ -8,7 +8,7 @@ because a hostile file can crash it or exhaust memory in ways no Python code can
 catch. Where a specifier leads is decided elsewhere, in ``ts_resolve.py``.
 
 Requirement numbers refer to
-``docs/brainstorms/2026-08-18-ts-import-accelerator-requirements.md``.
+https://github.com/sumgup0/repo-mapper/blob/v1.0.3/docs/brainstorms/2026-08-18-ts-import-accelerator-requirements.md
 """
 
 from __future__ import annotations

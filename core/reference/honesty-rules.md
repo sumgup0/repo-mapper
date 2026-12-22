@@ -216,7 +216,7 @@ mechanism in the pipeline, and the oracle hard-fails on every unresolved one.
 
 ```markdown
 <!-- src: core/repomapper/scan/inventory.py, core/repomapper/scan/assemble.py -->
-<!-- why: docs/plans/2026-06-27-repo-mapper-design.md -->
+<!-- why: docs/architecture/ingest.md -->
 <!-- scan: detail.files, summary.stub_count -->
 ```
 

@@ -7,7 +7,7 @@ target, standard library only). Without an accelerator no edge is produced and
 one warning says why, so a missing edge is never mistaken for a missing import.
 
 Requirement numbers refer to
-``docs/brainstorms/2026-08-18-ts-import-accelerator-requirements.md``.
+https://github.com/sumgup0/repo-mapper/blob/v1.0.3/docs/brainstorms/2026-08-18-ts-import-accelerator-requirements.md
 """
 
 from __future__ import annotations
