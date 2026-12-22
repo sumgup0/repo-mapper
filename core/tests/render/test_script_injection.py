@@ -47,6 +47,20 @@ def test_shell_starts_mermaid_in_strict_mode():
     assert shell.count("securityLevel") == 1
 
 
+def test_shell_forbids_loading_anything_from_another_server():
+    # A diagram label can hold an <img>, and a diagram's own CSS can hold a
+    # url(). Loading either would tell that server the guide was opened. The
+    # policy only covers what follows it, so it has to come first.
+    shell = _SHELL.read_text(encoding="utf-8")
+    policy = (
+        '<meta http-equiv="Content-Security-Policy" content="'
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+        "base-uri 'none'; form-action 'none'\"/>"
+    )
+    assert shell.count(policy) == 1
+    assert shell.index(policy) < min(shell.index("<style"), shell.index("<script"), shell.index("{{"))
+
+
 # --- HTML comments ----------------------------------------------------------
 
 

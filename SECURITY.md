@@ -16,6 +16,8 @@ repository cannot:
 - run code in the browser that opens `guide.html`: text copied from the
   repository into the guide or its diagrams is escaped, and links other than
   web, mail and relative ones are not made clickable;
+- make `guide.html` load anything from another server when it is opened, which
+  would tell that server so;
 - get free text into the map unchecked: names and import strings from the
   repository are checked before they are written.
 
@@ -25,9 +27,6 @@ The scripts cannot recognize every kind of secret; the
 [honesty rules](core/reference/honesty-rules.md#secret-redaction-policy) say which
 ones it misses. Read a guide before you share it. `repo-map.json` also holds the
 full path of the scanned folder, which can include your user name.
-
-A diagram copied from a repository can still make `guide.html` load an image from
-another server, which tells that server that the guide was opened.
 
 ## Reporting a vulnerability
 
