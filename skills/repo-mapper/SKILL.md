@@ -104,8 +104,9 @@ fences, redaction policy, confidence tags, the under-draw rule - is
    Expect roughly 3.7 MB of output whatever the guide's size - the vendored
    Mermaid payload is what makes it work offline. Expected, not a defect, but do
    not render many guides into a size-constrained location. Emit `guide.html`
-   only after checking `guide.md` for secrets and local paths (no tool does), and
-   tell the user to read it before sharing.
+   only after checking `guide.md` for secrets and local paths: the renderer refuses
+   recognized credential formats, but not other secrets or paths. Tell the user to
+   read it before sharing.
 7. **Trust contract** - `coverage-summary.json` plus the guide's Trust contract
    section, every field copied or counted from a machine-produced artifact.
 

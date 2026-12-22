@@ -123,8 +123,9 @@ When the scan cannot establish something, the guide says so instead of guessing.
 - The scanner runs nothing from the repository, and Claude is told not to either.
 - Credentials the scan recognizes are left out of `repo-map.json`, and files such
   as `.env` contribute key names only. It cannot recognize every kind of secret.
-- Claude is told never to put a secret in a guide, but no program checks the
-  finished guide for one. **Read a guide before you share it.**
+- Claude is told never to put a secret in a guide, and a guide containing a
+  credential in one of those known formats is refused. Other kinds of secret can
+  still get through. **Read a guide before you share it.**
 - `repo-map.json` holds the full path of the scanned folder, which can include
   your user name.
 

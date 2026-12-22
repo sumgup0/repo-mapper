@@ -290,8 +290,13 @@ CI, and airgapped. **Every rendered `guide.html` is roughly 3.7 MB regardless of
 content** because of that vendored payload. This is expected, not a defect - but
 do not render many guides into a size-constrained location.
 
-Redaction covers `repo-map.json` only. No tool checks the guide, so before you
-render, read `guide.md` for secret values and for local paths such as a home
+**The renderer refuses a guide that holds a recognized credential.** It exits `1`,
+writes no HTML, and lists the line and type of each one. Remove the value or name
+the setting that holds it, then run the oracle and the renderer again. Never split
+or disguise a value to get past the check.
+
+It knows only a few fixed formats, and does not look for local paths. So before you
+render, read `guide.md` for other secret values and for paths such as a home
 directory, and remove them. Then tell the user to read the guide before sharing
 it.
 
