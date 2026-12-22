@@ -21,7 +21,7 @@ repository cannot:
 - get free text into the map unchecked: names and import strings from the
   repository are checked before they are written.
 
-Two things are instructions to Claude, not checks made by a program: that it runs
+Two things are instructions to the model, not checks made by a program: that it runs
 nothing from the repository, and that it puts no other kind of secret in a guide.
 The scripts cannot recognize every kind of secret; the
 [honesty rules](core/reference/honesty-rules.md#secret-redaction-policy) say which
@@ -30,7 +30,7 @@ full path of the scanned folder, which can include your user name.
 
 ## Reporting a vulnerability
 
-If you find a repository that breaks any of these, or that gets Claude to break
+If you find a repository that breaks any of these, or that gets the model to break
 those instructions, please report it privately
 through GitHub: open the repository's **Security** tab and choose **Report a
 vulnerability**. Do not open a public issue.
@@ -44,6 +44,6 @@ only.
 ## Out of scope
 
 - Anything that needs the attacker to change repo-mapper itself, your Python
-  installation or your Claude Code settings.
+  installation or the settings of Claude Code or Codex.
 - The guide's prose being wrong about a repository. Accuracy problems are bugs;
   please open a normal issue.

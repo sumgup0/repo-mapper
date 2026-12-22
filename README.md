@@ -46,7 +46,8 @@ the guide deals with it.
 
 ## Requirements
 
-- [Claude Code](https://claude.com/claude-code). It is the only supported runtime.
+- [Claude Code](https://claude.com/claude-code). It is the only supported runtime;
+  [Codex](#codex-untested) may work but is untested.
 - Python 3.12 or later. The plugin installs no Python packages.
 - git, unless you scan a plain directory.
 
@@ -67,6 +68,20 @@ To update later, run these in a terminal and restart Claude Code:
 claude plugin marketplace update repo-mapper
 claude plugin update repo-mapper@repo-mapper
 ```
+
+### Codex (untested)
+
+Codex can read Claude Code plugins, and the skill is written to work there, but
+nobody has done a full run yet. To try it, in a terminal:
+
+```text
+codex plugin marketplace add sumgup0/repo-mapper
+codex plugin add repo-mapper@repo-mapper
+```
+
+By default Codex blocks network access for commands, so mapping a repository from
+a URL needs your approval. [The roadmap](core/playbook/roadmap.md#codex-adapter)
+lists what still has to be checked.
 
 ## Use
 
@@ -124,8 +139,8 @@ When the scan cannot establish something, the guide says so instead of guessing.
 ## Privacy and secrets
 
 - The scan runs on your computer and sends nothing anywhere. Writing the guide
-  does not: Claude reads the source files, so their contents go to your Claude
-  provider as in any Claude Code session.
+  does not: the model reads the source files, so their contents go to your model
+  provider, as in any Claude Code or Codex session.
 - The scanner runs nothing from the repository, and Claude is told not to either.
 - Credentials the scan recognizes are left out of `repo-map.json`, and files such
   as `.env` contribute key names only. It cannot recognize every kind of secret.
