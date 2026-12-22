@@ -304,7 +304,8 @@ names, CLI flags, domain concepts, and config keys.
 Besides files and modules, a prose token draws no advisory when it names
 something else the map records: a directory, a declared dependency, an npm
 script, a key from a config example file, the basename of a scanned file, a
-Cargo package name, a Node built-in, or a name a TypeScript file exports
+Cargo package name, a Node built-in, or a name a TypeScript or JavaScript
+file exports
 (`detail.exports`, schema 1.3). None of these satisfy a citation or a diagram
 node except directories as nodes. Only top-level exports are recorded, so
 `GenericParser` draws no advisory while a method such as `handleAlert` still
@@ -323,7 +324,8 @@ that are real mistakes, and report the rest as advisories.
 **Invariant: a graph node must exist in the scanned file set, or the edge is
 `unresolved`.** Under-draw; never assert structure you did not verify.
 
-- Import edges are resolved for **Python** always, and for **TypeScript** only when
+- Import edges are resolved for **Python** always, and for **TypeScript** and
+  **JavaScript** only when
   the map's `tool_versions` has `tree_sitter`. Every other language gets file
   tree, parsed manifests, and entrypoints - its cross-file edges are **not
   extracted at all** (they are absent from `import_edges[]`, not reported as
@@ -335,7 +337,7 @@ that are real mistakes, and report the rest as advisories.
   runtime, `third_party` is a package the repository declares in its own
   manifests, and `unresolved` means **nothing this scan accounts for**. Report
   them separately: a count that folds declared dependencies into `unresolved`
-  reads as alarming and says nothing. For TypeScript, `unresolved` with `low`
+  reads as alarming and says nothing. For TypeScript and JavaScript, `unresolved` with `low`
   confidence is a known limit of the scan, and with `high` confidence it can
   still have a cause the scan does not follow; see
   `core/reference/repo-map-schema.md` before calling an import broken.

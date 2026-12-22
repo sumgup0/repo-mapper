@@ -14,7 +14,8 @@ reader most wants and the thing v1 can least verify.** Only Python imports
 resolve across packages by name. TypeScript imports, when extracted at all, resolve
 by relative path, by a package's name or a path below it when that leads to a
 scanned file, and, with `low` confidence, by a `tsconfig` path alias or from build
-output back to its source. What leads to no single scanned file is recorded as
+output back to its source. JavaScript imports resolve in the same ways, with the files
+Node would load. What leads to no single scanned file is recorded as
 `unresolved` with `low` confidence. Every other language's specifiers are not
 extracted (absent from `import_edges[]`, with a run-level warning). Cargo workspaces are the
 exception at package level: `packages[]` holds their declared dependency graph.
@@ -106,7 +107,7 @@ config and CI files.
 important and must name, explicitly:
 
 - Which languages had no import resolution at all (everything except Python, and
-  TypeScript when `tool_versions` has `tree_sitter`).
+  TypeScript and JavaScript when `tool_versions` has `tree_sitter`).
 - Path aliases and workspace imports that stayed `unresolved`, and barrel
   re-exports that were never resolved.
 - Any package whose internal structure was not read.

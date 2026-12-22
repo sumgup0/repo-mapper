@@ -63,7 +63,7 @@ fences, redaction policy, confidence tags, the under-draw rule - is
    git calls at all). Read the `summary` tier first, pull `detail` per section,
    and check `truncation_applied`. `--max-tokens` is a best-effort ceiling, not
    a bound: `truncation_applied: true` means "pruned", not "fits". If a warning
-   says TypeScript imports were not extracted because the parser is missing or
+   says TypeScript or JavaScript imports were not extracted because the parser is missing or
    untested, offer it as Phase 1 describes - never install it yourself.
 
 **-- GATE A --**

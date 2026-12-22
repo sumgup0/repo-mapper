@@ -26,7 +26,7 @@ Nine required top-level fields.
 | `repo_root` | string | Absolute, resolved path to the scanned repository root. It can include a user name: do not copy it into a guide, and remove it before sharing the map. |
 | `git_ref` | string | The ref this scan represents. A label only: the scan reads the files on disk, whatever `--ref` says - **see the caveat below.** |
 | `generated_at` | string | ISO-8601 UTC timestamp stamped at scan time. |
-| `tool_versions` | object | String-to-string, e.g. `{"python": "3.14.2", "git": "git version 2.43.0"}`. `tree_sitter` and `tree_sitter_typescript` appear only when TypeScript imports were extracted. A plain-directory scan reports no git version at all. |
+| `tool_versions` | object | String-to-string, e.g. `{"python": "3.14.2", "git": "git version 2.43.0"}`. `tree_sitter` and `tree_sitter_typescript` appear only when TypeScript or JavaScript imports were extracted. A plain-directory scan reports no git version at all. |
 | `truncation_applied` | boolean | Whether the detail tier was pruned. **Governs two array shapes - see below.** |
 | `pruning_notes` | string array | What was pruned, in the order the pruning steps ran. Empty when `truncation_applied` is `false`. |
 | `summary` | object | The compact tier. Never pruned. |
@@ -202,7 +202,7 @@ name.
 
 ### `import_edges[]`
 
-The resolved import graph for Python, and for TypeScript when the optional parser
+The resolved import graph for Python, and for TypeScript and JavaScript when the optional parser
 ran, plus external, third-party, and unresolved edges. `lang` says which. Shape depends on `truncation_applied`.
 
 In the full shape:
@@ -240,7 +240,8 @@ as "no target file", never as invalid.
 - **Python:** always, via `ast`.
 - **TypeScript (`.ts`, `.tsx`):** only when `tool_versions` has `tree_sitter`.
   Otherwise `warnings[]` says that TypeScript imports were not extracted, and why.
-- **Everything else, JavaScript included:** never. `warnings[]` carries one
+- **JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`):** the same, with the same parser.
+- **Everything else:** never. `warnings[]` carries one
   run-level entry.
 
 A language that was not processed is absent from this array, not present as
@@ -252,7 +253,27 @@ warning names it and counts the rest (`<path>: N imports left out, over the limi
 of 5000 per file`). No real file measured came close: the most was 1,283, over
 about 15,600 files (2026-12-17). The limit exists because one hostile 2 MB file
 can hold 200,000 imports. Python keeps module-level imports first, in source
-order; TypeScript keeps them in source order.
+order; TypeScript and JavaScript keep them in source order.
+
+**What a JavaScript edge can and cannot say.** The rules for TypeScript below
+apply, except that a JavaScript file is resolved as Node would run it:
+
+- A path that is a file comes first, then `.js` and `.json` are added. `.jsx`,
+  `.ts` and `.tsx` come after them, because bundlers add those and Node does not.
+  A script always comes before a directory of the same name. `./b.js` leads to
+  `b.js` even beside a `b.ts`, and to `b.ts` only without it.
+- Declaration files (`.d.ts`) are never a target, and neither are the `types` and
+  `typings` fields or the `types` condition. A package's name leads to its
+  `exports`, or without that to `main`, or to `index.js`. A path to a directory
+  with its own `package.json`, such as `require("../")`, reads `main` and never
+  `exports`.
+- A package whose `exports` give `require` another file than `import` is
+  `unresolved` with `low` confidence: the map does not record which one an import
+  was written with.
+- `module.exports` and `exports.x` give no names in `exports[]`, and no warning
+  says so. Aliases in `jsconfig.json` are not read, without a warning too. Flow
+  types are parse errors, and so is a TypeScript keyword such as `interface` used
+  as a variable in some places.
 
 **What a TypeScript edge can and cannot say.**
 
@@ -408,7 +429,7 @@ internal dependencies can exceed `--max-tokens` on its own.
 ### `exports[]`
 
 A sorted list of unique names that the top-level `export` statements of scanned
-TypeScript files give them, such as `GenericParser`. It holds names only, not
+TypeScript and JavaScript files give them, such as `GenericParser`. It holds names only, not
 the files that export them. Search the repository for a name to find its file.
 
 ```json
@@ -419,10 +440,11 @@ the files that export them. Search the repository for a name to find its file.
 oracle, so it draws no advisory. It never satisfies a citation or a diagram
 node: a symbol is not a file, so cite the file that declares it.
 
-**Coverage.** TypeScript (`.ts`, `.tsx`) only, and only when `tool_versions` has
-`tree_sitter`. Otherwise the array is empty, and the warning that TypeScript
+**Coverage.** TypeScript and JavaScript only, and only when `tool_versions` has
+`tree_sitter`. Otherwise the array is empty, and the warning that their
 imports were not extracted covers names too.
 
+- From JavaScript: ES module exports only, never `module.exports`.
 - Recorded: `export function`, `class`, `abstract class`, `interface`, `type`,
   `enum` and `namespace`; `export const`, `let` and `var` with a plain name;
   `export declare ...`; `export { a, b as c }` within the file (records `a` and

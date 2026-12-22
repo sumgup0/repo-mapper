@@ -510,7 +510,10 @@ declined, and a real parser removes it.
 - JavaScript/JSX edges: not in this scope. The same resolver would serve, but it
   needs a third package (`tree-sitter-javascript`, also >=3.10), and JS
   resolution semantics without a tsconfig are looser. Revisit after phase A
-  lands and is measured.
+  lands and is measured. **Superseded 2026-12-21:** JavaScript is in scope, and
+  no third package is needed. The TSX grammar read 1,124 of the 1,126 JavaScript
+  files in an npm install without an error. Resolution follows Node; see
+  `core/reference/repo-map-schema.md`.
 - No `.vue`/`.svelte`/`.astro` single-file components, no `import.meta.glob`,
   no bundler-specific aliases outside tsconfig, no `paths` wildcards mapping to
   multiple candidate directories beyond first-unique-hit.
