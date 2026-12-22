@@ -1,6 +1,6 @@
 {
   "name": "repo-mapper",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Generate a self-contained HTML architecture guide for any repository, grounded in a deterministic scan and honest about what is verified vs inferred.",
   "author": {
     "name": "sumgup0"

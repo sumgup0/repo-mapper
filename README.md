@@ -37,6 +37,13 @@ API, library, command-line tool or monorepo) and usually include:
 - how to run it locally
 - a trust section: how much was read, what was left out, what is unverified
 
+![The first page of a guide, with a sidebar of sections and a diagram of how repo-mapper works](docs/images/sample-guide.png)
+
+This is repo-mapper's guide to its own code. To see all of it,
+[download the sample guide](https://github.com/sumgup0/repo-mapper/releases/download/v1.0.3/sample-guide.html)
+and open it in a browser. Its worked example shows a mistake the scan made, and how
+the guide deals with it.
+
 ## Requirements
 
 - [Claude Code](https://claude.com/claude-code). It is the only supported runtime.
