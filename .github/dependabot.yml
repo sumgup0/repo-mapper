@@ -1,0 +1,19 @@
+# Keeps the GitHub Actions used by the workflows current, in one weekly PR.
+#
+# Not covered, on purpose or because Dependabot cannot see it:
+# - pytest in requirements-dev.txt has no upper limit, so CI already installs
+#   the newest release.
+# - ruff, mypy and tree-sitter are pinned in the `run:` lines of ci.yml, which
+#   Dependabot does not read. The comments there say why each pin is deliberate.
+# - Mermaid is vendored in core/assets and updated by hand with its notices.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+    groups:
+      actions:
+        patterns: ["*"]
