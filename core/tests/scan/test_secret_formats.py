@@ -9,7 +9,7 @@ from __future__ import annotations
 import time
 
 import pytest
-from repomapper.scan.secrets import find_secrets, redact
+from repomapper.scan.secrets import find_secrets, redact, redact_config_line
 
 _ALNUM = "a1B2c3D4e5F6g7H8i9J0"  # 20 characters
 _JWT = "eyJ" + "hbGciOiJ9" + "." + "eyJ" + _ALNUM * 5 + "." + _ALNUM * 5
@@ -148,3 +148,59 @@ def test_near_match_inside_an_unclosed_brace_password_stays_fast():
     start = time.perf_counter()
     redact(text)
     assert time.perf_counter() - start < 2.0
+
+
+# "eyJ" repeated with no dot: before the left boundary on _JWT_RE every "eyJ"
+# was a start that scanned the rest of the run (1.28 s at 48 KB, 2026-12-22).
+@pytest.mark.parametrize("text", ["eyJ" * 700_000, "eyJa." + "eyJ" * 700_000], ids=["no-dot", "one-dot"])
+def test_a_run_of_jwt_prefixes_is_redacted_in_linear_time(text):
+    start = time.perf_counter()
+    redact(text)
+    elapsed = time.perf_counter() - start
+    assert elapsed < 2.0, f"took {elapsed:.2f}s (possible ReDoS)"
+
+
+def test_a_run_of_jwt_prefixes_is_searched_in_linear_time():
+    start = time.perf_counter()
+    find_secrets("eyJ" * 700_000)
+    elapsed = time.perf_counter() - start
+    assert elapsed < 2.0, f"took {elapsed:.2f}s (possible ReDoS)"
+
+
+@pytest.mark.parametrize("before", ["", " ", "=", '"', ":", "Bearer "])
+def test_jwt_is_redacted_after_any_ordinary_separator(before):
+    redacted, counts = redact(before + _JWT + "\n")
+
+    assert counts == {"jwt": 1}
+    assert _JWT not in redacted
+    assert redacted.startswith(before)
+
+
+@pytest.mark.parametrize("glue", ["x", "%20", "%3D", "\\n", "Bearer-", "token_"])
+def test_jwt_glued_to_the_text_before_it_is_still_redacted(glue):
+    # A token is often glued to what comes before it: a URL-encoded space or
+    # "=", the two characters of an escaped newline in a JSON string. The glued
+    # word characters go with it; showing less beats missing a token.
+    text = "Authorization: " + glue + _JWT + " end"
+
+    redacted, counts = redact(text)
+
+    assert counts == {"jwt": 1}
+    assert _JWT not in redacted
+    assert redacted.endswith(" end")
+
+
+def test_a_suspicious_key_made_of_repeats_is_judged_in_linear_time():
+    # "encrypt" + any word characters + "key" used to rescan the rest of the
+    # key from every "encrypt": 2.75 s at 56 KB (2026-12-22).
+    line = "encrypt" * 280_000 + "=x"
+
+    start = time.perf_counter()
+    redact_config_line(line)
+
+    assert time.perf_counter() - start < 2
+
+
+@pytest.mark.parametrize("key", ["ENCRYPTION_KEY", "encrypt_key", "encryptedDataKey", "encryption-master-key"])
+def test_encryption_key_names_are_still_suspicious(key):
+    assert redact_config_line(f"{key}=Zx9pQ2mN7vK4wR8tY1uB3cD5")[1] == {"entropy": 1}

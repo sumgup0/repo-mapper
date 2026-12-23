@@ -36,8 +36,9 @@ ReDoS hardening (M2 precedent): M2 shipped a real, independently-reproduced
 O(n^2) DoS (XML entity-expansion in ``manifests.py``'s pom.xml parser, fixed
 in 72120e6). This module is held to the same bar. Every pattern here is
 either a fixed-width/simple-character-class match with no nested or
-ambiguous quantifiers (AWS/GitHub/Slack/JWT: all provably linear, confirmed
-by adversarial timing), or -- for the PEM block, which *cannot* be expressed
+ambiguous quantifiers (AWS/GitHub/Slack: all provably linear, confirmed by
+adversarial timing; JWT is linear only because each run has one start, see the
+comment above ``_JWT_RE``), or -- for the PEM block, which *cannot* be expressed
 this way as a single lazy-dot-star regex without reintroducing exactly M2's
 failure shape -- implemented as a two-pass linear scan (see
 ``_find_pem_spans``) instead of the naive
@@ -79,6 +80,11 @@ StrPath = Union[str, "os.PathLike[str]"]
 # one ends and the next begins (the JWT pattern's three segments are
 # separated by a literal "." that is itself excluded from the `[\w-]`
 # segment alphabet, so each segment's match boundary is unambiguous).
+# Unambiguous segments were not enough for JWT: its "eyJ" prefix is made of
+# characters its own segment class accepts, so in a run of "eyJ" with no dot
+# every "eyJ" was a start that scanned the rest of the run. Measured
+# 2026-12-22: 1.28 s at 48 KB, about half an hour at the 2 MB read cap.
+# _JWT_RE now gives each run exactly one start.
 
 AWS_ACCESS_KEY = "aws_access_key"
 GITHUB_PAT = "github_pat"
@@ -125,7 +131,13 @@ _DATABASE_URL_RE = re.compile(
     r"(?P<user>[^\s:/@]{0,100}):(?!" + _PLACEHOLDER_PASSWORD + r"@)[^\s/@\"'`<>]{1,200}@"
 )
 _SLACK_TOKEN_RE = re.compile(r"xox[baprs]-[0-9A-Za-z-]+")
-_JWT_RE = re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]+")
+# One start per run of word characters keeps the pattern linear (see above):
+# the left boundary picks the start, and the lookahead drops a run with no
+# dotted structure after one pass. A token is often glued to what precedes it
+# ("%20" for a space in a URL, the "n" of an escaped newline in JSON), so the
+# match may begin before "eyJ" and takes the glued characters with it: showing
+# less is the safe side. Measured 2026-12-22 at 2 MB: 0.1 s for a run of "eyJ".
+_JWT_RE = re.compile(r"(?<![\w-])(?=[\w-]+\.[\w-]+\.[\w-])[\w-]*?eyJ[\w-]+\.[\w-]+\.[\w-]+")
 
 # Simple, single-quantifier patterns applied via re.sub in a fixed order.
 # Order matters only in that later patterns run against text already
@@ -318,9 +330,11 @@ ENTROPY = "entropy"
 # secret-qualifying word (`api_key`, `secret_key`, `private_key`,
 # `encryption_key`, `access_key`, `auth_key`, `signing_key`, `session_key`,
 # `master_key`) or when it IS the entire key name (`KEY=...`).
+# The run after `encrypt` is bounded: unbounded, a key made of repeated
+# "encrypt" was rescanned from each one, 2.75 s at 56 KB (2026-12-22).
 SUSPICIOUS_KEY_PATTERN = re.compile(
     r"secret|token|pwd|password|passwd|credential"
-    r"|(?:api|private|access|auth|encrypt\w*|signing|session|master)[_-]?key"
+    r"|(?:api|private|access|auth|encrypt\w{0,64}|signing|session|master)[_-]?key"
     r"|^key$",
     re.IGNORECASE,
 )

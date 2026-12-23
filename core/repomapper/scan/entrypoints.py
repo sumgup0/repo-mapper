@@ -42,9 +42,11 @@ _MAIN_GUARD_RE = re.compile(r"""if\s+__name__\s*==\s*["']__main__["']\s*:""")
 
 # Dockerfile instructions are case-insensitive per the Dockerfile spec, but
 # by convention are almost always uppercase; match case-insensitively at the
-# start of a line to be robust either way.
-_DOCKER_CMD_RE = re.compile(r"^\s*CMD\b", re.IGNORECASE | re.MULTILINE)
-_DOCKER_ENTRYPOINT_RE = re.compile(r"^\s*ENTRYPOINT\b", re.IGNORECASE | re.MULTILINE)
+# start of a line to be robust either way. The indent is spaces and tabs only:
+# "\s*" crossed line breaks, so in a file of blank lines every line was a start
+# that scanned the rest (0.48 s at 16 KB, about two hours at 2 MB, 2026-12-22).
+_DOCKER_CMD_RE = re.compile(r"^[ \t]*CMD\b", re.IGNORECASE | re.MULTILINE)
+_DOCKER_ENTRYPOINT_RE = re.compile(r"^[ \t]*ENTRYPOINT\b", re.IGNORECASE | re.MULTILINE)
 
 # Filename -> kind for files that are entrypoints "by convention" even with
 # no content evidence. Used only when no stronger (content-based) signal
