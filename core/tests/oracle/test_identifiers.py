@@ -507,3 +507,23 @@ def test_asymmetric_flowchart_shape_does_not_become_a_bare_token():
     md = "```mermaid\nflowchart LR\n  A>core/x.py] --> B\n```\n"
 
     assert extract_claims(md).mermaid_refs == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "graph LR; core/fake.py --> B",
+        "flowchart LR\n  style A fill:#fff; core/fake.py --> B",
+        "flowchart LR\n  A --> B; core/fake.py --> C;",
+    ],
+)
+def test_a_flowchart_statement_after_a_semicolon_is_read_like_one_on_its_own_line(body):
+    md = f"```mermaid\n{body}\n```\n"
+
+    assert extract_claims(md).mermaid_refs == ["core/fake.py"]
+
+
+def test_a_semicolon_inside_a_quoted_flowchart_label_does_not_start_a_statement():
+    md = '```mermaid\nflowchart LR\n  A["first; core/x.py --> B"] --> C\n```\n'
+
+    assert "core/x.py" not in extract_claims(md).mermaid_refs

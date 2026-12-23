@@ -546,7 +546,7 @@ def _extract_sequence_participants(fence_body: str) -> list[str]:
 # titles. It is conservative because a false hard failure is costly: only a
 # token with a "/" or "." is kept, multi-word text is never sub-extracted (the
 # cookbook's rule that the oracle does not pull a path out of prose), and
-# directive lines (style, classDef, click, ...) are skipped whole.
+# directive statements (style, classDef, click, ...) are skipped whole.
 # fmt: off
 _FLOWCHART_SKIP_WORDS = frozenset(
     {
@@ -570,44 +570,70 @@ _CLASS_SUFFIX_RE = re.compile(r":::\S+")
 _NOT_IN_A_BARE_TOKEN = frozenset('[](){}<>|"')
 
 
+def _flowchart_statements(line: str) -> list[str]:
+    """Split one flowchart line on the ";" that end statements.
+
+    A ";" inside a quoted string or a bracketed label is text. Without the
+    split, whatever followed "graph LR;" or "style A fill:#fff;" on the same
+    line went unread with the header or the directive.
+    """
+    statements: list[str] = []
+    start = depth = 0
+    quoted = False
+    for index, character in enumerate(line):
+        if character == '"':
+            quoted = not quoted
+        elif quoted:
+            continue
+        elif character in "[({":
+            depth += 1
+        elif character in "])}":
+            depth = max(depth - 1, 0)
+        elif character == ";" and depth == 0:
+            statements.append(line[start:index])
+            start = index + 1
+    statements.append(line[start:])
+    return [statement.strip() for statement in statements if statement.strip()]
+
+
 def _extract_flowchart_bare_tokens(fence_body: str) -> list[str]:
     """Return the single slashed or dotted tokens a flowchart displays unbracketed."""
     candidates: list[str] = []
     labelled: set[str] = set()
     header_seen = False
     for line in _lines_after_frontmatter(fence_body):
-        stripped = line.strip()
-        if not stripped or stripped.startswith("%%"):
+        if line.strip().startswith("%%"):
             continue
-        if not header_seen:
-            header_seen = True
-            continue
-        first_word = stripped.split()[0].lower()
-        if first_word in _FLOWCHART_SKIP_WORDS:
-            continue
-        if first_word == "subgraph":
-            title = stripped[len("subgraph") :].strip()
-            # A quoted or bracketed title is label text, already read by
-            # _MERMAID_LABEL_RE, and whatever precedes it is an id.
-            if title and '"' not in title and "[" not in title:
-                candidates.append(title)
-            continue
-        statement = _QUOTED_STRING_RE.sub('""', stripped)
-        for edge_label in _PIPE_EDGE_LABEL_RE.findall(statement):
-            text = edge_label.strip()
-            if text and text != '""':
-                candidates.append(text)
-        statement = _PIPE_EDGE_LABEL_RE.sub(" ", statement)
-        previous = None
-        while previous != statement:
-            previous = statement
-            statement = _INNERMOST_BRACKET_RE.sub(_LABEL_MARKER, statement)
-        for segment in _FLOWCHART_SPLIT_RE.split(statement):
-            segment = _CLASS_SUFFIX_RE.sub("", segment.strip())
-            if _LABEL_MARKER in segment:
-                labelled.add(segment.split(_LABEL_MARKER, 1)[0].strip().removesuffix("@"))
-            elif '""' not in segment:
-                candidates.append(segment)
+        for source in _flowchart_statements(line):
+            if not header_seen:
+                header_seen = True
+                continue
+            first_word = source.split()[0].lower()
+            if first_word in _FLOWCHART_SKIP_WORDS:
+                continue
+            if first_word == "subgraph":
+                title = source[len("subgraph") :].strip()
+                # A quoted or bracketed title is label text, already read by
+                # _MERMAID_LABEL_RE, and whatever precedes it is an id.
+                if title and '"' not in title and "[" not in title:
+                    candidates.append(title)
+                continue
+            statement = _QUOTED_STRING_RE.sub('""', source)
+            for edge_label in _PIPE_EDGE_LABEL_RE.findall(statement):
+                text = edge_label.strip()
+                if text and text != '""':
+                    candidates.append(text)
+            statement = _PIPE_EDGE_LABEL_RE.sub(" ", statement)
+            previous = None
+            while previous != statement:
+                previous = statement
+                statement = _INNERMOST_BRACKET_RE.sub(_LABEL_MARKER, statement)
+            for segment in _FLOWCHART_SPLIT_RE.split(statement):
+                segment = _CLASS_SUFFIX_RE.sub("", segment.strip())
+                if _LABEL_MARKER in segment:
+                    labelled.add(segment.split(_LABEL_MARKER, 1)[0].strip().removesuffix("@"))
+                elif '""' not in segment:
+                    candidates.append(segment)
     # An id that receives a label anywhere displays the label, not the id.
     return [
         token
