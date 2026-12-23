@@ -105,12 +105,12 @@ from repomapper.scan.ts_resolve import NODE_BUILTIN_SUBPATHS, NODE_BUILTINS
 
 # --- Citations: <!-- src: ... --> / <!-- why: ... --> / <!-- scan: ... --> --
 #
-# Matches the *entire* HTML comment, capturing the prefix ("src", "why", "scan")
-# and the raw content after the colon separately so the content can be
-# split on commas independently of which prefix introduced it.
+# ``_citation_matches`` finds the *entire* HTML comment, capturing the prefix
+# ("src", "why", "scan") and the raw content after the colon separately so the
+# content can be split on commas independently of which prefix introduced it.
 #
-# IGNORECASE and DOTALL are both required, because the renderer accepts more
-# than the single-line lowercase form: it copies ANY HTML comment through
+# Any letter case and multi-line comments both count, because the renderer
+# accepts more than the single-line lowercase form: it copies ANY HTML comment through
 # verbatim and explicitly supports comments spanning multiple lines
 # (blocks.py's module docstring). So "<!-- SRC: a.py -->" and
 #
@@ -121,10 +121,16 @@ from repomapper.scan.ts_resolve import NODE_BUILTIN_SUBPATHS, NODE_BUILTINS
 #
 # both reach guide.html looking exactly as authoritative as the canonical
 # form, and an oracle that silently declines to validate them is the same
-# false negative as not seeing them at all. The pattern stays non-greedy up
-# to the first "-->", so a malformed "<!--" with no closer anywhere still
-# matches nothing rather than swallowing the rest of the document.
-_CITATION_RE = re.compile(r"<!--\s*(src|why|scan)\s*:\s*(.*?)\s*-->", re.IGNORECASE | re.DOTALL)
+# false negative as not seeing them at all. A comment ends at the first "-->",
+# so a malformed "<!--" with no closer anywhere still matches nothing rather
+# than swallowing the rest of the document.
+#
+# A scanner rather than the regex it replaced (audit, 2026-12-22):
+# ``<!--\s*(src|why|scan)\s*:\s*(.*?)\s*-->`` rescanned to the end of the text
+# for every opener with no closer, so a guide of many unclosed openers took
+# time growing with the square of its size. The scanner returns exactly what
+# that regex's matches did, which the tests check against the old pattern.
+_CITATION_HEAD_RE = re.compile(r"\s*(src|why|scan)\s*:", re.IGNORECASE)
 
 # --- Fenced blocks: mirrored from the renderer's own state machine ----------
 #
@@ -183,8 +189,9 @@ _INLINE_CODE_SPAN_RE = re.compile(r"`[^`\n]*`")
 # ``_TRAILING_HTML_COMMENT_RE`` (same duplication rule as the fence patterns
 # above): the renderer splits such a line and emits the comment verbatim, so
 # the comment is a real citation and its backticks are not a prose example.
-_CLOSED_HTML_COMMENT = r"<!--(?!-?>)(?:(?!--!?>).)*-->"
-_TRAILING_HTML_COMMENT_RE = re.compile(r"^(?P<text>.*\S)\s*(?P<comment>" + _CLOSED_HTML_COMMENT + r")\s*$")
+# ``_split_trailing_comment`` is that pattern as a linear scan; this is the
+# closer search it uses.
+_COMMENT_CLOSE_RE = re.compile(r"--!?>")
 
 # Node/edge label content: text inside [...], (...), {...}, or "..." --
 # Mermaid's own node-shape and label delimiters. This deliberately targets
@@ -381,10 +388,56 @@ def _scan_fences(md: str) -> tuple[list[str], str, str]:
 
 def _without_prose_code_spans(line: str) -> str:
     """``line`` with its inline code spans removed, except inside a trailing comment."""
-    trailing = _TRAILING_HTML_COMMENT_RE.match(line)
+    trailing = _split_trailing_comment(line)
     if trailing is None:
         return _INLINE_CODE_SPAN_RE.sub("", line)
-    return _INLINE_CODE_SPAN_RE.sub("", trailing.group("text")) + " " + trailing.group("comment")
+    text, comment = trailing
+    return _INLINE_CODE_SPAN_RE.sub("", text) + " " + comment
+
+
+def _split_trailing_comment(line: str) -> tuple[str, str] | None:
+    """``(text, comment)`` if one-line ``line`` is prose ending in a complete HTML comment.
+
+    Equal to matching
+    ``^(?P<text>.*\\S)\\s*(?P<comment><!--(?!-?>)(?:(?!--!?>).)*-->)\\s*$``, and
+    the same steps as the function of this name in blocks.py: the comment ends
+    at the first "-->" or "--!>" after its opener, and that must be the "-->"
+    ending the line.
+    """
+    stripped = line.rstrip()
+    if not stripped.endswith("-->"):
+        return None
+    # Only the rightmost opener needs checking: an earlier opener's content
+    # would contain whatever made the rightmost one fail.
+    opener = stripped.rfind("<!--", 0, len(stripped) - 3)
+    if opener == -1 or stripped.startswith((">", "->"), opener + 4):
+        return None
+    closer = _COMMENT_CLOSE_RE.search(stripped, opener + 4)
+    if closer is None or closer.start() != len(stripped) - 3:
+        return None
+    text = stripped[:opener].rstrip()
+    return (text, stripped[opener:]) if text else None
+
+
+def _citation_matches(text: str) -> list[tuple[int, int, str, str]]:
+    """``(start, end, prefix, content)`` of every citation comment in ``text``, in order.
+
+    ``content`` is the text between the colon and the first "-->", stripped.
+    """
+    matches: list[tuple[int, int, str, str]] = []
+    position = 0
+    while (opener := text.find("<!--", position)) != -1:
+        head = _CITATION_HEAD_RE.match(text, opener + 4)
+        if head is None:
+            position = opener + 1
+            continue
+        closer = text.find("-->", head.end())
+        if closer == -1:
+            # No later opener has a closer either.
+            break
+        matches.append((opener, closer + 3, head.group(1), text[head.end() : closer].strip()))
+        position = closer + 3
+    return matches
 
 
 def _extract_citations(citation_text: str) -> tuple[list[str], list[str]]:
@@ -405,7 +458,7 @@ def _extract_citations(citation_text: str) -> tuple[list[str], list[str]]:
     """
     citations: list[str] = []
     scan_fields: list[str] = []
-    for prefix, content in _CITATION_RE.findall(citation_text):
+    for _, _, prefix, content in _citation_matches(citation_text):
         entries = scan_fields if prefix.lower() == "scan" else citations
         for piece in content.split(","):
             stripped = piece.strip()
@@ -656,8 +709,13 @@ def _extract_prose_backticks(outside_text: str) -> list[str]:
     prose author ever wrote. Citations are stripped here too, so a
     back-ticked-looking substring inside one is never counted as prose.
     """
-    without_citations = _CITATION_RE.sub("", outside_text)
-    return re.findall(r"`([^`]+)`", without_citations)
+    kept: list[str] = []
+    position = 0
+    for start, end, _, _ in _citation_matches(outside_text):
+        kept.append(outside_text[position:start])
+        position = end
+    kept.append(outside_text[position:])
+    return re.findall(r"`([^`]+)`", "".join(kept))
 
 
 def _dedupe_sorted(items: list[str]) -> list[str]:
@@ -866,6 +924,16 @@ def _names_a_directory(ref: str, directories: set[str]) -> bool:
     return ref.removesuffix("/") in directories
 
 
+def _shown(text: str) -> str:
+    """``text`` with each non-printable character replaced by its Python escape.
+
+    check_identifiers.py prints the messages to a terminal, and a citation entry
+    can hold escape sequences and line breaks that would erase or forge the
+    checker's lines. Printable non-ASCII letters stay as written.
+    """
+    return "".join(char if char.isprintable() else char.encode("unicode_escape").decode("ascii") for char in text)
+
+
 @dataclass
 class Report:
     """Result of validating one guide's claims against a scanned repo-map.json.
@@ -946,36 +1014,37 @@ def check(repo_map: dict[str, Any], md: str) -> Report:
     hard_failures: list[str] = []
     soft_flags: list[str] = []
 
+    # Messages show guide text through _shown; the comparisons use it raw.
     for ref in claims.hard:
         if _resolve_ref(ref, file_paths, module_map, module_names):
             continue
         if ref not in cited and _names_a_directory(ref, directories):
             continue
         if ref in _KNOWN_TOOL_TOKENS:
-            soft_flags.append(f"advisory: '{ref}' is a tool artifact or sentinel, not part of the scanned set.")
+            soft_flags.append(f"advisory: '{_shown(ref)}' is a tool artifact or sentinel, not part of the scanned set.")
             continue
         ignored_segment = _matched_ignored_segment(ref, ignored_paths)
         if ignored_segment is not None:
             soft_flags.append(
-                f"advisory: '{ref}' is not in the scanned file set but sits under "
-                f"the ignored path segment '{ignored_segment}' -- may be real but "
+                f"advisory: '{_shown(ref)}' is not in the scanned file set but sits under "
+                f"the ignored path segment '{_shown(ignored_segment)}' -- may be real but "
                 f"out of scan scope, not necessarily fabricated."
             )
             continue
         if ref not in cited and _is_bare_word(ref):
             soft_flags.append(
-                f"advisory: diagram label '{ref}' is a bare word that does not match "
+                f"advisory: diagram label '{_shown(ref)}' is a bare word that does not match "
                 f"any scanned file, module, or import-graph symbol -- may be a concept "
                 f"label rather than a claim about the repo."
             )
             continue
         hard_failures.append(
-            f"unresolved reference: '{ref}' does not match any scanned file, "
+            f"unresolved reference: '{_shown(ref)}' does not match any scanned file, "
             f"module, or import-graph symbol -- likely fabricated."
         )
 
     hard_failures.extend(
-        f"unknown map field: '{name}' is not in repo-map.json."
+        f"unknown map field: '{_shown(name)}' is not in repo-map.json."
         for name in _dedupe_sorted(claims.scan_fields)
         if not _map_has_field(repo_map, name)
     )
@@ -987,7 +1056,7 @@ def check(repo_map: dict[str, Any], md: str) -> Report:
         if token in recorded or _names_a_directory(token, directories) or token.startswith("node:"):
             continue
         soft_flags.append(
-            f"advisory: prose token '{token}' does not match any scanned file, module, or import-graph symbol."
+            f"advisory: prose token '{_shown(token)}' does not match any scanned file, module, or import-graph symbol."
         )
 
     return Report(hard_failures=hard_failures, soft_flags=soft_flags, ok=not hard_failures)
