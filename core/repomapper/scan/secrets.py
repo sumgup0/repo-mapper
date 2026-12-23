@@ -544,7 +544,10 @@ def _looks_like_padded_base64(key: str, value: str) -> bool:
     at 20 characters; a 4-character tail passes about 23 percent of the time
     and discloses at most 3 bytes).
     """
-    if value.strip("="):
+    # What can follow the padding on the last line of a quoted multi-line
+    # value: its closing quote, and the comma, semicolon or backslash a JSON,
+    # shell or properties file puts after it.
+    if value.strip("=\"'`,;\\ \t"):
         return False
     has_upper = any("A" <= character <= "Z" for character in key)
     has_lower = any("a" <= character <= "z" for character in key)

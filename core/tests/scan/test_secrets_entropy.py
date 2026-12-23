@@ -1,5 +1,6 @@
 import base64
 
+import pytest
 from repomapper.scan.secrets import (
     SUSPICIOUS_KEY_PATTERN,
     config_keys_only,
@@ -304,3 +305,20 @@ def test_single_case_empty_assignments_in_an_env_example_are_kept():
     text = "DEBUG=\nNEXT_PUBLIC_API_URL=\nlower_case_key=\n"
 
     assert config_keys_only(".env.example", text) == ["DEBUG", "NEXT_PUBLIC_API_URL", "lower_case_key"]
+
+
+@pytest.mark.parametrize("tail", ['"', "'", '",', '";', "\\", '" ', "`"])
+def test_padded_base64_that_closes_a_quoted_multiline_value_is_not_a_key(tail):
+    # The last line of a quoted multi-line value is base64, its padding, and
+    # then the closing quote (or what a JSON or shell file puts after it).
+    one_pad = _PADDED_BASE64
+    two_pads = base64.urlsafe_b64encode(bytes(range(40, 71))).decode()
+    assert two_pads.endswith("==")
+    for last_line in (one_pad, two_pads):
+        text = f'DB_HOST=localhost\nSIGNING_KEY="first-line\n{last_line}{tail}\nDB_PORT=5432\n'
+
+        assert config_keys_only(".env", text) == ["DB_HOST", "SIGNING_KEY", "DB_PORT"], last_line + tail
+
+
+def test_a_single_case_key_with_an_empty_quoted_value_is_still_kept():
+    assert config_keys_only(".env.example", "DEBUG=\"\"\nlower_case_key=''\n") == ["DEBUG", "lower_case_key"]

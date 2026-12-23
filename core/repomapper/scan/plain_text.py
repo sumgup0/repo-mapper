@@ -67,16 +67,18 @@ def is_plain_label(text: Any) -> bool:
     """A dependency name, script name or config key.
 
     The characters of a plain specifier, at most 200 of them, no ``//`` and
-    nothing the secret scanner recognizes. Unlike a specifier, any number of
-    colons is accepted: npm script names (``test:unit:watch``) and Maven
-    coordinates (``group:artifact``) use them, and without ``//`` a colon
-    cannot start a URL that carries credentials.
+    nothing the secret scanner recognizes. Unlike a specifier, colons are
+    accepted: npm script names (``test:unit:watch``) and Maven coordinates
+    (``group:artifact``) use them. A colon with an ``@`` after it is refused,
+    because a URL can be written without its slashes and that is the shape
+    of ``user:password@host``.
     """
     return (
         isinstance(text, str)
         and 0 < len(text) <= _MAX_SPECIFIER_LENGTH
         and all(map(_is_plain_character, text))
         and "//" not in text
+        and "@" not in text.partition(":")[2]
         and not redact(text)[1]
     )
 

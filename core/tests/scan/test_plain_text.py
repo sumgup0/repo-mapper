@@ -91,3 +91,20 @@ def test_free_text_at_the_length_limit_is_accepted() -> None:
 def test_a_custom_length_limit_is_honoured() -> None:
     assert redacted_text("abcdef", max_length=5) is None
     assert redacted_text("abcde", max_length=5) == "abcde"
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["https:user:password@host", "user:password@registry.example", "token:x-oauth-basic@github.com"],
+)
+def test_a_label_shaped_like_credentials_before_a_host_is_refused(label: str) -> None:
+    # A URL can be written without its slashes, so "//" alone does not keep
+    # "name:secret@host" out.
+    assert not is_plain_label(label)
+
+
+@pytest.mark.parametrize(
+    "label", ["@scope/pkg", "org.apache:commons-lang3", "test:unit:watch", "git@github.com:org/repo"]
+)
+def test_colons_and_at_signs_that_carry_no_secret_are_still_plain_labels(label: str) -> None:
+    assert is_plain_label(label)
