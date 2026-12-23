@@ -40,9 +40,9 @@ API, library, command-line tool or monorepo) and usually include:
 ![The first page of a guide, with a sidebar of sections and a diagram of how repo-mapper works](docs/images/sample-guide.png)
 
 This is repo-mapper's guide to its own code. To see all of it,
-[download the sample guide](https://github.com/sumgup0/repo-mapper/releases/download/v1.0.3/sample-guide.html)
-and open it in a browser. Its worked example shows a mistake the scan made, and how
-the guide deals with it.
+[download the sample guide](https://github.com/sumgup0/repo-mapper/releases/download/v1.1.0/sample-guide.html)
+and open it in a browser. Its worked example shows three numbers from the scan
+that mislead when taken at face value, and how the guide deals with them.
 
 ## Requirements
 
