@@ -76,7 +76,7 @@ Recognized block types, each producing one HTML element:
   left alone (inline and escaped): splitting a line into three blocks would
   reorder the author's sentence.
   Only what a browser also reads as one closed comment is passed through (see
-  ``_CLOSED_HTML_COMMENT_RE``). Anything else on the lines a comment block
+  ``_closed_comment_spans``). Anything else on the lines a comment block
   covers is rendered as an escaped paragraph, because raw it would be live
   markup.
 
@@ -107,20 +107,70 @@ _BLOCKQUOTE_RE = re.compile(r"^>\s?(.*)$")
 _HTML_COMMENT_START_RE = re.compile(r"^\s*<!--")
 _HTML_COMMENT_END_RE = re.compile(r"-->\s*$")
 
-# One comment that a browser ends exactly where this pattern does. Browsers also
-# end a comment at "--!>", and end one that starts "<!-->" or "<!--->" at once;
-# text after that point is live markup, so those forms do not match.
-_CLOSED_HTML_COMMENT = r"<!--(?!-?>)(?:(?!--!?>).)*-->"
-_CLOSED_HTML_COMMENT_RE = re.compile(_CLOSED_HTML_COMMENT, re.DOTALL)
+# One closed comment is "<!--" up to the first "-->" after it, which is where a
+# browser ends it. Browsers also end a comment at "--!>", and end one that
+# starts "<!-->" or "<!--->" at once; text after that point is live markup, so
+# those forms are not closed comments. This is the rule of the regex
+# <!--(?!-?>)(?:(?!--!?>).)*-->, done by scanning instead: that regex let every
+# unclosed opener scan to the end of the text, so time grew with the square of
+# a guide's size.
+_COMMENT_OPENER = "<!--"
+_COMMENT_TERMINATOR_RE = re.compile(r"--!?>")
 
-# A paragraph line ending in a COMPLETE, single-line HTML comment, e.g.
-# "Some sentence. <!-- src: a.py -->". The text part must contain at least
-# one non-space character (a line that is only a comment is already handled
-# by _HTML_COMMENT_START_RE, which takes priority). _CLOSED_HTML_COMMENT keeps
-# the match to one complete comment, and the trailing "\s*$" anchors it to the end of the
-# line -- a comment with prose after it deliberately does not match; see
-# render_markdown.
-_TRAILING_HTML_COMMENT_RE = re.compile(r"^(?P<text>.*\S)\s*(?P<comment>" + _CLOSED_HTML_COMMENT + r")\s*$")
+
+def _closed_comment_spans(text: str) -> list[tuple[int, int]]:
+    """The ``(start, end)`` of every closed comment in ``text``, left to right."""
+    spans: list[tuple[int, int]] = []
+    position = 0
+    while True:
+        start = text.find(_COMMENT_OPENER, position)
+        if start == -1:
+            return spans
+        content_start = start + len(_COMMENT_OPENER)
+        if text.startswith((">", "->"), content_start):
+            position = start + 1
+            continue
+        terminator = _COMMENT_TERMINATOR_RE.search(text, content_start)
+        if terminator is None:
+            # Any later opener would need a terminator after this one's.
+            return spans
+        if terminator.group() == "-->":
+            spans.append((start, terminator.end()))
+            position = terminator.end()
+        else:
+            # "--!>" ends every opener whose content starts at or before it. An
+            # opener starting up to three characters before it ("<!---!>") has
+            # its content start after it, so it can still be closed later.
+            position = terminator.start() - 3
+
+
+def _split_trailing_comment(line: str) -> tuple[str, str] | None:
+    """Split a line ending in a closed comment into ``(text, comment)``.
+
+    E.g. "Some sentence. <!-- src: a.py -->". The text part must contain at
+    least one non-space character (a line that is only a comment is already
+    handled by _HTML_COMMENT_START_RE, which takes priority), and only
+    whitespace may follow the comment -- a comment with prose after it
+    deliberately does not split; see render_markdown.
+    """
+    stripped = line.rstrip()
+    if not stripped.endswith("-->"):
+        return None
+    # Only the rightmost opener needs checking: an earlier opener's content
+    # would contain whatever made the rightmost one fail.
+    start = stripped.rfind(_COMMENT_OPENER, 0, len(stripped) - 3)
+    if start == -1:
+        return None
+    content_start = start + len(_COMMENT_OPENER)
+    if stripped.startswith((">", "->"), content_start):
+        return None
+    terminator = _COMMENT_TERMINATOR_RE.search(stripped, content_start)
+    if terminator is None or terminator.start() != len(stripped) - 3:
+        return None
+    text = stripped[:start].rstrip()
+    if not text:
+        return None
+    return text, stripped[start:]
 
 
 def _split_table_row(line: str) -> list[str]:
@@ -212,7 +262,7 @@ def _is_list_continuation(line: str) -> bool:
         _FENCE_OPEN_RE.match(stripped)
         or _ATX_HEADING_RE.match(stripped)
         or _TABLE_ROW_RE.match(stripped)
-        or _TRAILING_HTML_COMMENT_RE.match(line)
+        or _split_trailing_comment(line)
     )
 
 
@@ -225,10 +275,10 @@ def _render_comment_block(text: str) -> list[str]:
             blocks.append(f"<p>{render_inline(rest.strip())}</p>")
 
     position = 0
-    for match in _CLOSED_HTML_COMMENT_RE.finditer(text):
-        _append_escaped(text[position : match.start()])
-        blocks.append(match.group())
-        position = match.end()
+    for start, end in _closed_comment_spans(text):
+        _append_escaped(text[position:start])
+        blocks.append(text[start:end])
+        position = end
     _append_escaped(text[position:])
     return blocks
 
@@ -400,12 +450,12 @@ def render_markdown(md: str) -> str:
         # handled; a comment with prose after it stays inline and escaped,
         # since splitting a line into three blocks would reorder the
         # author's sentence.
-        trailing_comment_match = _TRAILING_HTML_COMMENT_RE.match(line)
-        if trailing_comment_match:
+        trailing_comment = _split_trailing_comment(line)
+        if trailing_comment:
             _flush_list()
-            paragraph_buffer.append(trailing_comment_match.group("text"))
+            paragraph_buffer.append(trailing_comment[0])
             _flush_paragraph()
-            output.append(trailing_comment_match.group("comment"))
+            output.append(trailing_comment[1])
             index += 1
             continue
 

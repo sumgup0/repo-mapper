@@ -17,7 +17,11 @@ block-parsing rule may consume, escape, or otherwise mangle them.
 
 from __future__ import annotations
 
-from repomapper.render.blocks import render_markdown
+import random
+import re
+import time
+
+from repomapper.render.blocks import _closed_comment_spans, _split_trailing_comment, render_markdown
 
 
 def test_h1_heading():
@@ -439,3 +443,52 @@ def test_glob_patterns_in_a_paragraph_stay_literal():
 
 def test_bold_phrase_wrapped_across_paragraph_lines_renders_bold():
     assert render_markdown("a **bold\nphrase** b") == "<p>a <strong>bold\nphrase</strong> b</p>"
+
+
+# --- Finding closed HTML comments -------------------------------------------
+
+# The regexes the scanners replaced, kept here as the reference they must equal.
+_REFERENCE_CLOSED_COMMENT = r"<!--(?!-?>)(?:(?!--!?>).)*-->"
+_REFERENCE_CLOSED_COMMENT_RE = re.compile(_REFERENCE_CLOSED_COMMENT, re.DOTALL)
+_REFERENCE_TRAILING_COMMENT_RE = re.compile(r"^(?P<text>.*\S)\s*(?P<comment>" + _REFERENCE_CLOSED_COMMENT + r")\s*$")
+
+_COMMENT_PIECES = ["<!--", "-->", "--!>", "<!-->", "<!--->", "-", ">", "!", " ", "a", "\n", "src:"]
+
+
+def _generated_comment_strings() -> list[str]:
+    rng = random.Random(0)
+    return ["".join(rng.choice(_COMMENT_PIECES) for _ in range(rng.randint(1, 12))) for _ in range(5000)]
+
+
+def test_closed_comment_scanner_finds_exactly_the_comments_the_reference_pattern_finds():
+    for text in _generated_comment_strings():
+        expected = [match.span() for match in _REFERENCE_CLOSED_COMMENT_RE.finditer(text)]
+        assert _closed_comment_spans(text) == expected, repr(text)
+
+
+def test_trailing_comment_split_equals_the_reference_pattern_on_single_lines():
+    lines = [text for text in _generated_comment_strings() if "\n" not in text]
+    assert len(lines) > 1000
+    for line in lines:
+        match = _REFERENCE_TRAILING_COMMENT_RE.match(line)
+        expected = None if match is None else (match.group("text"), match.group("comment"))
+        assert _split_trailing_comment(line) == expected, repr(line)
+
+
+def test_many_comment_openers_with_no_closer_render_in_linear_time():
+    start = time.perf_counter()
+    render_markdown("<!-- " * 400_000)
+    assert time.perf_counter() - start < 2
+
+
+def test_many_comment_openers_after_text_with_no_closer_render_in_linear_time():
+    start = time.perf_counter()
+    render_markdown("text <!-- " * 200_000)
+    assert time.perf_counter() - start < 2
+
+
+def test_opener_overlapping_a_bang_terminator_can_still_be_closed_later():
+    # "--!>" ends the first comment, but the "<!--" that ends right inside it
+    # starts its content after it, so a browser closes that one at "-->".
+    assert _closed_comment_spans("<!-- a<!---!> b -->") == [(6, 19)]
+    assert _closed_comment_spans("<!-- a<!--!> b -->") == [(6, 18)]
