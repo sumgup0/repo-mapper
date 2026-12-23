@@ -112,6 +112,16 @@ no longer exists.
 
 Truncated - collapsed: `{path, ecosystem}` only.
 
+The scanned repository chooses these strings, so they are checked before they
+are written. A dependency name or a script name is kept only when it is a plain
+name: printable, at most 200 characters, with no space, quote, backslash, angle
+bracket or `//`, and nothing the secret scanner recognizes. A script command is
+kept only when it is one printable line of at most 2000 characters, and it is
+written with recognized secrets replaced by the redaction marker, so a command
+can show a marker where the file holds a credential. Whatever is left out is
+counted in a warning that names the manifest (`<path>: N dependency name(s) left
+out ...`, `<path>: N script(s) left out ...`); nothing is shortened.
+
 ### Also pruned
 
 If collapsing those two arrays is not enough, `size_bytes` and `loc` are dropped
@@ -197,6 +207,11 @@ design originally sketched, carrying the extracted key names. Consumers should
 not reject it as unexpected.
 
 Values are never present. Summarize configuration as keys, always.
+
+A key name passes the same plain-name check as a dependency name. A line of key
+material that only looks like an assignment - base64 ending in `=` padding, as
+in a raw key file or the last line of a PEM body - is not reported as a key, and
+a file with no other assignment-shaped line is not listed here at all.
 
 ### `tests`
 

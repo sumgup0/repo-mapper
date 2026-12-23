@@ -229,6 +229,25 @@ def test_build_detail_plain_dir_false_is_the_default(tmp_path):
         build_detail(tmp_path, "HEAD")
 
 
+def test_config_keys_that_are_not_plain_labels_never_reach_config_files(tmp_path):
+    # Joined at run time so secret scanners watching this repository do not report it.
+    fake_token = "ghs" + "_" + "a1B2" * 9
+    long_key = "K" * 201
+    (tmp_path / ".env").write_text(f"DB_HOST=localhost\n{long_key}=1\n{fake_token}=1\n", encoding="utf-8")
+
+    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+
+    assert detail["config_files"] == [{"path": ".env", "kind": "env", "keys": ["DB_HOST"]}]
+
+
+def test_a_config_file_whose_keys_are_all_refused_keeps_an_empty_key_list(tmp_path):
+    (tmp_path / ".env").write_text(f"{'K' * 201}=1\n", encoding="utf-8")
+
+    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+
+    assert detail["config_files"] == [{"path": ".env", "kind": "env", "keys": []}]
+
+
 def _broken_python_files(root, count):
     for index in range(count):
         (root / f"broken{index:02}.py").write_text("x = (\n", encoding="utf-8")

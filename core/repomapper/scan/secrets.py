@@ -527,9 +527,28 @@ def config_keys_only(relpath: str, text: str) -> list[str]:
     keys: list[str] = []
     for line in text.splitlines():
         parsed = _parse_key_value_line(line)
-        if parsed is not None:
+        if parsed is not None and not _looks_like_padded_base64(*parsed):
             keys.append(parsed[0])
     return keys
+
+
+def _looks_like_padded_base64(key: str, value: str) -> bool:
+    """Whether a parsed line is really a line of key material, not a key.
+
+    Base64 uses "=" only as trailing padding, so a base64 line ending in
+    padding parses as a key with nothing (or only more "=") after it. Real
+    empty assignments (``DEBUG=``, ``NEXT_PUBLIC_API_URL=`` in a
+    .env.example) are conventionally single-case, so only a mixed-case key is
+    refused. Accepted residual: a single-case base64 line still passes, with
+    probability about 2*(36/62)^L for an L-character line (under 0.01 percent
+    at 20 characters; a 4-character tail passes about 23 percent of the time
+    and discloses at most 3 bytes).
+    """
+    if value.strip("="):
+        return False
+    has_upper = any("A" <= character <= "Z" for character in key)
+    has_lower = any("a" <= character <= "z" for character in key)
+    return has_upper and has_lower
 
 
 # --- Orchestration: redaction enforced at every artifact boundary ----------

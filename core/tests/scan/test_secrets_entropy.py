@@ -1,3 +1,5 @@
+import base64
+
 from repomapper.scan.secrets import (
     SUSPICIOUS_KEY_PATTERN,
     config_keys_only,
@@ -269,3 +271,36 @@ def test_config_keys_only_skips_comments_and_blank_lines():
     text = "# a comment\n\nDB_HOST=localhost\n  \n# another\nDB_PORT=5432\n"
     keys = config_keys_only(".env", text)
     assert keys == ["DB_HOST", "DB_PORT"]
+
+
+# Base64 of 32 counting bytes: key-shaped text with "=" padding, and no real key.
+_PADDED_BASE64 = base64.urlsafe_b64encode(bytes(range(32))).decode()
+
+
+def test_padded_base64_key_material_is_not_reported_as_a_key_name():
+    assert len(_PADDED_BASE64) == 44
+    assert _PADDED_BASE64.endswith("=")
+    for name in ["secret.key", "deploy/app.pem", ".env"]:
+        assert config_keys_only(name, _PADDED_BASE64 + "\n") == [], name
+
+
+def test_a_pem_body_ending_in_double_padded_base64_yields_no_key_from_that_line():
+    last_line = base64.urlsafe_b64encode(bytes(range(40, 71))).decode()
+    assert last_line.endswith("==")
+    assert any(c.isupper() for c in last_line)
+    assert any(c.islower() for c in last_line)
+    text = f"-----BEGIN PRIVATE KEY-----\nissuer=example.com\n{last_line}\n-----END PRIVATE KEY-----\n"
+
+    assert config_keys_only("server.pem", text) == ["issuer"]
+
+
+def test_a_padded_continuation_line_of_a_multiline_env_value_is_not_a_key():
+    text = f'DB_HOST=localhost\nPRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n{_PADDED_BASE64}\n-----END"\nDB_PORT=5432\n'
+
+    assert config_keys_only(".env", text) == ["DB_HOST", "PRIVATE_KEY", "DB_PORT"]
+
+
+def test_single_case_empty_assignments_in_an_env_example_are_kept():
+    text = "DEBUG=\nNEXT_PUBLIC_API_URL=\nlower_case_key=\n"
+
+    assert config_keys_only(".env.example", text) == ["DEBUG", "NEXT_PUBLIC_API_URL", "lower_case_key"]

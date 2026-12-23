@@ -1,9 +1,11 @@
+import json
 import subprocess
 import sys
 import textwrap
 import time
 from pathlib import Path
 
+from repomapper.scan import secrets
 from repomapper.scan.manifests import find_manifests, parse_manifest
 
 
@@ -267,6 +269,211 @@ def test_malformed_package_json_does_not_raise(tmp_path):
     assert m["ecosystem"] == "npm"
     assert m["declared_dependencies"] == []
     assert "warnings" in m
+
+
+# Joined at run time so secret scanners watching this repository do not report it.
+_FAKE_TOKEN = "ghs" + "_" + "a1B2" * 9
+
+
+def _package_json(tmp_path, data):
+    (tmp_path / "package.json").write_text(json.dumps(data), encoding="utf-8")
+    return parse_manifest(tmp_path, "package.json")
+
+
+def test_a_package_json_script_holding_a_recognized_credential_is_written_redacted(tmp_path):
+    m = _package_json(tmp_path, {"scripts": {"deploy": f"curl -H 'X-Token: {_FAKE_TOKEN}' https://x.example"}})
+
+    assert "deploy" in m["scripts"]
+    assert _FAKE_TOKEN not in m["scripts"]["deploy"]
+    assert secrets._REDACTED_TOKEN.split("{", 1)[0] in m["scripts"]["deploy"]
+    assert "warnings" not in m
+
+
+def test_a_clean_package_json_script_and_its_name_are_kept_unchanged(tmp_path):
+    m = _package_json(tmp_path, {"scripts": {"test:unit:watch": "vitest --watch", "build": "tsc -b"}})
+
+    assert m["scripts"] == {"test:unit:watch": "vitest --watch", "build": "tsc -b"}
+    assert "warnings" not in m
+
+
+def test_package_json_script_values_that_are_not_one_line_of_text_are_left_out_and_counted(tmp_path):
+    m = _package_json(
+        tmp_path,
+        {
+            "scripts": {
+                "number": 3,
+                "list": ["vite"],
+                "object": {"a": "b"},
+                "multiline": "vite\nrm -rf /",
+                "build": "vite",
+            }
+        },
+    )
+
+    assert m["scripts"] == {"build": "vite"}
+    assert m["warnings"] == ["package.json: 4 script(s) left out (not plain text)"]
+
+
+def test_package_json_script_names_that_are_not_plain_are_left_out_and_counted(tmp_path):
+    m = _package_json(tmp_path, {"scripts": {"has space": "vite", "build": "vite"}})
+
+    assert m["scripts"] == {"build": "vite"}
+    assert m["warnings"] == ["package.json: 1 script(s) left out (not plain text)"]
+
+
+def test_a_script_nested_five_thousand_levels_deep_parses_and_is_left_out(tmp_path):
+    text = '{"scripts": {"deep": ' + "[" * 5000 + "]" * 5000 + ', "build": "vite"}}'
+    (tmp_path / "package.json").write_text(text, encoding="utf-8")
+
+    m = parse_manifest(tmp_path, "package.json")
+
+    assert m["scripts"] == {"build": "vite"}
+    assert m["warnings"] == ["package.json: 1 script(s) left out (not plain text)"]
+
+
+def test_package_json_dependency_names_that_are_not_plain_are_left_out_and_counted(tmp_path):
+    m = _package_json(
+        tmp_path,
+        {
+            "dependencies": {"react": "^18", "has space": "1", "bell\u0007": "1"},
+            "devDependencies": {"@types/node": "^20", "a" * 201: "1", _FAKE_TOKEN: "1"},
+        },
+    )
+
+    assert m["declared_dependencies"] == ["@types/node", "react"]
+    assert m["warnings"] == ["package.json: 4 dependency name(s) left out (not plain names)"]
+
+
+def test_the_dependency_gate_also_applies_to_requirements_txt(tmp_path):
+    (tmp_path / "requirements.txt").write_text(f"flask\n{_FAKE_TOKEN}==1.0\n", encoding="utf-8")
+
+    m = parse_manifest(tmp_path, "requirements.txt")
+
+    assert m["declared_dependencies"] == ["flask"]
+    assert m["warnings"] == ["requirements.txt: 1 dependency name(s) left out (not plain names)"]
+
+
+def test_the_dependency_gate_also_applies_to_pom_xml(tmp_path):
+    (tmp_path / "pom.xml").write_text(
+        "<project><dependencies>"
+        "<dependency><groupId>junit</groupId><artifactId>junit</artifactId></dependency>"
+        "<dependency><groupId>org example</groupId><artifactId>x</artifactId></dependency>"
+        "</dependencies></project>",
+        encoding="utf-8",
+    )
+
+    m = parse_manifest(tmp_path, "pom.xml")
+
+    assert m["declared_dependencies"] == ["junit:junit"]
+    assert m["warnings"] == ["pom.xml: 1 dependency name(s) left out (not plain names)"]
+
+
+def test_the_dependency_gate_also_applies_to_pyproject_toml(tmp_path):
+    (tmp_path / "pyproject.toml").write_text(
+        f'[project]\nname = "x"\ndependencies = ["requests", "{"a" * 201}"]\n', encoding="utf-8"
+    )
+
+    m = parse_manifest(tmp_path, "pyproject.toml")
+
+    assert m["declared_dependencies"] == ["requests"]
+    assert m["warnings"] == ["pyproject.toml: 1 dependency name(s) left out (not plain names)"]
+
+
+def test_the_dependency_gate_also_applies_to_cargo_toml(tmp_path):
+    (tmp_path / "Cargo.toml").write_text('[dependencies]\nserde = "1"\n"has space" = "1"\n', encoding="utf-8")
+
+    m = parse_manifest(tmp_path, "Cargo.toml")
+
+    assert m["declared_dependencies"] == ["serde"]
+    assert m["warnings"] == ["Cargo.toml: 1 dependency name(s) left out (not plain names)"]
+
+
+def test_the_gate_warning_names_the_manifest_by_its_scanned_path(tmp_path):
+    (tmp_path / "web").mkdir()
+    (tmp_path / "web" / "package.json").write_text('{"dependencies": {"has space": "1"}}', encoding="utf-8")
+
+    m = parse_manifest(tmp_path, "web/package.json")
+
+    assert m["warnings"] == ["web/package.json: 1 dependency name(s) left out (not plain names)"]
+
+
+def _go_mod(tmp_path, lines):
+    (tmp_path / "go.mod").write_text("\n".join(lines), encoding="utf-8")
+    return parse_manifest(tmp_path, "go.mod")
+
+
+def test_go_mod_with_two_require_blocks_lists_every_module_from_both(tmp_path):
+    m = _go_mod(
+        tmp_path,
+        [
+            "module example.com/app",
+            "",
+            "go 1.22",
+            "",
+            "require (",
+            "\tgithub.com/a/direct v1.0.0",
+            "\tgithub.com/b/direct v1.1.0",
+            ")",
+            "",
+            "require (",
+            "\tgithub.com/c/indirect v0.1.0 // indirect",
+            "\tgithub.com/d/indirect v0.2.0 // indirect",
+            ")",
+        ],
+    )
+
+    assert m["declared_dependencies"] == [
+        "github.com/a/direct",
+        "github.com/b/direct",
+        "github.com/c/indirect",
+        "github.com/d/indirect",
+    ]
+
+
+def test_go_mod_single_line_require_is_recorded(tmp_path):
+    m = _go_mod(tmp_path, ["module example.com/app", "require github.com/only/dep v1.0.0 // note"])
+
+    assert m["declared_dependencies"] == ["github.com/only/dep"]
+
+
+def test_go_mod_replace_and_exclude_blocks_contribute_no_dependencies(tmp_path):
+    m = _go_mod(
+        tmp_path,
+        [
+            "module example.com/app",
+            "replace (",
+            "\tgithub.com/old/one v1.0.0 => github.com/new/one v1.0.1",
+            "\tgithub.com/old/two => ../two",
+            ")",
+            "exclude (",
+            "\tgithub.com/bad/one v1.2.3",
+            ")",
+            "replace github.com/x/y => ../y",
+            "exclude github.com/z/w v0.0.1",
+            "retract v1.0.0",
+            "toolchain go1.22.1",
+            "require github.com/real/dep v1.0.0",
+        ],
+    )
+
+    assert m["declared_dependencies"] == ["github.com/real/dep"]
+
+
+def test_go_mod_require_block_opened_without_a_space_is_read(tmp_path):
+    m = _go_mod(tmp_path, ["module example.com/app", "require(", "\tgithub.com/a/b v1.0.0", ")"])
+
+    assert m["declared_dependencies"] == ["github.com/a/b"]
+
+
+def test_go_mod_made_of_two_megabytes_of_require_openers_parses_quickly(tmp_path):
+    (tmp_path / "go.mod").write_text("require(" * 250_000, encoding="utf-8")
+
+    start = time.perf_counter()
+    m = parse_manifest(tmp_path, "go.mod")
+    elapsed = time.perf_counter() - start
+
+    assert "(" not in m["declared_dependencies"]
+    assert elapsed < 1.0, f"go.mod took {elapsed:.2f}s"
 
 
 def test_find_manifests():
