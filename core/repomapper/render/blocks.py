@@ -20,8 +20,24 @@ Recognized block types, each producing one HTML element:
 * Unordered lists (``- item``) -> ``<ul><li>...</li></ul>``; ordered lists
   (``1. item``, `` any digits `` before the ``.``) -> ``<ol><li>...</li></ol>``.
   Each item's text is rendered via ``render_inline``. A run of list lines of
-  the same kind (bullet vs. numbered) forms one list; switching kind or
-  leaving list syntax closes the current list.
+  the same kind (bullet vs. numbered) forms one list; switching kind at one
+  level closes that level's list and opens the other kind. An ordered list
+  whose first number is not 1 gets ``<ol start="N">`` (later numbers are
+  ignored, as browsers do), so a numbered list split by a citation comment
+  after each step keeps counting.
+  Nesting: an item line may be indented with spaces (not tabs). An item
+  indented at least 2 columns more than the item above opens a nested list
+  inside that item, rendered after the item's own text; an item back at an
+  earlier level's indentation closes the deeper lists; one indented less than
+  the first level belongs to the first level.
+  Continuation: a non-item line indented by at least 2 spaces directly under
+  an item (or under another continuation) joins that item's text with
+  ``\\n``, like paragraph lines. A blank line or an unindented line ends the
+  whole list. Indented fences, comments, tables, headings and lines ending in
+  a comment are not list content: they render as they would without the list
+  (a comment closes it; the rest become paragraph text).
+* Thematic breaks: a line of three or more ``-`` with no indentation and only
+  trailing spaces or tabs -> ``<hr>``, ending any open paragraph or list.
 * Fenced code blocks (```` ``` ````...```` ``` ````, with an optional
   language tag on the opening fence, e.g. ```` ```python ````) ->
   ``<pre><code>...</code></pre>`` with content HTML-escaped but *not* run
@@ -37,7 +53,8 @@ Recognized block types, each producing one HTML element:
   table; every following ``| ... |`` line is a data row, until a
   non-table line ends it. -> ``<table>`` with one ``<tr><th>...</th></tr>``
   for the header and one ``<tr><td>...</td></tr>`` per data row. Cell text
-  is rendered via ``render_inline``.
+  is rendered via ``render_inline``. A pipe inside a code span, or written as
+  ``\\|``, does not split a cell; outside a code span ``\\|`` shows as ``|``.
 * Blockquotes (``> text``) -> ``<blockquote>text</blockquote>``, text
   rendered via ``render_inline``. (Single-line only -- this project's
   guides do not need multi-line blockquote merging.)
@@ -69,12 +86,19 @@ Blank lines separate blocks but never appear in the output themselves.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
 
 from repomapper.render.markdown import render_inline, slugify
 
 _ATX_HEADING_RE = re.compile(r"^(#{1,4})\s+(.*)$")
-_UNORDERED_LIST_ITEM_RE = re.compile(r"^-\s+(.*)$")
-_ORDERED_LIST_ITEM_RE = re.compile(r"^\d+\.\s+(.*)$")
+# Only spaces count as list indentation; a tab-indented line keeps rendering as
+# paragraph text, as it did before nesting existed.
+_UNORDERED_LIST_ITEM_RE = re.compile(r"^( *)-\s+(.*)$")
+_ORDERED_LIST_ITEM_RE = re.compile(r"^( *)(\d+)\.\s+(.*)$")
+_THEMATIC_BREAK_RE = re.compile(r"^-{3,}[ \t]*$")
+# Same pairing rule as render_inline's code spans, so a table cell is split
+# exactly where render_inline will not see a code span.
+_CODE_SPAN_RE = re.compile(r"`[^`]*`")
 _FENCE_OPEN_RE = re.compile(r"^```(\S*)\s*$")
 _FENCE_CLOSE_RE = re.compile(r"^```\s*$")
 _TABLE_ROW_RE = re.compile(r"^\|(.+)\|\s*$")
@@ -100,9 +124,34 @@ _TRAILING_HTML_COMMENT_RE = re.compile(r"^(?P<text>.*\S)\s*(?P<comment>" + _CLOS
 
 
 def _split_table_row(line: str) -> list[str]:
-    """Split a ``| a | b |``-style row into raw (untrimmed-of-markup) cells."""
+    """Split a ``| a | b |``-style row into raw (untrimmed-of-markup) cells.
+
+    A pipe inside a code span or written as ``\\|`` does not split. Outside a
+    code span ``\\|`` becomes ``|``; inside one the text stays as written.
+    """
     inner = line.strip()[1:-1]  # drop the leading/trailing "|"
-    return [cell.strip() for cell in inner.split("|")]
+    in_code = [False] * len(inner)
+    for span in _CODE_SPAN_RE.finditer(inner):
+        in_code[span.start() : span.end()] = [True] * (span.end() - span.start())
+    cells: list[str] = []
+    current: list[str] = []
+    position = 0
+    while position < len(inner):
+        char = inner[position]
+        if not in_code[position]:
+            if char == "\\" and position + 1 < len(inner) and inner[position + 1] == "|":
+                current.append("|")
+                position += 2
+                continue
+            if char == "|":
+                cells.append("".join(current).strip())
+                current = []
+                position += 1
+                continue
+        current.append(char)
+        position += 1
+    cells.append("".join(current).strip())
+    return cells
 
 
 def _is_table_separator_row(line: str) -> bool:
@@ -111,6 +160,60 @@ def _is_table_separator_row(line: str) -> bool:
         return False
     cells = _split_table_row(line)
     return len(cells) > 0 and all(_TABLE_SEPARATOR_CELL_RE.match(cell) for cell in cells)
+
+
+@dataclass
+class _ListItem:
+    lines: list[str]
+    children: list[_List] = field(default_factory=list)
+
+
+@dataclass
+class _List:
+    kind: str  # "ul" or "ol"
+    start: str  # ASCII digits, no leading zeros; only used for "ol"
+    indent: int
+    items: list[_ListItem] = field(default_factory=list)
+
+
+def _list_start(digits: str) -> str:
+    """The digits of an ordered item's number as plain ASCII, as int() would read them.
+
+    Done per character because int() refuses more than 4300 digits, and ``\\d``
+    also matches non-ASCII digits that must not reach the attribute as written.
+    """
+    return "".join(str(int(char)) for char in digits).lstrip("0") or "0"
+
+
+def _render_list(lst: _List) -> str:
+    items = "\n".join(_render_list_item(item) for item in lst.items)
+    open_tag = f'ol start="{lst.start}"' if lst.kind == "ol" and lst.start != "1" else lst.kind
+    return f"<{open_tag}>\n{items}\n</{lst.kind}>"
+
+
+def _render_list_item(item: _ListItem) -> str:
+    text = render_inline("\n".join(item.lines))
+    if not item.children:
+        return f"<li>{text}</li>"
+    children = "\n".join(_render_list(child) for child in item.children)
+    return f"<li>{text}\n{children}\n</li>"
+
+
+def _is_list_continuation(line: str) -> bool:
+    """Whether ``line`` continues the open list item rather than ending the list.
+
+    Indented fences, headings, table rows and trailing comments are left out so
+    they keep the rendering they had before continuation lines existed.
+    """
+    if len(line) - len(line.lstrip(" ")) < 2:
+        return False
+    stripped = line.strip()
+    return not (
+        _FENCE_OPEN_RE.match(stripped)
+        or _ATX_HEADING_RE.match(stripped)
+        or _TABLE_ROW_RE.match(stripped)
+        or _TRAILING_HTML_COMMENT_RE.match(line)
+    )
 
 
 def _render_comment_block(text: str) -> list[str]:
@@ -141,8 +244,8 @@ def render_markdown(md: str) -> str:
     output: list[str] = []
 
     paragraph_buffer: list[str] = []
-    list_buffer: list[str] = []
-    list_kind: str | None = None  # "ul" or "ol"
+    # Open lists from the outermost (index 0) to the one holding the latest item.
+    list_stack: list[_List] = []
 
     def _flush_paragraph() -> None:
         if paragraph_buffer:
@@ -151,12 +254,33 @@ def render_markdown(md: str) -> str:
             paragraph_buffer.clear()
 
     def _flush_list() -> None:
-        nonlocal list_kind
-        if list_buffer:
-            items = "\n".join(f"<li>{render_inline(item)}</li>" for item in list_buffer)
-            output.append(f"<{list_kind}>\n{items}\n</{list_kind}>")
-            list_buffer.clear()
-            list_kind = None
+        if list_stack:
+            output.append(_render_list(list_stack[0]))
+            list_stack.clear()
+
+    def _open_nested_list(new_list: _List) -> None:
+        list_stack[-1].items[-1].children.append(new_list)
+        list_stack.append(new_list)
+
+    def _add_list_item(indent: int, kind: str, start: str, text: str) -> None:
+        # Close every level deeper than this item; an item shallower than the
+        # first level still belongs to the first level.
+        while len(list_stack) > 1 and indent < list_stack[-1].indent:
+            list_stack.pop()
+        if not list_stack:
+            list_stack.append(_List(kind, start, indent))
+        elif indent >= list_stack[-1].indent + 2:
+            _open_nested_list(_List(kind, start, indent))
+        elif list_stack[-1].kind != kind:
+            # Switching kind closes this level's list and opens the other kind.
+            level_indent = list_stack[-1].indent
+            if len(list_stack) == 1:
+                _flush_list()
+                list_stack.append(_List(kind, start, level_indent))
+            else:
+                list_stack.pop()
+                _open_nested_list(_List(kind, start, level_indent))
+        list_stack[-1].items.append(_ListItem([text]))
 
     def _flush_open_blocks() -> None:
         _flush_paragraph()
@@ -216,23 +340,31 @@ def render_markdown(md: str) -> str:
                 output.append(f"<pre><code>{content}</code></pre>")
             continue
 
+        if _THEMATIC_BREAK_RE.match(line):
+            _flush_open_blocks()
+            output.append("<hr>")
+            index += 1
+            continue
+
         unordered_match = _UNORDERED_LIST_ITEM_RE.match(line)
         if unordered_match:
-            if list_kind == "ol":
-                _flush_list()
             _flush_paragraph()
-            list_kind = "ul"
-            list_buffer.append(unordered_match.group(1))
+            _add_list_item(len(unordered_match.group(1)), "ul", "1", unordered_match.group(2))
             index += 1
             continue
 
         ordered_match = _ORDERED_LIST_ITEM_RE.match(line)
         if ordered_match:
-            if list_kind == "ul":
-                _flush_list()
             _flush_paragraph()
-            list_kind = "ol"
-            list_buffer.append(ordered_match.group(1))
+            start = _list_start(ordered_match.group(2))
+            _add_list_item(len(ordered_match.group(1)), "ol", start, ordered_match.group(3))
+            index += 1
+            continue
+
+        # A list is open only while every line since its first item was an
+        # item or a continuation, since anything else closes it.
+        if list_stack and _is_list_continuation(line):
+            list_stack[-1].items[-1].lines.append(line.strip())
             index += 1
             continue
 

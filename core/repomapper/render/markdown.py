@@ -32,7 +32,12 @@ inline-markdown renderer, and the classic source of subtle bugs):
      consumes both ``*`` characters of each ``**`` pair as a unit, so the
      italic regex run afterward never sees a lone ``*`` left over from a
      ``**...**`` span and mis-nests an ``<em>`` inside it (or splits
-     ``**bold**`` into ``*<em>bold</em>*``).
+     ``**bold**`` into ``*<em>bold</em>*``). A marker counts only at a word
+     edge: the opening one at the start or after whitespace or ``( [ { " '``
+     and before a non-space, the closing one after a non-space and at the end
+     or before whitespace or ``. , ; : ! ? ) ] } " '``. So ``*.py and *.ts``
+     stays literal. The content may wrap across one line break, not a blank
+     line.
   4. Links (``[text](url)``) last, since link text itself may contain bold
      or italic markup that should already have been rendered to HTML by
      the time the link wrapper is applied (link *text* becomes inline
@@ -56,8 +61,24 @@ import re
 import uuid
 
 _CODE_SPAN_RE = re.compile(r"`([^`]*)`")
-_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
-_ITALIC_RE = re.compile(r"\*(.+?)\*")
+# A marker counts only where it hugs its text at a word edge, so a glob such as
+# "*.py and *.ts" or "src/**/*.ts" stays literal. These run on escaped text, but
+# _escape_html leaves quotes alone, so the quote characters appear as written.
+# The content may hold one line break (a phrase wrapped inside a paragraph) but
+# not a blank line.
+_EMPHASIS_OPEN = r"(?<![^\s(\[{\"'])"
+_EMPHASIS_CLOSE = r"(?![^\s.,;:!?)\]}\"'])"
+_EMPHASIS_CONTENT = r"(?=\S)((?:(?!\n[^\S\n]*\n).)+?)(?<=\S)"
+_BOLD_RE = re.compile(_EMPHASIS_OPEN + r"\*\*" + _EMPHASIS_CONTENT + r"\*\*" + _EMPHASIS_CLOSE, re.DOTALL)
+# A star is a marker, not text an italic marker can hug; without this a "**"
+# pair that failed as bold ("a ** b ** c") would italicize "* b *".
+# Italic text holds no star of its own, so a closing marker pairs with the
+# nearest opening one: in "*.py and *.ts, then *this*" only "this" is italic.
+_ITALIC_CONTENT = _EMPHASIS_CONTENT.replace(".)+?", "[^*])+?")
+_ITALIC_RE = re.compile(
+    _EMPHASIS_OPEN + r"\*(?!\*)" + _ITALIC_CONTENT + r"(?<!\*)\*" + _EMPHASIS_CLOSE,
+    re.DOTALL,
+)
 _LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)]*)\)")
 
 # A target with no scheme (a path, "#anchor" or "?query") is allowed as well.
