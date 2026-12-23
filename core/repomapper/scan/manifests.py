@@ -47,6 +47,9 @@ _REQUIREMENTS_RE = re.compile(r"^requirements[\w.-]*\.txt$")
 # arrays in pyproject.toml (toml_manifests.py), since both use the same
 # name+specifier grammar for a single dependency string.
 _PEP508_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+# A requirements line naming a location rather than a package: a URL
+# ("git+https://...", "file:///...") or a local path ("./pkg", "/abs/pkg").
+_REQUIREMENT_LOCATION_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.-]*://|[./])")
 
 
 def _empty_result(relpath: str, ecosystem: str = "unknown") -> dict[str, Any]:
@@ -118,6 +121,10 @@ def _parse_requirements_txt(text: str, relpath: str) -> dict[str, Any]:
         if line.startswith("-") or line.startswith("--"):
             # Editable installs (-e), nested requirement files (-r), and
             # pip option flags (--index-url, etc.) are not dependencies.
+            continue
+        if _REQUIREMENT_LOCATION_RE.match(line):
+            # Its leading letters are a scheme or nothing, never the package's
+            # name, and "#egg=" is not trusted to supply one.
             continue
         name = strip_dependency_name(line)
         if name:
@@ -363,7 +370,9 @@ def parse_manifest(root: StrPath, relpath: str) -> dict[str, Any]:
         result = _empty_result(relpath, ecosystem)
         result["warnings"] = [f"{relpath}: larger than the read limit, not read"]
         return result
-    text = raw.decode("utf-8", "replace")
+    # One leading byte order mark (Windows editors write it) would otherwise
+    # glue itself to the first line and lose that dependency.
+    text = raw.decode("utf-8", "replace").removeprefix("\ufeff")
 
     return _admit(_parse_text(text, relpath, ecosystem), relpath)
 

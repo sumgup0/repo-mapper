@@ -423,6 +423,27 @@ def _resolve_from_import_name(
     return None, "unresolved", "low"
 
 
+def _resolve_root_relative(module: str | None, name: str, module_map: dict[str, str]) -> tuple[str | None, str, str]:
+    """Resolve ``from .<module> import <name>`` in a file at a package scan root.
+
+    The root package's members are the scan's top-level module keys, so this
+    is the absolute ``from <module> import <name>`` (or ``import <name>`` when
+    there is no module) looked up in ``module_map``. A miss is unresolved, never
+    external or third_party: a relative import names this package, not
+    ``sys.path``, even when its first segment shares a stdlib or declared name.
+    """
+    if not module:
+        to_path, found = _resolve_dotted(name, module_map)
+        return (to_path, "resolved", "high") if found else (None, "unresolved", "low")
+    to_path, found = _resolve_dotted(f"{module}.{name}", module_map)
+    if found:
+        return to_path, "resolved", "high"
+    to_path, found = _resolve_dotted(module, module_map)
+    if found:
+        return to_path, "resolved", "low"
+    return None, "unresolved", "low"
+
+
 class _EdgeCollector:
     """Walks one module's AST, emitting one edge dict per imported name.
 
@@ -441,11 +462,13 @@ class _EdgeCollector:
         module_map: dict[str, str],
         stdlib_names: frozenset,
         third_party_names: frozenset = frozenset(),
+        root_is_package: bool = False,
     ) -> None:
         self.from_path = from_path
         self.module_map = module_map
         self.stdlib_names = stdlib_names
         self.third_party_names = third_party_names
+        self.root_is_package = root_is_package
         self.own_package = _importing_package(from_path)
         self.edges: list[dict[str, Any]] = []
         self.left_out = 0
@@ -519,6 +542,14 @@ class _EdgeCollector:
         plain = [(name, specifier) for name, specifier in specifiers if is_plain_specifier(specifier)]
         self.not_plain += len(specifiers) - len(plain)
 
+        # A root file's own package is "", which the general path below turns
+        # into a base of ".sib" that matches no key; a package root's members
+        # are the top-level keys themselves.
+        if node.level == 1 and self.root_is_package and "/" not in self.from_path:
+            for name, specifier in plain:
+                to_path, resolution, confidence = _resolve_root_relative(node.module, name, self.module_map)
+                self._emit(specifier, to_path, resolution, confidence)
+            return
         if node.level and node.level > 0:
             base_package = _climb_packages(self.own_package, node.level)
             if base_package is None:
@@ -610,6 +641,9 @@ def extract_edges(
     root_path = Path(root)
     stdlib_names = _stdlib_module_names()
     third_party_names = _third_party_names(manifests)
+    # Only a scan root holding its own __init__.py is a package that a level-1
+    # relative import from a root file can name; without one it stays unresolved.
+    root_is_package = "__init__.py" in files
     edges: list[dict[str, Any]] = []
     warnings: list[str] = []
 
@@ -635,7 +669,7 @@ def extract_edges(
             # is kept because it is what ast.parse documents for bad input.
             warnings.append(f"{relpath}: could not be parsed, imports not extracted")
             continue
-        collector = _EdgeCollector(relpath, module_map, stdlib_names, third_party_names)
+        collector = _EdgeCollector(relpath, module_map, stdlib_names, third_party_names, root_is_package)
         collector.collect(tree)
         edges.extend(collector.edges)
         if collector.not_plain:

@@ -655,3 +655,43 @@ def test_a_pom_with_a_bare_doctype_line_is_refused(tmp_path):
     m = parse_manifest(tmp_path, "pom.xml")
     assert m["declared_dependencies"] == []
     assert m["warnings"] == ["pom.xml could not be parsed as XML"]
+
+
+def _requirements(tmp_path, text):
+    (tmp_path / "requirements.txt").write_text(text, encoding="utf-8")
+    return parse_manifest(tmp_path, "requirements.txt")
+
+
+def test_requirements_lines_that_are_urls_declare_no_dependency_named_after_their_scheme(tmp_path):
+    # A VCS or archive URL is not a name: reading "git" or "https" out of it would
+    # make an unrelated "import git" look declared.
+    m = _requirements(tmp_path, "git+https://github.com/x/y.git#egg=y\nhttps://example.com/pkg-1.0.whl\nflask\n")
+    assert m["declared_dependencies"] == ["flask"]
+
+
+def test_requirements_local_paths_and_other_url_schemes_contribute_nothing(tmp_path):
+    lines = ["./local-pkg", "../sibling", "/abs/path/pkg", "file:///tmp/x.whl", "svn+ssh://host/repo"]
+    m = _requirements(tmp_path, "\n".join(lines) + "\n")
+    assert m["declared_dependencies"] == []
+
+
+def test_requirements_pep508_direct_reference_still_yields_its_name(tmp_path):
+    m = _requirements(tmp_path, "requests @ https://example.com/requests.whl\n")
+    assert m["declared_dependencies"] == ["requests"]
+
+
+def test_requirements_ordinary_lines_keep_their_names(tmp_path):
+    m = _requirements(tmp_path, 'flask==2.0\nDjango>=4 ; python_version > "3.8"\nuvicorn[standard]\n')
+    assert m["declared_dependencies"] == ["Django", "flask", "uvicorn"]
+
+
+def test_requirements_starting_with_a_byte_order_mark_keeps_its_first_dependency(tmp_path):
+    (tmp_path / "requirements.txt").write_bytes("\ufeffflask==2.0\nrequests\n".encode())
+    m = parse_manifest(tmp_path, "requirements.txt")
+    assert m["declared_dependencies"] == ["flask", "requests"]
+
+
+def test_go_mod_starting_with_a_byte_order_mark_keeps_its_first_dependency(tmp_path):
+    (tmp_path / "go.mod").write_bytes("\ufeffrequire github.com/a/b v1.0.0\n".encode())
+    m = parse_manifest(tmp_path, "go.mod")
+    assert m["declared_dependencies"] == ["github.com/a/b"]
