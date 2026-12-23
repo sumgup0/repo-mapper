@@ -22,7 +22,14 @@ from .fsutil import MAX_EDGES_PER_FILE, MAX_READ_BYTES, StrPath, edges_left_out_
 from .languages import detect_language
 from .npm import read_package_json
 from .ts_accelerator import ExtractionFailed, TsAccelerator
-from .ts_resolve import build_context, governing_config, resolve_specifier, script_context, summarize_package
+from .ts_resolve import (
+    PackageSummary,
+    build_context,
+    governing_config,
+    resolve_specifier,
+    script_context,
+    summarize_package,
+)
 from .tsconfig import load_alias_tables
 
 # The languages read here, in the order they are parsed. They share the limits of
@@ -46,6 +53,13 @@ MAX_EXPORTS_PER_FILE = 1000
 MAX_EXPORTS_PER_SCAN = 5000
 MAX_EXPORT_CHARACTERS_PER_SCAN = 100_000
 _UNNAMED = "without a recorded name (destructuring, export =, export import, or not a plain identifier)"
+
+# Dependency names kept from package.json files. Real manifests declare a few
+# hundred. The last counts over the whole scan, because identical copies of a
+# large manifest cost nothing in git. A manifest past either is not used, as one
+# over the read limit is not.
+_MAX_DECLARED_NAMES = 5000
+_MAX_DECLARED_NAMES_PER_SCAN = 200_000
 
 
 class TsScan(NamedTuple):
@@ -100,9 +114,8 @@ def scan_typescript(root: StrPath, files: list[str], accelerator: TsAccelerator 
     if accelerator is None:
         return TsScan([], [f"{languages} imports not extracted (tree-sitter accelerator {unavailable})", *warnings], [])
 
-    manifests = [path for path in files if posixpath.basename(path) == "package.json"]
-    # Summarized one at a time, so at most one parsed manifest is held at once.
-    packages = {posixpath.dirname(path): summarize_package(read_package_json(root_path, path)) for path in manifests}
+    packages, package_warnings = _read_packages(root_path, files)
+    warnings.extend(package_warnings)
     aliases, alias_warnings = load_alias_tables(root_path, files)
     warnings.extend(alias_warnings)
     context = build_context(files, packages, aliases)
@@ -178,6 +191,35 @@ def scan_typescript(root: StrPath, files: list[str], accelerator: TsAccelerator 
     edges.sort(key=lambda edge: (edge["from_path"], edge["raw_specifier"]))
     names, limit_warnings = _limit_exports(sorted(exports), languages)
     return TsScan(edges, [*warnings, *limit_warnings], names)
+
+
+def _read_packages(root: Path, files: list[str]) -> tuple[dict[str, PackageSummary | None], list[str]]:
+    """Summarize every scanned ``package.json`` by directory, ``None`` for one that
+    could not be read or declares too many dependency names."""
+    packages: dict[str, PackageSummary | None] = {}
+    warnings: list[str] = []
+    names_kept = over_scan = 0
+    for path in files:
+        if posixpath.basename(path) != "package.json":
+            continue
+        # Summarized one at a time, so at most one parsed manifest is held at once.
+        summary = summarize_package(read_package_json(root, path))
+        size = 0 if summary is None else len(summary.declared)
+        if size > _MAX_DECLARED_NAMES:
+            warnings.append(f"{path}: more than {_MAX_DECLARED_NAMES} dependency names, not used to resolve imports")
+            summary = None
+        elif names_kept + size > _MAX_DECLARED_NAMES_PER_SCAN:
+            over_scan += 1
+            summary = None
+        else:
+            names_kept += size
+        packages[posixpath.dirname(path)] = summary
+    if over_scan:
+        warnings.append(
+            f"{over_scan} package.json file(s) not used to resolve imports, "
+            f"over the limit of {_MAX_DECLARED_NAMES_PER_SCAN} dependency names per scan"
+        )
+    return packages, warnings
 
 
 def _limit_exports(names: list[str], languages: str) -> tuple[list[str], list[str]]:

@@ -444,3 +444,28 @@ def test_malformed_packages_are_reported(packages):
     errors = validate(_map_with(packages))
     assert len(errors) == 1, errors
     assert "packages" in errors[0]
+
+
+# --- Deep workspace member patterns, 2026-12-22 --------------------------------------
+
+
+@pytest.mark.parametrize(("depth", "member"), [(32, True), (33, False)], ids=["32 segments", "33 segments"])
+def test_member_pattern_deeper_than_the_limit_matches_nothing(depth, member):
+    """Each segment of a pattern is matched on its own, so deep patterns against
+    deep packages would make every lookup slow."""
+    package_dir = "/".join(["d"] * depth)
+    pattern = "/".join(["d"] * (depth - 1) + ["*"])
+    manifests = {
+        "Cargo.toml": {"workspace": {"members": [pattern]}},
+        f"{package_dir}/Cargo.toml": {"package": {"name": "app"}},
+    }
+    (entry,) = cargo.find_cargo_binaries([f"{package_dir}/src/main.rs"], manifests)
+    suffix = ", workspace member" if member else ""
+    assert entry["evidence"] == f'Cargo binary "app" (default location{suffix})'
+
+
+def test_exclude_entry_deeper_than_the_limit_is_not_indexed():
+    deep = "/".join(["d"] * 33)
+    manifests = {"Cargo.toml": {"workspace": {"members": ["a"], "exclude": [deep, "short"]}}}
+    workspace = cargo._index_workspaces(manifests)["Cargo.toml"]
+    assert workspace.excluded == frozenset({"short"})

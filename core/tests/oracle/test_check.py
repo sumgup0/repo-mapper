@@ -692,3 +692,45 @@ def test_unresolved_slashed_concept_label_is_still_a_hard_failure():
     report = check(_one_file_map(), '```mermaid\nflowchart TD\n  A["CI/CD"]\n```\n')
     assert report.ok is False
     assert any("'CI/CD'" in failure for failure in report.hard_failures)
+
+
+# --- Guide text shown in a message is escaped (audit, 2026-12-22) -------------------
+#
+# check_identifiers.py prints these messages to a terminal, so an escape
+# sequence or line break written into a citation must not reach it raw: it could
+# erase the checker's own lines or forge new ones.
+
+
+def _assert_shown_escaped(message: str) -> None:
+    assert "\\x1b" in message
+    assert "\x1b" not in message
+    assert "\n" not in message
+
+
+def test_control_characters_in_a_cited_path_are_escaped_in_the_hard_failure():
+    report = check(_hand_built_repo_map(), "<!-- src: core/x\x1b[2K\nfake.py -->\n")
+    assert len(report.hard_failures) == 1
+    _assert_shown_escaped(report.hard_failures[0])
+    assert "'core/x\\x1b[2K\\nfake.py'" in report.hard_failures[0]
+
+
+def test_control_characters_in_a_prose_token_are_escaped_in_the_advisory():
+    report = check(_hand_built_repo_map(), "The `bad\x1b[2K\ntoken` is prose.\n")
+    assert len(report.soft_flags) == 1
+    _assert_shown_escaped(report.soft_flags[0])
+
+
+def test_control_characters_in_an_unknown_scan_field_are_escaped_in_the_hard_failure():
+    report = check(_hand_built_repo_map(), "<!-- scan: detail.\x1b[2K\nnope -->\n")
+    assert len(report.hard_failures) == 1
+    _assert_shown_escaped(report.hard_failures[0])
+
+
+def test_ordinary_and_non_ascii_references_are_shown_exactly_as_written():
+    report = check(_hand_built_repo_map(), "<!-- src: core/zzz.py, caf\u00e9.py -->\n")
+    assert report.hard_failures == [
+        "unresolved reference: 'caf\u00e9.py' does not match any scanned file, "
+        "module, or import-graph symbol -- likely fabricated.",
+        "unresolved reference: 'core/zzz.py' does not match any scanned file, "
+        "module, or import-graph symbol -- likely fabricated.",
+    ]

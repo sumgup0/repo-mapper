@@ -75,6 +75,13 @@ _MAX_IMPORT_PATTERNS = 100
 _MAX_IMPORT_KEYS = 1000
 _MAX_IMPORT_BRANCHES = 20
 _MAX_IMPORT_TARGET_LENGTH = 200
+# Every * of a target takes the whole matched text, so a short target made of
+# stars could expand to tens of kilobytes. A real one holds one star.
+_MAX_EXPANDED_TARGET_LENGTH = 1000
+
+# npm's own limit on a package name. A longer dependency name names nothing
+# npm could install, and is not kept.
+_MAX_PACKAGE_NAME_LENGTH = 214
 
 
 class _ImportTable(NamedTuple):
@@ -175,7 +182,12 @@ def summarize_package(data: dict[str, Any] | PackageSummary | None) -> PackageSu
     table = _index_imports(data.get("imports"))
     return PackageSummary(
         name=data["name"] if isinstance(data.get("name"), str) else None,
-        declared=frozenset(name for names in declared for name in names if isinstance(name, str)),
+        declared=frozenset(
+            name
+            for names in declared
+            for name in names
+            if isinstance(name, str) and len(name) <= _MAX_PACKAGE_NAME_LENGTH
+        ),
         imports=table,
         oversized=table is None and isinstance(data.get("imports"), dict),
         entry=_package_entry(data),
@@ -533,12 +545,16 @@ def _find_package_index(owner: str, context: ResolveContext) -> str | None:
 
 def _match_import_entry(specifier: str, table: _ImportTable) -> list[str]:
     """The targets Node would use, with the matched text in place of each ``*``.
-    An exact key wins, and only a pattern substitutes."""
+    An exact key wins, and only a pattern substitutes. Empty when a target would
+    expand past ``_MAX_EXPANDED_TARGET_LENGTH``; its length is computed first."""
     if specifier in table.exact:
         return list(table.exact[specifier])
     for before, after, targets in table.patterns:
         if len(specifier) > len(before) + len(after) and specifier.startswith(before) and specifier.endswith(after):
             matched = specifier[len(before) : len(specifier) - len(after)]
+            longest = max((len(target) + target.count("*") * (len(matched) - 1) for target in targets), default=0)
+            if longest > _MAX_EXPANDED_TARGET_LENGTH:
+                return []
             return [target.replace("*", matched) for target in targets]
     return []
 

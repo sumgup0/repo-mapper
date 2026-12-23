@@ -23,6 +23,7 @@ from typing import Any, Union
 
 from .fsutil import MAX_EDGES_PER_FILE, MAX_READ_BYTES, edges_left_out_warning, is_binary
 from .languages import detect_language
+from .plain_text import _MAX_SPECIFIER_LENGTH, is_plain_specifier
 
 StrPath = Union[str, "os.PathLike[str]"]
 
@@ -422,6 +423,27 @@ def _resolve_from_import_name(
     return None, "unresolved", "low"
 
 
+def _resolve_root_relative(module: str | None, name: str, module_map: dict[str, str]) -> tuple[str | None, str, str]:
+    """Resolve ``from .<module> import <name>`` in a file at a package scan root.
+
+    The root package's members are the scan's top-level module keys, so this
+    is the absolute ``from <module> import <name>`` (or ``import <name>`` when
+    there is no module) looked up in ``module_map``. A miss is unresolved, never
+    external or third_party: a relative import names this package, not
+    ``sys.path``, even when its first segment shares a stdlib or declared name.
+    """
+    if not module:
+        to_path, found = _resolve_dotted(name, module_map)
+        return (to_path, "resolved", "high") if found else (None, "unresolved", "low")
+    to_path, found = _resolve_dotted(f"{module}.{name}", module_map)
+    if found:
+        return to_path, "resolved", "high"
+    to_path, found = _resolve_dotted(module, module_map)
+    if found:
+        return to_path, "resolved", "low"
+    return None, "unresolved", "low"
+
+
 class _EdgeCollector:
     """Walks one module's AST, emitting one edge dict per imported name.
 
@@ -429,7 +451,9 @@ class _EdgeCollector:
     recursion limit on a tree that is deep but still parses.
 
     Keeps the first ``MAX_EDGES_PER_FILE`` edges in walk order (module-level
-    imports first, in source order) and counts the rest in ``left_out``.
+    imports first, in source order) and counts the rest in ``left_out``. A
+    specifier that fails ``is_plain_specifier`` gives no edge and is counted in
+    ``not_plain``.
     """
 
     def __init__(
@@ -438,14 +462,17 @@ class _EdgeCollector:
         module_map: dict[str, str],
         stdlib_names: frozenset,
         third_party_names: frozenset = frozenset(),
+        root_is_package: bool = False,
     ) -> None:
         self.from_path = from_path
         self.module_map = module_map
         self.stdlib_names = stdlib_names
         self.third_party_names = third_party_names
+        self.root_is_package = root_is_package
         self.own_package = _importing_package(from_path)
         self.edges: list[dict[str, Any]] = []
         self.left_out = 0
+        self.not_plain = 0
 
     def collect(self, tree: ast.AST) -> None:
         for node in ast.walk(tree):
@@ -480,6 +507,9 @@ class _EdgeCollector:
             # alias.name is the specifier exactly as written (e.g. "pkg.a"),
             # unaffected by an "as" clause, so raw_specifier always reflects
             # what was actually imported rather than the local bound name.
+            if not is_plain_specifier(alias.name):
+                self.not_plain += 1
+                continue
             to_path, resolution, confidence = _resolve_import_alias(
                 alias.name, self.module_map, self.stdlib_names, self.third_party_names
             )
@@ -495,33 +525,52 @@ class _EdgeCollector:
         # to each imported name with a "." *only* when it ends in an actual
         # module segment, not a bare run of relative dots: "from . import b"
         # -> ".b" (no extra dot), "from .sib import x" -> ".sib.x".
+        # Lengths are compared before any string is built: the module name can
+        # be 2 MB, and every imported name would copy it.
+        prefix_length = node.level + (len(node.module) + 1 if node.module else 0)
+        names = [alias.name for alias in node.names if prefix_length + len(alias.name) <= _MAX_SPECIFIER_LENGTH]
+        self.not_plain += len(node.names) - len(names)
+        if not names:
+            return
         dot_prefix = "." * node.level  # "" for an absolute import (level 0)
         written_base = f"{dot_prefix}{node.module}" if node.module else dot_prefix
 
         def raw_specifier_for(name: str) -> str:
             return f"{written_base}.{name}" if node.module else f"{written_base}{name}"
 
+        specifiers = [(name, raw_specifier_for(name)) for name in names]
+        plain = [(name, specifier) for name, specifier in specifiers if is_plain_specifier(specifier)]
+        self.not_plain += len(specifiers) - len(plain)
+
+        # A root file's own package is "", which the general path below turns
+        # into a base of ".sib" that matches no key; a package root's members
+        # are the top-level keys themselves.
+        if node.level == 1 and self.root_is_package and "/" not in self.from_path:
+            for name, specifier in plain:
+                to_path, resolution, confidence = _resolve_root_relative(node.module, name, self.module_map)
+                self._emit(specifier, to_path, resolution, confidence)
+            return
         if node.level and node.level > 0:
             base_package = _climb_packages(self.own_package, node.level)
             if base_package is None:
                 # Climbed past the root -- record one unresolved edge per
                 # imported name rather than silently dropping them.
-                for alias in node.names:
-                    self._emit(raw_specifier_for(alias.name), None, "unresolved", "low")
+                for _name, specifier in plain:
+                    self._emit(specifier, None, "unresolved", "low")
                 return
             base = f"{base_package}.{node.module}" if node.module else base_package
         else:
             base = node.module or ""
 
-        for alias in node.names:
+        for name, specifier in plain:
             to_path, resolution, confidence = _resolve_from_import_name(
                 base,
-                alias.name,
+                name,
                 self.module_map,
                 self.stdlib_names,
                 self.third_party_names,
             )
-            self._emit(raw_specifier_for(alias.name), to_path, resolution, confidence)
+            self._emit(specifier, to_path, resolution, confidence)
 
 
 def _read_source_guarded(root: Path, relpath: str) -> str | None:
@@ -592,6 +641,9 @@ def extract_edges(
     root_path = Path(root)
     stdlib_names = _stdlib_module_names()
     third_party_names = _third_party_names(manifests)
+    # Only a scan root holding its own __init__.py is a package that a level-1
+    # relative import from a root file can name; without one it stays unresolved.
+    root_is_package = "__init__.py" in files
     edges: list[dict[str, Any]] = []
     warnings: list[str] = []
 
@@ -617,9 +669,14 @@ def extract_edges(
             # is kept because it is what ast.parse documents for bad input.
             warnings.append(f"{relpath}: could not be parsed, imports not extracted")
             continue
-        collector = _EdgeCollector(relpath, module_map, stdlib_names, third_party_names)
+        collector = _EdgeCollector(relpath, module_map, stdlib_names, third_party_names, root_is_package)
         collector.collect(tree)
         edges.extend(collector.edges)
+        if collector.not_plain:
+            warnings.append(
+                f"{relpath}: {collector.not_plain} python import(s) left out because the specifier "
+                "is not a plain path or name"
+            )
         if collector.left_out:
             warnings.append(edges_left_out_warning(relpath, collector.left_out))
 

@@ -1,5 +1,7 @@
+import base64
 import time
 
+import pytest
 from repomapper.scan.secrets import find_secrets, redact
 
 
@@ -212,3 +214,244 @@ def test_find_secrets_stays_fast_when_every_line_matches():
     start = time.perf_counter()
     assert len(find_secrets(text)) == 50_000
     assert time.perf_counter() - start < 2.0
+
+
+# --- Unterminated excerpts and PGP secret keys -------------------------------
+#
+# Markers are joined from pieces and the base64 is built from counting bytes,
+# so secret scanners do not report this file and no real key material is here.
+_DASHES = "-----"
+_RSA_BEGIN = _DASHES + "BEGIN RSA " + "PRIVATE KEY" + _DASHES
+_RSA_END = _DASHES + "END RSA " + "PRIVATE KEY" + _DASHES
+_PGP_BEGIN = _DASHES + "BEGIN PGP " + "PRIVATE KEY BLOCK" + _DASHES
+_PGP_END = _DASHES + "END PGP " + "PRIVATE KEY BLOCK" + _DASHES
+# The token redact() writes, taken from a block it already handles.
+_KEY_TOKEN = redact(f"{_RSA_BEGIN}\nabc\n{_RSA_END}")[0]
+
+
+def _b64_line(first: int) -> str:
+    """64 characters of base64 from 48 counting bytes starting at ``first``."""
+    return base64.b64encode(bytes(range(first, first + 48))).decode()
+
+
+def test_unterminated_key_excerpt_is_redacted_through_its_last_base64_line() -> None:
+    lines = "\n".join(_b64_line(n) for n in (0, 48, 96))
+    text = f"intro\n{_RSA_BEGIN}\n{lines}\nand the rest of the README\n"
+
+    redacted, counts = redact(text)
+
+    assert counts == {"private_key": 1}
+    assert redacted == f"intro\n{_KEY_TOKEN}\nand the rest of the README\n"
+    assert find_secrets(text) == [(2, "private_key")]
+
+
+def test_unterminated_encrypted_key_excerpt_with_headers_and_blank_line_is_redacted() -> None:
+    text = (
+        f"{_RSA_BEGIN}\n"
+        "Proc-Type: 4,ENCRYPTED\n"
+        "DEK-Info: AES-256-CBC,00112233445566778899AABBCCDDEEFF\n"
+        "\n"
+        f"{_b64_line(0)}\n{_b64_line(48)}\n"
+        "tail text\n"
+    )
+
+    redacted, counts = redact(text)
+
+    assert counts == {"private_key": 1}
+    assert redacted == f"{_KEY_TOKEN}\ntail text\n"
+    assert find_secrets(text) == [(1, "private_key")]
+
+
+def test_a_begin_marker_without_key_material_after_it_is_left_alone() -> None:
+    texts = [
+        f"Keys start with a {_RSA_BEGIN} line, so look for that.\n",
+        f"{_RSA_BEGIN}\nThis line is prose, not key material.\n{_b64_line(0)}\n",
+        f"{_RSA_BEGIN}\n\nA blank line and then prose.\n",
+        f"{_RSA_BEGIN}",
+    ]
+    for text in texts:
+        assert redact(text) == (text, {}), text
+        assert find_secrets(text) == [], text
+
+
+def test_complete_pgp_secret_key_block_is_redacted_as_one_span() -> None:
+    text = (
+        f"before\n{_PGP_BEGIN}\nVersion: GnuPG v2\nComment: fake key for a test\n\n"
+        f"{_b64_line(0)}\n{_b64_line(48)}\n=AbCd\n{_PGP_END}\nafter\n"
+    )
+
+    redacted, counts = redact(text)
+
+    assert counts == {"private_key": 1}
+    assert redacted == f"before\n{_KEY_TOKEN}\nafter\n"
+    assert find_secrets(text) == [(2, "private_key")]
+
+
+def test_unterminated_pgp_secret_key_excerpt_is_redacted() -> None:
+    text = f"{_PGP_BEGIN}\nVersion: GnuPG v2\n\n{_b64_line(0)}\n{_b64_line(48)}\nafter\n"
+
+    redacted, counts = redact(text)
+
+    assert counts == {"private_key": 1}
+    assert redacted == f"{_KEY_TOKEN}\nafter\n"
+
+
+def test_two_unterminated_excerpts_give_two_findings() -> None:
+    text = f"{_RSA_BEGIN}\n{_b64_line(0)}\nfirst\n{_RSA_BEGIN}\n{_b64_line(48)}\n{_b64_line(96)}\nsecond\n"
+
+    redacted, counts = redact(text)
+
+    assert counts == {"private_key": 2}
+    assert redacted == f"{_KEY_TOKEN}\nfirst\n{_KEY_TOKEN}\nsecond\n"
+    assert find_secrets(text) == [(1, "private_key"), (4, "private_key")]
+
+
+def test_unterminated_excerpt_then_complete_block_give_two_separate_findings() -> None:
+    text = f"{_RSA_BEGIN}\n{_b64_line(0)}\nmiddle\n{_RSA_BEGIN}\n{_b64_line(48)}\n{_RSA_END}\nend\n"
+
+    redacted, counts = redact(text)
+
+    assert counts == {"private_key": 2}
+    assert redacted == f"{_KEY_TOKEN}\nmiddle\n{_KEY_TOKEN}\nend\n"
+    assert find_secrets(text) == [(1, "private_key"), (4, "private_key")]
+
+
+def test_a_bare_marker_does_not_hide_a_complete_key_later_on_the_same_line() -> None:
+    # No line break anywhere: the key is written with escaped newlines, as in JSON.
+    key = f"{_RSA_BEGIN}\\n{_b64_line(0)}\\n{_RSA_END}"
+    text = f'The marker {_RSA_BEGIN} opens a key such as "{key}".'
+
+    redacted, counts = redact(text)
+
+    assert counts == {"private_key": 1}
+    assert redacted == f'The marker {_RSA_BEGIN} opens a key such as "{_KEY_TOKEN}".'
+
+
+def test_a_bare_marker_does_not_hide_a_complete_key_on_a_following_header_like_line() -> None:
+    # "key: ..." reads as an armor header, so the walk from the bare marker
+    # used to pass over it and the complete key inside was never judged.
+    key = f"{_RSA_BEGIN}\\n{_b64_line(0)}\\n{_RSA_END}"
+    text = f'{_RSA_BEGIN}\nkey: "{key}"\n'
+
+    redacted, counts = redact(text)
+
+    assert counts == {"private_key": 1}
+    assert redacted == f'{_RSA_BEGIN}\nkey: "{_KEY_TOKEN}"\n'
+    assert find_secrets(text) == [(2, "private_key")]
+
+
+def test_an_excerpt_inside_the_comment_lines_of_another_excerpt_is_still_found() -> None:
+    text = f"{_RSA_BEGIN}\nComment: {_RSA_BEGIN}\n{_b64_line(0)}\ntail\n"
+
+    redacted, counts = redact(text)
+
+    assert counts == {"private_key": 1}
+    assert _b64_line(0) not in redacted
+    assert redacted.endswith("\ntail\n")
+
+
+def test_a_block_that_shares_its_dashes_with_the_previous_end_marker_is_redacted() -> None:
+    first = f"{_RSA_BEGIN}\n{_b64_line(0)}\n{_RSA_END}"
+    second = f"{_RSA_BEGIN}\n{_b64_line(48)}\n{_RSA_END}"
+    text = first + second[len(_DASHES) :]
+
+    redacted, counts = redact(text)
+
+    assert counts == {"private_key": 2}
+    assert _b64_line(0) not in redacted
+    assert _b64_line(48) not in redacted
+
+
+def test_redact_is_fast_on_many_begin_markers_inside_header_like_lines() -> None:
+    # Measured 2026-12-22: about 0.1 s. Each walk stops at the next marker, so
+    # the header-like lines are not walked again from every marker before them.
+    text = f"Comment: {_RSA_BEGIN}\n" * 40_000
+
+    start = time.perf_counter()
+    redacted, counts = redact(text)
+
+    assert time.perf_counter() - start < 2.0
+    assert counts == {}
+    assert redacted == text
+
+
+def test_a_cut_off_key_on_one_line_with_escaped_newlines_is_redacted() -> None:
+    # JSON and .env files hold a key as one line with "\\n" between its lines.
+    text = f'"key": "{_RSA_BEGIN}\\n{_b64_line(0)}\\r\\n{_b64_line(48)}...", "next": 1\n'
+
+    redacted, counts = redact(text)
+
+    assert counts == {"private_key": 1}
+    assert redacted == f'"key": "{_KEY_TOKEN}...", "next": 1\n'
+    assert find_secrets(text) == [(1, "private_key")]
+
+
+def test_a_cut_off_one_line_key_before_a_complete_key_is_redacted_too() -> None:
+    cut_off = f"{_RSA_BEGIN}\\n{_b64_line(0)}\\n{_b64_line(48)}"
+    complete = f"{_RSA_BEGIN}\\n{_b64_line(96)}\\n{_RSA_END}"
+    text = f'{{"a": "{cut_off}", "b": "{complete}"}}\n'
+
+    redacted, counts = redact(text)
+
+    assert counts == {"private_key": 2}
+    assert redacted == f'{{"a": "{_KEY_TOKEN}", "b": "{_KEY_TOKEN}"}}\n'
+
+
+@pytest.mark.parametrize("prefix", ["> ", "# ", "// ", " * ", "    ", '"'], ids=repr)
+def test_a_quoted_or_commented_key_excerpt_is_redacted(prefix: str) -> None:
+    text = f"{prefix}{_RSA_BEGIN}\n{prefix}{_b64_line(0)}\n{prefix}{_b64_line(48)}\n{prefix}...\nafter\n"
+
+    redacted, counts = redact(text)
+
+    assert counts == {"private_key": 1}
+    assert redacted == f"{prefix}{_KEY_TOKEN}\n{prefix}...\nafter\n"
+
+
+def test_key_text_before_a_later_complete_key_is_redacted_whatever_its_form() -> None:
+    # Until 2026-12-22 the first marker paired with the only END, so all of
+    # this was one redacted block. Coverage must not be weaker than that.
+    text = (
+        f'key = "{_RSA_BEGIN}\\n" +\n'
+        f'    "{_b64_line(0)}\\n" +\n'
+        "    more_lines()\n"
+        f"{_RSA_BEGIN}\n{_b64_line(48)}\n{_RSA_END}\n"
+    )
+
+    redacted, counts = redact(text)
+
+    assert counts == {"private_key": 2}
+    assert _b64_line(0) not in redacted
+    assert _b64_line(48) not in redacted
+    assert "more_lines()" in redacted
+
+
+def test_key_text_after_a_gap_in_an_excerpt_is_redacted_when_a_complete_key_follows() -> None:
+    text = f"{_RSA_BEGIN}\n{_b64_line(0)}\n...\n{_b64_line(48)}\nprose\n{_RSA_BEGIN}\n{_b64_line(96)}\n{_RSA_END}\n"
+
+    redacted, counts = redact(text)
+
+    assert counts == {"private_key": 2}
+    assert redacted == f"{_KEY_TOKEN}\nprose\n{_KEY_TOKEN}\n"
+
+
+def test_redact_is_fast_on_many_begin_markers_before_one_end_marker() -> None:
+    # Measured 2026-12-22: about 0.2 s. The text between two markers is searched
+    # once, from the first of them only.
+    text = f"{_RSA_BEGIN} then x {_b64_line(0)} y\n" * 20_000 + _RSA_END
+
+    start = time.perf_counter()
+    _, counts = redact(text)
+
+    assert time.perf_counter() - start < 2.0
+    assert counts == {"private_key": 20_000}
+
+
+def test_redact_is_fast_on_many_unterminated_begins_each_with_one_base64_line() -> None:
+    # Every BEGIN here walks forward; measured 0.12s on 2026-12-22 (Python 3.14, Windows 11).
+    fragment = f"{_DASHES}BEGIN X PRIVATE KEY{_DASHES}\n{_b64_line(0)}\n"
+    text = fragment * 20000  # ~1.9 MB, no END anywhere
+    start = time.perf_counter()
+    _redacted, counts = redact(text)
+    elapsed = time.perf_counter() - start
+    assert elapsed < 2.0, f"redact() took {elapsed:.2f}s on unterminated excerpts (possible quadratic walk)"
+    assert counts == {"private_key": 20000}

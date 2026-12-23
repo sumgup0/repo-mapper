@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -46,6 +47,7 @@ _CORE_DIR = Path(__file__).resolve().parent.parent
 if str(_CORE_DIR) not in sys.path:
     sys.path.insert(0, str(_CORE_DIR))
 
+from repomapper.artifacts import ArtifactError, refuse_link, write_text_artifact  # noqa: E402
 from repomapper.oracle.identifiers import Report, check  # noqa: E402  (see sys.path setup above)
 from repomapper.scan.validate import validate  # noqa: E402  (see sys.path setup above)
 
@@ -82,8 +84,11 @@ examples:
 
 
 def _default_report_path(guide_md_path: Path) -> Path:
-    """Default ``--report``: ``coverage-oracle.json`` next to the input guide."""
-    return guide_md_path.resolve().parent / "coverage-oracle.json"
+    """Default ``--report``: ``coverage-oracle.json`` next to the input guide.
+
+    From the path as given, not ``resolve()``: a link must not move the report.
+    """
+    return Path(os.path.abspath(guide_md_path)).parent / "coverage-oracle.json"
 
 
 def _build_argument_parser() -> argparse.ArgumentParser:
@@ -134,6 +139,13 @@ def main(argv: list[str] | None = None) -> int:
     repo_map_json_path: Path = args.repo_map_json_path
     report_path = args.report_path if args.report_path is not None else _default_report_path(guide_md_path)
 
+    try:
+        guide_source = refuse_link(guide_md_path)
+        repo_map_source = refuse_link(repo_map_json_path)
+    except ArtifactError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return _EXIT_TOOLING_ERROR
+
     # "utf-8-sig" strips a leading BOM if present and behaves exactly like
     # "utf-8" otherwise. Without it, a BOM lands at the start of the first
     # line and makes that line unrecognizable to every line-anchored rule in
@@ -142,13 +154,13 @@ def main(argv: list[str] | None = None) -> int:
     # UnicodeDecodeError is caught alongside OSError: a non-UTF-8 input is a
     # usage error to report, not a traceback to dump.
     try:
-        md = guide_md_path.read_text(encoding="utf-8-sig")
+        md = guide_source.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as exc:
         print(f"error: could not read {guide_md_path} ({exc}).", file=sys.stderr)
         return _EXIT_TOOLING_ERROR
 
     try:
-        repo_map_text = repo_map_json_path.read_text(encoding="utf-8-sig")
+        repo_map_text = repo_map_source.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as exc:
         print(f"error: could not read {repo_map_json_path} ({exc}).", file=sys.stderr)
         return _EXIT_TOOLING_ERROR
@@ -203,14 +215,11 @@ def main(argv: list[str] | None = None) -> int:
         for message in report.soft_flags:
             print(f"  - {message}", file=sys.stderr)
 
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(_report_to_dict(report), indent=2, sort_keys=False)
-    if not text.endswith("\n"):
-        text += "\n"
-    # open() rather than Path.write_text(newline=...): chosen when the floor was
-    # Python 3.9, which lacked that argument. Equivalent now, so left as is.
-    with open(report_path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(text)
+    try:
+        write_text_artifact(report_path, json.dumps(_report_to_dict(report), indent=2, sort_keys=False))
+    except ArtifactError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return _EXIT_TOOLING_ERROR
 
     return _EXIT_OK if report.ok else _EXIT_HARD_FAILURES
 

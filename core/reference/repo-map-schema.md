@@ -158,6 +158,17 @@ One entry per scanned file. Required: `path`, `lang`, `is_test`, `is_config`,
 `path` values here are the primary resolution set for the oracle: a citation or a
 diagram label that matches one of these is verified.
 
+Only regular files inside the scanned directory are listed. A symbolic link, a
+directory that git lists as one entry (a submodule), a special file, a file
+reached through a linked folder, and a name that is absolute or climbs with `..`
+are left out, because the scanner would otherwise read whatever they point at.
+They are counted, not named, in one warning:
+`N path(s) left out of the scan: not a regular file inside the scanned directory`.
+So a repository with submodules always carries that line. In git mode a
+directory with nothing tracked yet gives an empty list and the warning
+`git lists no tracked files in this directory; ...`: say that, not that the
+repository is empty.
+
 ### `languages{}`
 
 Language name to `{files, loc}` aggregate counts, by extension. Extension-based,
@@ -532,6 +543,10 @@ the types and counts the files:
 `TODO and FIXME looked for only after # in N file(s) of unrecognized types: ...`.
 Files without an extension, such as `Jenkinsfile`, are not in that count.
 
+At most 5000 markers are kept for one file, the first by line. The rest are
+counted in `<path>: N stub marker(s) left out (more than 5000 in one file)`, and
+`summary.stub_count` counts only the ones kept.
+
 This array feeds the guide's Stubs, fallbacks, and experimental code section -
 the section a reader deciding whether to depend on the system needs most.
 
@@ -573,3 +588,18 @@ A message that starts with a count, such as `2 typescript import(s) left out
 ...`, is grouped whatever the count, and the line for the rest gives their total.
 The other paths are not listed anywhere in the map. The count line sorts with the
 rest, so it need not sit next to its examples.
+
+Warnings that mean a file was not read, or was read only in part, so what the map
+says about it is incomplete:
+
+- `<path>: larger than the read limit, not read` and
+  `<path>: not a text file, not read`: a manifest whose dependencies are not in
+  the map.
+- `<path>: N python import(s) left out because the specifier is not a plain path
+  or name`: imports with no edge, like the TypeScript line above.
+- `<path>: more than N dependency names, not used to resolve imports`, and
+  `N package.json file(s) not used to resolve imports, ...`: imports that manifest
+  would have marked `third_party` are `unresolved` instead.
+- `<path>: N stub marker(s) left out ...`, `<path>: N dependency name(s) left out
+  ...`, `<path>: N script(s) left out ...` and `N path(s) left out of the scan
+  ...`: described under `stubs[]`, `detail.manifests[]` and `files[]`.

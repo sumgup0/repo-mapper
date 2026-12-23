@@ -85,6 +85,11 @@ _BARE_PASS_RE = re.compile(r"^\s*pass\s*(#.*)?$")
 # excluded via the test-path check below.
 _MOCK_FAKE_RE = re.compile(r"mock|fake", re.IGNORECASE)
 
+# One file of marker lines that fits under MAX_READ_BYTES would otherwise keep
+# hundreds of thousands of findings; the same shape as fsutil.MAX_EDGES_PER_FILE,
+# the sibling limit for import edges, and the same number.
+_MAX_FINDINGS_PER_FILE = 5000
+
 MARKER_NOT_IMPLEMENTED = "NotImplementedError"
 MARKER_PASS_STUB = "pass-stub"
 MARKER_MOCK_FAKE = "mock-or-fake-in-non-test-path"
@@ -119,19 +124,32 @@ def _comment_patterns(relpath: str) -> tuple[tuple[str, re.Pattern[str]], ...]:
     return _HASH_PATTERNS
 
 
-def _line_findings(relpath: str, lines: list[str]) -> list[dict[str, Any]]:
+def _line_findings(relpath: str, lines: list[str], limit: int) -> tuple[list[dict[str, Any]], int]:
+    """The first ``limit`` findings in line order, and how many matched in all.
+
+    Matches past the limit are counted, not stored, so a hostile file costs
+    no more memory than an ordinary one.
+    """
     findings: list[dict[str, Any]] = []
+    matched = 0
+
+    def add(line_no: int, marker: str) -> None:
+        nonlocal matched
+        matched += 1
+        if len(findings) < limit:
+            findings.append({"path": relpath, "line": line_no, "marker": marker})
+
     patterns = _comment_patterns(relpath)
     for idx, line in enumerate(lines):
         line_no = idx + 1
         if _NOT_IMPLEMENTED_RE.search(line):
-            findings.append({"path": relpath, "line": line_no, "marker": MARKER_NOT_IMPLEMENTED})
+            add(line_no, MARKER_NOT_IMPLEMENTED)
         for marker, pattern in patterns:
             if pattern.search(line):
-                findings.append({"path": relpath, "line": line_no, "marker": marker})
+                add(line_no, marker)
         if _BARE_PASS_RE.match(line) and idx > 0 and _DEF_OR_CLASS_RE.match(lines[idx - 1]):
-            findings.append({"path": relpath, "line": line_no, "marker": MARKER_PASS_STUB})
-    return findings
+            add(line_no, MARKER_PASS_STUB)
+    return findings, matched
 
 
 def _mock_fake_finding(relpath: str) -> list[dict[str, Any]]:
@@ -196,16 +214,37 @@ def find_stubs(root: StrPath, files: list[str]) -> list[dict[str, Any]]:
         crash) -- this is expected messiness, matching every other content
         reader in the scanner.
     """
+    return find_stubs_with_warnings(root, files)[0]
+
+
+def find_stubs_with_warnings(root: StrPath, files: list[str]) -> tuple[list[dict[str, Any]], list[str]]:
+    """``find_stubs`` plus a warning for each file over the per-file cap.
+
+    At most ``_MAX_FINDINGS_PER_FILE`` findings are kept for one file, the
+    first in line order (the filename-based mock/fake finding counts as one);
+    the rest are counted in that file's warning.
+    """
     root_path = Path(root)
     findings: list[dict[str, Any]] = []
+    warnings: list[str] = []
     for relpath in files:
-        findings.extend(_mock_fake_finding(relpath))
+        file_findings = _mock_fake_finding(relpath)
+        matched = len(file_findings)
         text = _read_text_guarded(root_path, relpath)
-        if text is None:
-            continue
-        findings.extend(_line_findings(relpath, text.splitlines()))
+        if text is not None:
+            line_findings, line_matched = _line_findings(
+                relpath, text.splitlines(), _MAX_FINDINGS_PER_FILE - len(file_findings)
+            )
+            file_findings.extend(line_findings)
+            matched += line_matched
+        left_out = matched - len(file_findings)
+        if left_out > 0:
+            warnings.append(
+                f"{relpath}: {left_out} stub marker(s) left out (more than {_MAX_FINDINGS_PER_FILE} in one file)"
+            )
+        findings.extend(file_findings)
     findings.sort(key=lambda finding: (finding["path"], finding["line"]))
-    return findings
+    return findings, warnings
 
 
 def stub_coverage_warnings(root: StrPath, files: list[str]) -> list[str]:

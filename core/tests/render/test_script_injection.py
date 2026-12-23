@@ -140,6 +140,33 @@ def test_ordinary_link_targets_still_make_links(url):
     assert render_inline(f"[x]({url})") == f'<a href="{url}">x</a>'
 
 
+_OTHER_HOST_TARGETS = ["//host/share/x", "\\\\host\\share\\x", "/\\host/x", "\\/host/x"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        *_OTHER_HOST_TARGETS,
+        *(prefix + target for prefix in (" ", "\t", "\n") for target in _OTHER_HOST_TARGETS),
+        *(target[0] + "\t" + target[1:] for target in _OTHER_HOST_TARGETS),
+    ],
+)
+def test_link_target_naming_another_host_without_a_scheme_is_left_as_text(url):
+    # A guide is opened from disk, so "//host/x" resolves against file: and one
+    # click would make a Windows reader's machine connect to that host.
+    result = render_inline(f"[x]({url})")
+    assert "href" not in result
+    assert "[x](" in result
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["/docs/a.md", "docs/a.md", "./a.md", "../a.md", "#section", "?q=1", "https://example.com/a"],
+)
+def test_relative_and_single_slash_link_targets_still_make_links(url):
+    assert render_inline(f"[x]({url})") == f'<a href="{url}">x</a>'
+
+
 def test_quote_in_a_link_url_cannot_end_the_attribute():
     result = render_inline('[x](a" autofocus onfocus="alert`1`)')
     assert result.count('"') == 2

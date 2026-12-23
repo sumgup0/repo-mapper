@@ -1,3 +1,4 @@
+import time
 import warnings
 
 import pytest
@@ -189,3 +190,37 @@ def test_non_entrypoint_files_excluded(tmp_path):
     _write(tmp_path, "utils.py", "def helper():\n    return 1\n")
     entries = find_entrypoints(tmp_path, ["utils.py"])
     assert entries == []
+
+
+def test_dockerfile_of_only_newlines_is_scanned_in_linear_time(tmp_path):
+    # With "^\s*" every line was a start that scanned the rest of the file
+    # (0.48 s at 16 KB, about two hours at the 2 MB read cap, 2026-12-22).
+    _write(tmp_path, "Dockerfile", "\n" * 2_000_000)
+    start = time.perf_counter()
+    entries = find_entrypoints(tmp_path, ["Dockerfile"])
+    elapsed = time.perf_counter() - start
+    assert entries == []
+    assert elapsed < 2.0, f"took {elapsed:.2f}s (possible ReDoS)"
+
+
+@pytest.mark.parametrize(
+    ("content", "evidence"),
+    [
+        ("FROM x\nCMD run\n", "Dockerfile CMD"),
+        ("FROM x\n  CMD run\n", "Dockerfile CMD"),
+        ("FROM x\n\tENTRYPOINT run\n", "Dockerfile ENTRYPOINT"),
+        ("FROM x\ncmd run\n", "Dockerfile CMD"),
+        ("FROM x\nCMD run", "Dockerfile CMD"),
+    ],
+    ids=["cmd", "indented-spaces", "indented-tab", "lower-case", "last-line-no-newline"],
+)
+def test_dockerfile_instruction_at_the_start_of_its_line_is_found(tmp_path, content, evidence):
+    _write(tmp_path, "Dockerfile", content)
+    entries = find_entrypoints(tmp_path, ["Dockerfile"])
+    assert entries == [{"path": "Dockerfile", "kind": "server", "evidence": evidence}]
+
+
+@pytest.mark.parametrize("content", ["FROM x\nXCMD run\n", "FROM x\nRUN echo CMD\n"], ids=["inside-word", "mid-line"])
+def test_dockerfile_cmd_that_does_not_start_its_line_is_not_an_entrypoint(tmp_path, content):
+    _write(tmp_path, "Dockerfile", content)
+    assert find_entrypoints(tmp_path, ["Dockerfile"]) == []

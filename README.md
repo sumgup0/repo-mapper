@@ -158,8 +158,12 @@ To add TypeScript and JavaScript to the import graph, install a parser into the 
 the scan:
 
 ```text
-python -m pip install "tree-sitter>=0.26,<0.28" "tree-sitter-typescript>=0.23,<0.24"
+python -P -m pip install "tree-sitter>=0.26,<0.28" "tree-sitter-typescript>=0.23,<0.24"
 ```
+
+Run it from a folder outside the repository you are mapping. Without `-P`,
+`python -m` looks for `pip` in the current folder first, and that folder would be
+a repository you do not trust.
 
 It works on Linux and Windows. It runs in a separate process with memory and time
 limits, which macOS cannot enforce, so it is not used there. Other versions are

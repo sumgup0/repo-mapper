@@ -10,8 +10,12 @@ scanned repo-map.json is Task 33's job (``check``); this module only extracts.
 
 from __future__ import annotations
 
+import random
+import re
+import time
+
 import pytest
-from repomapper.oracle.identifiers import Claims, extract_claims
+from repomapper.oracle.identifiers import Claims, _citation_matches, _split_trailing_comment, extract_claims
 from repomapper.render.blocks import render_markdown
 
 
@@ -527,3 +531,48 @@ def test_a_semicolon_inside_a_quoted_flowchart_label_does_not_start_a_statement(
     md = '```mermaid\nflowchart LR\n  A["first; core/x.py --> B"] --> C\n```\n'
 
     assert "core/x.py" not in extract_claims(md).mermaid_refs
+
+
+# --- Citation and trailing-comment scanners in linear time (audit, 2026-12-22) ---
+#
+# The patterns the scanners replaced, kept as the reference they must equal.
+# Each unclosed "<!-- src:" made the lazy group scan to the end of the text, so
+# many of them cost time growing with the square of the guide's size.
+OLD_CITATION_RE = re.compile(r"<!--\s*(src|why|scan)\s*:\s*(.*?)\s*-->", re.IGNORECASE | re.DOTALL)
+OLD_TRAILING_HTML_COMMENT_RE = re.compile(r"^(?P<text>.*\S)\s*(?P<comment><!--(?!-?>)(?:(?!--!?>).)*-->)\s*$")
+
+_SCANNER_PIECES = ["<!--", "-->", "--!>", "<!-->", "src:", "SRC :", "why:", "scan:", "x:", " ", "\n", "a.py", ",", "`"]
+_SCANNER_PIECES += ["-", ">"]
+
+
+def _random_scanner_inputs(count: int) -> list[str]:
+    rng = random.Random(0)
+    return ["".join(rng.choice(_SCANNER_PIECES) for _ in range(rng.randint(1, 12))) for _ in range(count)]
+
+
+def test_citation_scanner_finds_exactly_what_the_old_citation_pattern_found():
+    for text in _random_scanner_inputs(5000):
+        expected = [(m.start(), m.end(), m.group(1), m.group(2)) for m in OLD_CITATION_RE.finditer(text)]
+        assert _citation_matches(text) == expected, repr(text)
+
+
+def test_trailing_comment_split_equals_the_old_trailing_comment_pattern_on_single_lines():
+    for text in _random_scanner_inputs(5000):
+        if "\n" in text:
+            continue
+        match = OLD_TRAILING_HTML_COMMENT_RE.match(text)
+        expected = None if match is None else (match.group("text"), match.group("comment"))
+        assert _split_trailing_comment(text) == expected, repr(text)
+
+
+def test_trailing_comment_split_falls_back_to_an_earlier_opener_as_the_old_pattern_did():
+    # The last "<!--" here cannot open a comment ("<!-->" is a whole empty
+    # comment), so the comment starts at the first one.
+    assert _split_trailing_comment("a <!-- b <!-->") == ("a", "<!-- b <!-->")
+
+
+@pytest.mark.parametrize("md", ["<!-- src: " * 200_000, "<!-- src: a.py\n" * 150_000], ids=["one-line", "one-per-line"])
+def test_many_unclosed_citation_openers_are_scanned_in_linear_time(md):
+    started = time.perf_counter()
+    extract_claims(md)
+    assert time.perf_counter() - started < 2.0

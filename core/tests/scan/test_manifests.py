@@ -515,3 +515,183 @@ def test_find_manifests():
     assert "Cargo.toml" in found
     assert "src/a.py" not in found
     assert "README.md" not in found
+
+
+_TINY_LIMIT = 64
+
+
+def _over_and_at_limit_text():
+    # A valid manifest body padded with a trailing comment to an exact size.
+    return {
+        "requirements.txt": lambda size: ("flask\n" + "#" * size)[:size],
+        "go.mod": lambda size: ("module m\nrequire a.b/c v1\n//" + "x" * size)[:size],
+        "pom.xml": lambda size: (
+            (
+                "<project><dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId>"
+                "</dependency></dependencies></project><!--" + "x" * size
+            )[: size - 3]
+            + "-->"
+        ),
+    }
+
+
+def test_requirements_go_mod_and_pom_one_byte_over_the_read_limit_are_not_read_and_say_so(tmp_path, monkeypatch):
+    from repomapper.scan import manifests
+
+    monkeypatch.setattr(manifests, "MAX_READ_BYTES", 200)
+    for name, body in _over_and_at_limit_text().items():
+        (tmp_path / name).write_bytes(body(201).encode("ascii"))
+        m = parse_manifest(tmp_path, name)
+        assert m["declared_dependencies"] == [], name
+        assert m["warnings"] == [f"{name}: larger than the read limit, not read"], name
+
+
+def test_requirements_go_mod_and_pom_of_exactly_the_read_limit_are_still_parsed(tmp_path, monkeypatch):
+    from repomapper.scan import manifests
+
+    monkeypatch.setattr(manifests, "MAX_READ_BYTES", 200)
+    expected = {"requirements.txt": ["flask"], "go.mod": ["a.b/c"], "pom.xml": ["g:a"]}
+    for name, body in _over_and_at_limit_text().items():
+        data = body(200).encode("ascii")
+        assert len(data) == 200
+        (tmp_path / name).write_bytes(data)
+        m = parse_manifest(tmp_path, name)
+        assert m["declared_dependencies"] == expected[name], name
+        assert "warnings" not in m, name
+
+
+def test_a_manifest_holding_a_nul_byte_is_not_read_as_text_and_says_so(tmp_path):
+    (tmp_path / "requirements.txt").write_bytes(b"flask\n\x00django\n")
+    m = parse_manifest(tmp_path, "requirements.txt")
+    assert m["declared_dependencies"] == []
+    assert m["warnings"] == ["requirements.txt: not a text file, not read"]
+
+
+def test_a_manifest_that_cannot_be_opened_keeps_the_could_not_read_message(tmp_path, monkeypatch):
+    from repomapper.scan import manifests
+
+    # The binary sniff already reports a missing file, so it is bypassed to reach the read itself.
+    monkeypatch.setattr(manifests, "is_binary", lambda _path: False)
+    m = parse_manifest(tmp_path, "requirements.txt")
+    assert m == {
+        "path": "requirements.txt",
+        "ecosystem": "pip",
+        "declared_dependencies": [],
+        "scripts": {},
+        "warnings": ["could not read manifest file"],
+    }
+
+
+class _RecordingFile:
+    """A file object that records the size of every ``read`` call."""
+
+    def __init__(self, data: bytes, sizes: list[int]) -> None:
+        self._data = data
+        self._sizes = sizes
+
+    def __enter__(self) -> "_RecordingFile":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def read(self, size: int = -1) -> bytes:
+        self._sizes.append(size)
+        return self._data if size < 0 else self._data[:size]
+
+
+def test_the_manifest_read_never_asks_for_more_than_the_limit_plus_one_byte(tmp_path, monkeypatch):
+    from repomapper.scan import manifests
+
+    (tmp_path / "requirements.txt").write_text("flask\n", encoding="utf-8")
+    monkeypatch.setattr(manifests, "MAX_READ_BYTES", _TINY_LIMIT)
+    sizes: list[int] = []
+    # A fake ``open`` on the manifests module only; the binary sniff in fsutil keeps the real one.
+    monkeypatch.setattr(manifests, "open", lambda *_args, **_kw: _RecordingFile(b"flask\n" * 100, sizes), raising=False)
+    m = parse_manifest(tmp_path, "requirements.txt")
+    assert sizes == [_TINY_LIMIT + 1]
+    assert m["warnings"] == ["requirements.txt: larger than the read limit, not read"]
+
+
+def _pom_with_internal_dtd(body_attr: str) -> str:
+    return textwrap.dedent(
+        f"""\
+        <?xml version="1.0"?>
+        <!DOCTYPE project [
+          <!ENTITY a0 "lol">
+          <!ENTITY a1 "&a0;&a0;&a0;&a0;&a0;&a0;&a0;&a0;&a0;&a0;">
+          <!ENTITY a2 "&a1;&a1;&a1;&a1;&a1;&a1;&a1;&a1;&a1;&a1;">
+          <!ENTITY a3 "&a2;&a2;&a2;&a2;&a2;&a2;&a2;&a2;&a2;&a2;">
+        ]>
+        <project name="{body_attr}">
+          <dependencies>
+            <dependency>
+              <groupId>g</groupId>
+              <artifactId>a</artifactId>
+            </dependency>
+          </dependencies>
+        </project>
+        """
+    )
+
+
+def test_a_pom_whose_dtd_entity_is_expanded_in_an_attribute_value_is_refused_quickly(tmp_path):
+    (tmp_path / "pom.xml").write_text(_pom_with_internal_dtd("&a3;"), encoding="utf-8")
+    start = time.perf_counter()
+    m = parse_manifest(tmp_path, "pom.xml")
+    elapsed = time.perf_counter() - start
+    assert m["declared_dependencies"] == []
+    assert m["warnings"] == ["pom.xml could not be parsed as XML"]
+    assert elapsed < 1.0
+
+
+def test_a_pom_with_a_bare_doctype_line_is_refused(tmp_path):
+    (tmp_path / "pom.xml").write_text(
+        '<?xml version="1.0"?>\n<!DOCTYPE project>\n'
+        "<project><dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId>"
+        "</dependency></dependencies></project>\n",
+        encoding="utf-8",
+    )
+    m = parse_manifest(tmp_path, "pom.xml")
+    assert m["declared_dependencies"] == []
+    assert m["warnings"] == ["pom.xml could not be parsed as XML"]
+
+
+def _requirements(tmp_path, text):
+    (tmp_path / "requirements.txt").write_text(text, encoding="utf-8")
+    return parse_manifest(tmp_path, "requirements.txt")
+
+
+def test_requirements_lines_that_are_urls_declare_no_dependency_named_after_their_scheme(tmp_path):
+    # A VCS or archive URL is not a name: reading "git" or "https" out of it would
+    # make an unrelated "import git" look declared.
+    m = _requirements(tmp_path, "git+https://github.com/x/y.git#egg=y\nhttps://example.com/pkg-1.0.whl\nflask\n")
+    assert m["declared_dependencies"] == ["flask"]
+
+
+def test_requirements_local_paths_and_other_url_schemes_contribute_nothing(tmp_path):
+    lines = ["./local-pkg", "../sibling", "/abs/path/pkg", "file:///tmp/x.whl", "svn+ssh://host/repo"]
+    m = _requirements(tmp_path, "\n".join(lines) + "\n")
+    assert m["declared_dependencies"] == []
+
+
+def test_requirements_pep508_direct_reference_still_yields_its_name(tmp_path):
+    m = _requirements(tmp_path, "requests @ https://example.com/requests.whl\n")
+    assert m["declared_dependencies"] == ["requests"]
+
+
+def test_requirements_ordinary_lines_keep_their_names(tmp_path):
+    m = _requirements(tmp_path, 'flask==2.0\nDjango>=4 ; python_version > "3.8"\nuvicorn[standard]\n')
+    assert m["declared_dependencies"] == ["Django", "flask", "uvicorn"]
+
+
+def test_requirements_starting_with_a_byte_order_mark_keeps_its_first_dependency(tmp_path):
+    (tmp_path / "requirements.txt").write_bytes("\ufeffflask==2.0\nrequests\n".encode())
+    m = parse_manifest(tmp_path, "requirements.txt")
+    assert m["declared_dependencies"] == ["flask", "requests"]
+
+
+def test_go_mod_starting_with_a_byte_order_mark_keeps_its_first_dependency(tmp_path):
+    (tmp_path / "go.mod").write_bytes("\ufeffrequire github.com/a/b v1.0.0\n".encode())
+    m = parse_manifest(tmp_path, "go.mod")
+    assert m["declared_dependencies"] == ["github.com/a/b"]

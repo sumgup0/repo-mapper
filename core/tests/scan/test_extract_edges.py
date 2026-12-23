@@ -391,3 +391,76 @@ def test_a_file_at_the_per_file_limit_loses_nothing(tmp_path):
     edges, warnings = _edges_for(tmp_path, ["full.py"])
     assert len(edges) == MAX_EDGES_PER_FILE
     assert warnings == []
+
+
+def _root_package_files(tmp_path, a_source, with_root_init):
+    _write(tmp_path, "a.py", a_source)
+    _write(tmp_path, "sib.py", "x = 1\n")
+    _write(tmp_path, "pkg/__init__.py", "")
+    _write(tmp_path, "pkg/mod.py", "")
+    files = ["a.py", "pkg/__init__.py", "pkg/mod.py", "sib.py"]
+    if with_root_init:
+        _write(tmp_path, "__init__.py", "")
+        files.insert(0, "__init__.py")
+    return files
+
+
+def _targets_by_specifier(edges, from_path="a.py"):
+    return {
+        e["raw_specifier"]: (e["to_path"], e["resolution"], e["confidence"])
+        for e in edges
+        if e["from_path"] == from_path
+    }
+
+
+def test_root_relative_from_module_import_resolves_like_its_absolute_form_when_the_root_is_a_package(tmp_path):
+    files = _root_package_files(tmp_path, "from .sib import x\nfrom sib import x\n", with_root_init=True)
+    targets = _targets_by_specifier(_edges_for(tmp_path, files)[0])
+    assert targets[".sib.x"] == targets["sib.x"]
+    assert targets[".sib.x"][:2] == ("sib.py", "resolved")
+
+
+def test_root_relative_bare_from_import_resolves_like_import_of_the_module_when_the_root_is_a_package(tmp_path):
+    files = _root_package_files(tmp_path, "from . import sib\nimport sib\n", with_root_init=True)
+    targets = _targets_by_specifier(_edges_for(tmp_path, files)[0])
+    assert targets[".sib"] == targets["sib"] == ("sib.py", "resolved", "high")
+
+
+def test_root_relative_import_of_a_subpackage_module_resolves_like_its_absolute_form(tmp_path):
+    files = _root_package_files(tmp_path, "from .pkg import mod\nfrom pkg import mod\n", with_root_init=True)
+    targets = _targets_by_specifier(_edges_for(tmp_path, files)[0])
+    assert targets[".pkg.mod"] == targets["pkg.mod"]
+    assert targets[".pkg.mod"] == ("pkg/mod.py", "resolved", "high")
+
+
+def test_root_relative_import_of_a_missing_module_stays_unresolved_when_the_root_is_a_package(tmp_path):
+    files = _root_package_files(tmp_path, "from .missing import x\nfrom .json import y\n", with_root_init=True)
+    targets = _targets_by_specifier(_edges_for(tmp_path, files)[0])
+    assert targets == {".missing.x": (None, "unresolved", "low"), ".json.y": (None, "unresolved", "low")}
+
+
+def test_root_relative_imports_stay_unresolved_when_the_root_holds_no_init(tmp_path):
+    source = "from .sib import x\nfrom . import sib\nfrom .pkg import mod\nfrom .missing import x\n"
+    files = _root_package_files(tmp_path, source, with_root_init=False)
+    targets = _targets_by_specifier(_edges_for(tmp_path, files)[0])
+    assert targets == {
+        ".sib.x": (None, "unresolved", "low"),
+        ".sib": (None, "unresolved", "low"),
+        ".pkg.mod": (None, "unresolved", "low"),
+        ".missing.x": (None, "unresolved", "low"),
+    }
+
+
+def test_root_relative_import_climbing_above_a_package_root_stays_unresolved(tmp_path):
+    files = _root_package_files(tmp_path, "from .. import sib\n", with_root_init=True)
+    targets = _targets_by_specifier(_edges_for(tmp_path, files)[0])
+    assert targets == {"..sib": (None, "unresolved", "low")}
+
+
+def test_level_two_import_from_one_level_below_a_package_root_is_unchanged(tmp_path):
+    files = _root_package_files(tmp_path, "", with_root_init=True)
+    _write(tmp_path, "pkg/mod.py", "from ... import sib\nfrom .. import sib\n")
+    targets = _targets_by_specifier(_edges_for(tmp_path, files)[0], from_path="pkg/mod.py")
+    assert targets["...sib"] == (None, "unresolved", "low")
+    # Level 2 from pkg/mod.py lands on the empty root package, as it did before.
+    assert targets["..sib"] == (None, "unresolved", "low")
