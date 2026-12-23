@@ -125,3 +125,98 @@ def test_null_byte_after_the_binary_sniff_does_not_stop_a_scan(tmp_path):
 def test_file_the_tokenizer_rejects_is_a_syntax_error(tmp_path):
     edges, warnings = _edges(tmp_path, {"x.py": "import os\nx = (\n"})
     assert (edges, warnings) == ([], ["x.py: syntax error, imports not extracted"])
+
+
+# --- Specifiers that may not enter the map, 2026-12-22 -------------------------------
+
+_LEFT_OUT = "{}: {} python import(s) left out because the specifier is not a plain path or name"
+
+
+def _tree(tmp_path, files):
+    for name, text in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    names = sorted(files)
+    return extract_edges(tmp_path, names, build_module_map(names))
+
+
+def test_import_from_a_module_name_too_long_for_a_specifier_is_left_out_and_counted(tmp_path):
+    edges, warnings = _edges(tmp_path, {"x.py": f"from {'m' * 5000} import a, b\n"})
+    assert (edges, warnings) == ([], [_LEFT_OUT.format("x.py", 2)])
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        f"import {'m' * 201}\nimport os\n",
+        f"from os import {'n' * 201}\nimport os\n",
+        "import os\nfrom . import " + "n" * 200,
+    ],
+    ids=["module", "imported name", "relative"],
+)
+def test_ordinary_import_beside_an_over_long_one_is_kept(tmp_path, source):
+    edges, warnings = _edges(tmp_path, {"x.py": source})
+    assert [edge["raw_specifier"] for edge in edges] == ["os"]
+    assert warnings == [_LEFT_OUT.format("x.py", 1)]
+
+
+def test_specifier_of_exactly_200_characters_is_kept(tmp_path):
+    edges, warnings = _edges(tmp_path, {"x.py": f"from {'m' * 100} import {'n' * 99}\n"})
+    assert [len(edge["raw_specifier"]) for edge in edges] == [200]
+    assert warnings == []
+
+
+def test_relative_imports_still_give_the_edges_they_gave_before(tmp_path):
+    files = {
+        "top/__init__.py": "",
+        "top/pkg/__init__.py": "",
+        "top/pkg/mod.py": "",
+        "top/sub/__init__.py": "",
+        "top/sub/sib.py": "",
+        "top/sub/a.py": "from . import sib\nfrom ..pkg import mod\n",
+    }
+    edges, warnings = _tree(tmp_path, files)
+    assert warnings == []
+    assert edges == [
+        {
+            "from_path": "top/sub/a.py",
+            "to_path": "top/pkg/mod.py",
+            "raw_specifier": "..pkg.mod",
+            "lang": "python",
+            "resolution": "resolved",
+            "confidence": "high",
+        },
+        {
+            "from_path": "top/sub/a.py",
+            "to_path": "top/sub/sib.py",
+            "raw_specifier": ".sib",
+            "lang": "python",
+            "resolution": "resolved",
+            "confidence": "high",
+        },
+    ]
+
+
+def test_specifier_holding_an_invisible_letter_is_left_out_and_counted(tmp_path):
+    edges, warnings = _edges(tmp_path, {"x.py": "import a\u3164b\nimport os\n"})
+    assert [edge["raw_specifier"] for edge in edges] == ["os"]
+    assert warnings == [_LEFT_OUT.format("x.py", 1)]
+
+
+def test_many_names_from_one_huge_module_name_do_not_take_memory(tmp_path):
+    """Before the length check each name built a specifier as long as the module
+    name: 5000 names from a 2 MB one would hold about 10 GB."""
+    import tracemalloc
+
+    names = ", ".join(["a"] * 5000)
+    module = "m" * (imports_py.MAX_READ_BYTES - len(names) - 100)
+    (tmp_path / "x.py").write_text(f"from {module} import {names}\n", encoding="utf-8")
+    tracemalloc.start()
+    try:
+        edges, warnings = extract_edges(tmp_path, ["x.py"], build_module_map(["x.py"]))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert (edges, warnings) == ([], [_LEFT_OUT.format("x.py", 5000)])
+    assert peak < 50 * 1024 * 1024

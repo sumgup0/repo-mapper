@@ -287,3 +287,61 @@ def test_the_scan_records_slash_comment_stubs_and_the_coverage_warning(tmp_path)
     assert detail["stubs"] == [{"path": "a.go", "line": 1, "marker": "TODO"}]
     expected = "TODO and FIXME looked for only after # in 1 file(s) of unrecognized types: .sql (1)"
     assert expected in detail["warnings"]
+
+
+def test_a_file_over_the_per_file_cap_keeps_the_first_findings_and_counts_the_rest(tmp_path, monkeypatch):
+    from repomapper.scan import stubs
+
+    # The cap is patched down to 5 so the test writes 255 lines, not 5,250.
+    monkeypatch.setattr(stubs, "_MAX_FINDINGS_PER_FILE", 5)
+    _write(tmp_path, "big.py", "# TODO\n" * (5 + 250))
+    findings, warnings = stubs.find_stubs_with_warnings(tmp_path, ["big.py"])
+    assert [f["line"] for f in findings] == [1, 2, 3, 4, 5]
+    assert warnings == ["big.py: 250 stub marker(s) left out (more than 5 in one file)"]
+
+
+def test_the_filename_mock_finding_counts_toward_the_per_file_cap(tmp_path, monkeypatch):
+    from repomapper.scan import stubs
+
+    # Cap patched down to 5, as above.
+    monkeypatch.setattr(stubs, "_MAX_FINDINGS_PER_FILE", 5)
+    _write(tmp_path, "src/fake_db.py", "# TODO\n" * 5)
+    findings, warnings = stubs.find_stubs_with_warnings(tmp_path, ["src/fake_db.py"])
+    assert len(findings) == 5
+    assert findings[0]["marker"] == "mock-or-fake-in-non-test-path"
+    assert warnings == ["src/fake_db.py: 1 stub marker(s) left out (more than 5 in one file)"]
+
+
+def test_a_file_under_the_per_file_cap_gives_no_warning(tmp_path, monkeypatch):
+    from repomapper.scan import stubs
+
+    monkeypatch.setattr(stubs, "_MAX_FINDINGS_PER_FILE", 5)
+    _write(tmp_path, "small.py", "# TODO\n" * 5)
+    findings, warnings = stubs.find_stubs_with_warnings(tmp_path, ["small.py"])
+    assert len(findings) == 5
+    assert warnings == []
+
+
+def test_find_stubs_returns_the_findings_of_find_stubs_with_warnings(tmp_path, monkeypatch):
+    from repomapper.scan import stubs
+
+    monkeypatch.setattr(stubs, "_MAX_FINDINGS_PER_FILE", 5)
+    _write(tmp_path, "big.py", "# TODO\n" * 20)
+    _write(tmp_path, "a.py", "raise NotImplementedError\n")
+    files = ["big.py", "a.py"]
+    assert find_stubs(tmp_path, files) == stubs.find_stubs_with_warnings(tmp_path, files)[0]
+
+
+def test_two_files_over_the_per_file_cap_give_one_warning_each(tmp_path, monkeypatch):
+    from repomapper.scan import stubs
+
+    # Cap patched down to 5 so each file stays small.
+    monkeypatch.setattr(stubs, "_MAX_FINDINGS_PER_FILE", 5)
+    _write(tmp_path, "one.py", "# TODO\n" * 8)
+    _write(tmp_path, "two.py", "# FIXME\n" * 12)
+    findings, warnings = stubs.find_stubs_with_warnings(tmp_path, ["one.py", "two.py"])
+    assert len(findings) == 10
+    assert warnings == [
+        "one.py: 3 stub marker(s) left out (more than 5 in one file)",
+        "two.py: 7 stub marker(s) left out (more than 5 in one file)",
+    ]

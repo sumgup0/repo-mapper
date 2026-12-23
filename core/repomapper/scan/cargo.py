@@ -33,6 +33,12 @@ _MAX_NAME_LENGTH = 64
 # can only leave a package's membership unstated.
 _MAX_MEMBER_PATTERNS = 1000
 
+# Path segments in one members or exclude entry that is indexed. Each segment of
+# a wildcard is matched on its own, so deep entries against deep packages would
+# make every lookup slow. A deeper package matches no wildcard, which can only
+# leave its membership unstated.
+_MAX_PATTERN_SEGMENTS = 32
+
 # Editions in which Cargo still accepts [project] for [package], and
 # dev_dependencies and build_dependencies for the dashed spellings.
 _PRE_2024_EDITIONS = ("2015", "2018", "2021")
@@ -142,8 +148,12 @@ class _Workspace(NamedTuple):
         which leaves its membership unstated, and it avoids the backtracking a
         hostile manifest could trigger with many ``**`` in one pattern.
         """
+        if package_dir in self.listed:
+            return True
+        if package_dir.count("/") >= _MAX_PATTERN_SEGMENTS:
+            return False
         segments = package_dir.split("/")
-        return package_dir in self.listed or any(
+        return any(
             len(pattern) == len(segments) and all(map(fnmatchcase, segments, pattern)) for pattern in self.patterns
         )
 
@@ -157,14 +167,19 @@ def _index_workspaces(manifests: Manifests) -> dict[str, _Workspace]:
             continue
         directory = posixpath.dirname(manifest_path)
         listed = frozenset(_join(directory, member) for member in _strings(table.get("members")))
-        wildcards = sorted(member for member in listed if any(char in member for char in "*?["))
+        wildcards = sorted(member for member in listed if any(char in member for char in "*?[") and _shallow(member))
+        excluded = (_join(directory, entry) for entry in _strings(table.get("exclude")))
         workspaces[manifest_path] = _Workspace(
             directory,
             listed,
             tuple(member.split("/") for member in wildcards[:_MAX_MEMBER_PATTERNS]),
-            frozenset(_join(directory, entry) for entry in _strings(table.get("exclude"))),
+            frozenset(entry for entry in excluded if _shallow(entry)),
         )
     return workspaces
+
+
+def _shallow(path: str) -> bool:
+    return path.count("/") < _MAX_PATTERN_SEGMENTS
 
 
 def _inherits(data: dict[str, Any]) -> bool:

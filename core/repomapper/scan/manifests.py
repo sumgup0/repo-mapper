@@ -22,6 +22,7 @@ import xml.parsers.expat as expat
 from pathlib import Path
 from typing import Any, Union
 
+from .fsutil import MAX_READ_BYTES, is_binary
 from .npm import load_json
 from .plain_text import is_plain_label, redacted_text
 
@@ -212,10 +213,14 @@ def _extract_pom_dependencies(text: str) -> set:
       ``ExternalEntityRefHandler`` returns 0, which expat treats as "could not
       resolve" and raises ``ExpatError`` rather than inlining external
       content.
-    - DTD-declared (internal) entities are dropped from being reported, and
-      "billion laughs" expansion bombs are blocked by two independent
-      protections against the character data expat delivers to our callback,
-      each sufficient on its own:
+    - Any document with a DOCTYPE is refused: ``StartDoctypeDeclHandler``
+      raises ``_XmlExpansionLimitExceeded``. A POM has no use for a DTD, and
+      entity references inside attribute values are expanded by expat before
+      ``StartElementHandler`` sees them, so they never reach the byte budget
+      below.
+    - "Billion laughs" expansion bombs in character data are also blocked by
+      two independent protections against the character data expat delivers
+      to our callback, each sufficient on its own:
 
       1. **Byte-budget check, done first, before any accumulation.** Every
          ``char_data`` call increments a single running counter by
@@ -293,10 +298,14 @@ def _extract_pom_dependencies(text: str) -> set:
         if len(stack) >= 2 and stack[-2] == "dependency" and stack[-1] in ("groupId", "artifactId"):
             current_parts.setdefault(stack[-1], []).append(data)
 
+    def refuse_doctype(*_args: object) -> None:
+        raise _XmlExpansionLimitExceeded("pom.xml declares a DOCTYPE")
+
     parser = expat.ParserCreate(namespace_separator="}")
     parser.StartElementHandler = start_element
     parser.EndElementHandler = end_element
     parser.CharacterDataHandler = char_data
+    parser.StartDoctypeDeclHandler = refuse_doctype
     parser.ExternalEntityRefHandler = lambda *args: 0
     parser.EntityDeclHandler = lambda *args: None
     parser.Parse(text, True)
@@ -337,12 +346,24 @@ def parse_manifest(root: StrPath, relpath: str) -> dict[str, Any]:
     if ecosystem == "unknown":
         return _empty_result(relpath)
 
+    # Read first: is_binary also answers True for a path it cannot open, and a
+    # missing manifest is "could not read", not "not a text file".
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        with open(path, "rb") as handle:
+            raw = handle.read(MAX_READ_BYTES + 1)
     except OSError:
         result = _empty_result(relpath, ecosystem)
         result["warnings"] = ["could not read manifest file"]
         return result
+    if is_binary(path):
+        result = _empty_result(relpath, ecosystem)
+        result["warnings"] = [f"{relpath}: not a text file, not read"]
+        return result
+    if len(raw) > MAX_READ_BYTES:
+        result = _empty_result(relpath, ecosystem)
+        result["warnings"] = [f"{relpath}: larger than the read limit, not read"]
+        return result
+    text = raw.decode("utf-8", "replace")
 
     return _admit(_parse_text(text, relpath, ecosystem), relpath)
 

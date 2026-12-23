@@ -11,6 +11,7 @@ from repomapper.scan.ts_resolve import (
     governing_config,
     resolve_specifier,
     script_context,
+    summarize_package,
 )
 
 
@@ -1147,3 +1148,51 @@ def test_the_view_for_javascript_leaves_the_one_for_typescript_alone():
     context = build_context(["src/a.ts", "src/b.d.ts", "src/b/index.js"], {})
     script_context(context)
     assert resolve_specifier("src/a.ts", "./b", context).to_path == "src/b.d.ts"
+
+
+# --- Expanded imports targets, 2026-12-22 --------------------------------------------
+
+
+def test_imports_target_that_would_expand_past_the_limit_is_left_unresolved():
+    """Every star takes the whole matched text, so a short target can expand to
+    tens of kilobytes. The file it would name is scanned, and still not taken."""
+    specifier = "#" + "a" * 199
+    expanded = "ui/" + "a" * (199 * 150) + ".ts"
+    assert _imports(specifier, {"#*": "./" + "*" * 150 + ".ts"}, [expanded]) == _UNRESOLVED
+
+
+@pytest.mark.parametrize(
+    ("matched", "expected"),
+    [(995, ("ui/" + "a" * 995 + ".ts", "resolved", "high")), (996, _UNRESOLVED)],
+    ids=["exactly 1000 characters", "1001 characters"],
+)
+def test_expanded_imports_target_of_up_to_1000_characters_is_followed(matched, expected):
+    assert _imports("#" + "a" * matched, {"#*": "./*.ts"}, ["ui/" + "a" * matched + ".ts"]) == expected
+
+
+def test_ordinary_imports_pattern_still_resolves_beside_the_expansion_limit():
+    imports = {"#utils/*": "./src/utils/*.js"}
+    assert _imports("#utils/x", imports, ["ui/src/utils/x.js"]) == ("ui/src/utils/x.js", "resolved", "high")
+
+
+def test_imports_targets_made_of_stars_do_not_make_lookups_slow():
+    """Measured before the limit: each lookup built 19 strings of about 30 KB."""
+    import time
+
+    imports = {"#*": {str(i): "*" * 150 for i in range(19)}}
+    packages = {"ui": {"imports": imports}}
+    context = build_context(["ui/src/a.ts"], packages)
+    specifier = "#" + "a" * 199
+    start = time.perf_counter()
+    for _ in range(5000):
+        assert resolve_specifier("ui/src/a.ts", specifier, context).to_path is None
+    assert time.perf_counter() - start < 0.5
+
+
+# --- Declared dependency names, 2026-12-22 -------------------------------------------
+
+
+def test_dependency_name_longer_than_npm_allows_is_not_kept():
+    summary = summarize_package({"dependencies": {"x" * 215: "1", "y" * 214: "1"}, "devDependencies": {"zod": "1"}})
+    assert summary is not None
+    assert summary.declared == frozenset({"y" * 214, "zod"})

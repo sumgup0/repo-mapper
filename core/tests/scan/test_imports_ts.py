@@ -692,3 +692,72 @@ def test_parser_versions_are_recorded_for_a_javascript_repository(tmp_path):
     written = _cli(tmp_path / "repo", tmp_path / "map.json")
     assert set(written["tool_versions"]) == {"python", "git", "tree_sitter", "tree_sitter_typescript"}
     assert [edge["to_path"] for edge in written["detail"]["import_edges"]] == ["b.js"]
+
+
+# --- Declared dependency names, 2026-12-22 -------------------------------------------
+
+
+def _manifest(names):
+    return json.dumps({"dependencies": dict.fromkeys(names, "1")})
+
+
+def _resolutions(detail):
+    return {edge["raw_specifier"]: edge["resolution"] for edge in _typescript(detail)}
+
+
+def test_package_json_with_more_dependency_names_than_the_limit_is_not_used(tmp_path):
+    files = {"package.json": _manifest(f"d{i}" for i in range(5001)), "a.ts": 'import "d0";'}
+    detail = _detail(tmp_path, files)
+    assert _resolutions(detail) == {"d0": "unresolved"}
+    assert "package.json: more than 5000 dependency names, not used to resolve imports" in detail["warnings"]
+
+
+def test_package_json_with_exactly_the_limit_of_dependency_names_is_used(tmp_path):
+    files = {"package.json": _manifest(f"d{i}" for i in range(5000)), "a.ts": 'import "d0";'}
+    detail = _detail(tmp_path, files)
+    assert _resolutions(detail) == {"d0": "third_party"}
+    assert detail["warnings"] == []
+
+
+def test_over_long_dependency_name_does_not_count_toward_the_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr("repomapper.scan.imports_ts._MAX_DECLARED_NAMES", 1)
+    files = {"package.json": _manifest(["x" * 215, "zod"]), "a.ts": 'import "zod";'}
+    detail = _detail(tmp_path, files)
+    assert _resolutions(detail) == {"zod": "third_party"}
+    assert not any("dependency names, not used" in warning for warning in detail["warnings"])
+
+
+def test_manifests_past_the_dependency_names_of_a_scan_are_not_used(tmp_path, monkeypatch):
+    """Identical copies cost nothing in git, so the whole scan has a limit too.
+    A later manifest that still fits is kept."""
+    monkeypatch.setattr("repomapper.scan.imports_ts._MAX_DECLARED_NAMES_PER_SCAN", 3)
+    files = {
+        "p0/package.json": _manifest(["a", "b"]),
+        "p1/package.json": _manifest(["c", "d"]),
+        "p2/package.json": _manifest(["e", "f"]),
+        "p3/package.json": _manifest(["g"]),
+        "x.ts": 'import "a"; import "c"; import "e"; import "g";',
+    }
+    detail = _detail(tmp_path, files)
+    assert _resolutions(detail) == {"a": "third_party", "c": "unresolved", "e": "unresolved", "g": "third_party"}
+    assert detail["warnings"] == [
+        "2 package.json file(s) not used to resolve imports, over the limit of 3 dependency names per scan"
+    ]
+
+
+def test_manifest_over_its_own_limit_does_not_use_up_the_limit_of_the_scan(tmp_path, monkeypatch):
+    monkeypatch.setattr("repomapper.scan.imports_ts._MAX_DECLARED_NAMES", 2)
+    monkeypatch.setattr("repomapper.scan.imports_ts._MAX_DECLARED_NAMES_PER_SCAN", 2)
+    files = {"p0/package.json": _manifest(["a", "b", "c"]), "p1/package.json": _manifest(["d", "e"])}
+    detail = _detail(tmp_path, {**files, "x.ts": 'import "a"; import "d";'})
+    assert _resolutions(detail) == {"a": "unresolved", "d": "third_party"}
+    assert detail["warnings"] == ["p0/package.json: more than 2 dependency names, not used to resolve imports"]
+
+
+def test_package_json_not_used_for_its_names_is_treated_as_unreadable(tmp_path, monkeypatch):
+    """The same path as a manifest over the read limit: its name and # imports
+    are not followed either."""
+    monkeypatch.setattr("repomapper.scan.imports_ts._MAX_DECLARED_NAMES", 1)
+    manifest = json.dumps({"dependencies": {"a": "1", "b": "1"}, "imports": {"#x": "./x.ts"}})
+    detail = _detail(tmp_path, {"package.json": manifest, "a.ts": 'import "#x";', "x.ts": ""})
+    assert [(edge["to_path"], edge["confidence"]) for edge in _typescript(detail)] == [(None, "low")]
