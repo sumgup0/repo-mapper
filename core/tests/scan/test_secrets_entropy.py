@@ -307,18 +307,42 @@ def test_single_case_empty_assignments_in_an_env_example_are_kept():
     assert config_keys_only(".env.example", text) == ["DEBUG", "NEXT_PUBLIC_API_URL", "lower_case_key"]
 
 
-@pytest.mark.parametrize("tail", ['"', "'", '",', '";', "\\", '" ', "`"])
-def test_padded_base64_that_closes_a_quoted_multiline_value_is_not_a_key(tail):
-    # The last line of a quoted multi-line value is base64, its padding, and
-    # then the closing quote (or what a JSON or shell file puts after it).
+@pytest.mark.parametrize(
+    ("quote", "tail"),
+    [('"', '"'), ("'", "'"), ('"', '",'), ('"', '";'), ('"', '" '), ("", "\\"), ("", "`"), ("", ","), ("", ";")],
+)
+def test_padded_base64_at_the_end_of_a_multiline_value_is_not_a_key(quote, tail):
+    # The last line of a multi-line value is base64, its padding, and then the
+    # closing quote or what a JSON, shell or properties file puts after it.
     one_pad = _PADDED_BASE64
     two_pads = base64.urlsafe_b64encode(bytes(range(40, 71))).decode()
     assert two_pads.endswith("==")
     for last_line in (one_pad, two_pads):
-        text = f'DB_HOST=localhost\nSIGNING_KEY="first-line\n{last_line}{tail}\nDB_PORT=5432\n'
+        text = f"DB_HOST=localhost\nSIGNING_KEY={quote}first-line\n{last_line}{tail}\nDB_PORT=5432\n"
 
         assert config_keys_only(".env", text) == ["DB_HOST", "SIGNING_KEY", "DB_PORT"], last_line + tail
 
 
+def test_a_quote_that_never_closes_hides_the_keys_after_it_and_shows_no_value():
+    text = f'DB_HOST=localhost\nSIGNING_KEY="first-line\n{_PADDED_BASE64}\nDB_PORT=5432\n'
+
+    assert config_keys_only(".env", text) == ["DB_HOST", "SIGNING_KEY"]
+
+
 def test_a_single_case_key_with_an_empty_quoted_value_is_still_kept():
     assert config_keys_only(".env.example", "DEBUG=\"\"\nlower_case_key=''\n") == ["DEBUG", "lower_case_key"]
+
+
+@pytest.mark.parametrize("tail", ['" # production key', '")', '"}', '" && echo done'])
+def test_no_line_inside_a_quoted_multiline_value_is_read_as_an_assignment(tail):
+    # The value opened by SIGNING_KEY=" runs until the next double quote, so
+    # nothing before that quote is a key, whatever follows it on its line.
+    text = f'DB_HOST=localhost\nSIGNING_KEY="first-line\nmiddle: line\n{_PADDED_BASE64}{tail}\nDB_PORT=5432\n'
+
+    assert config_keys_only(".env", text) == ["DB_HOST", "SIGNING_KEY", "DB_PORT"]
+
+
+def test_a_quoted_value_that_closes_on_its_own_line_does_not_hide_the_next_key():
+    text = 'A="one"\nB=\'two\' # note\nC="it\'s fine"\nD=plain\n'
+
+    assert config_keys_only(".env", text) == ["A", "B", "C", "D"]

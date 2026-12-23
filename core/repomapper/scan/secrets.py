@@ -525,10 +525,26 @@ def config_keys_only(relpath: str, text: str) -> list[str]:
     if not _is_sensitive_filename(relpath):
         return []
     keys: list[str] = []
+    # The quote character of a value that opened on an earlier line and has
+    # not closed yet. Lines up to the one that closes it are the value's own
+    # text, whatever they look like, and are never read as assignments. An
+    # unclosed quote hides the rest of the file: fewer keys, never a value.
+    open_quote = ""
     for line in text.splitlines():
+        if open_quote:
+            if open_quote in line:
+                open_quote = ""
+            continue
         parsed = _parse_key_value_line(line)
-        if parsed is not None and not _looks_like_padded_base64(*parsed):
-            keys.append(parsed[0])
+        if parsed is None:
+            continue
+        key, value = parsed
+        # _parse_key_value_line has removed a matching pair, so a value that
+        # still starts with a quote and holds no second one runs on.
+        if value[:1] in ('"', "'") and value.count(value[0]) == 1:
+            open_quote = value[0]
+        if not _looks_like_padded_base64(key, value):
+            keys.append(key)
     return keys
 
 
