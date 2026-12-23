@@ -1,6 +1,7 @@
 import base64
 import json
 import time
+from pathlib import Path
 
 from repomapper.scan.secrets import scan_and_redact_repo_text
 
@@ -227,3 +228,12 @@ def test_orchestration_layer_is_fast_on_adversarial_files_at_max_read_bytes(tmp_
     scan_and_redact_repo_text(tmp_path, ["suspicious.yaml", ".env"])
     elapsed = time.perf_counter() - start
     assert elapsed < 3.0, f"scan_and_redact_repo_text took {elapsed:.2f}s on 2 adversarial 2MB files"
+
+
+def test_env_file_starting_with_a_byte_order_mark_keeps_its_first_key(tmp_path: Path) -> None:
+    # Windows editors write the UTF-8 byte order mark; it must not glue itself to the first key.
+    (tmp_path / ".env").write_bytes(b"\xef\xbb\xbfAPI_KEY=abc\nDB_URL=x\n")
+
+    result = scan_and_redact_repo_text(tmp_path, [".env"])
+
+    assert result["config_files"] == {".env": ["API_KEY", "DB_URL"]}

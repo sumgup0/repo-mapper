@@ -166,10 +166,18 @@ _SIMPLE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 # stray inclusion of the next block's marker), and the literal "PRIVATE
 # KEY-----" close. Restricting the label to `[^-\n]` (not just `[^-]`) also
 # guards against a label somehow spanning a newline into unrelated content --
-# real PEM labels are always a single line.
+# real PEM labels are always a single line. The optional " BLOCK" admits a PGP
+# secret key (``BEGIN PGP PRIVATE KEY BLOCK``), which the bare form missed.
 _PEM_LABEL_MAX = 200  # generous; no real PEM algorithm label is remotely this long
-_PEM_BEGIN_RE = re.compile(rf"-----BEGIN [^-\n]{{0,{_PEM_LABEL_MAX}}}PRIVATE KEY-----")
-_PEM_END_RE = re.compile(rf"-----END [^-\n]{{0,{_PEM_LABEL_MAX}}}PRIVATE KEY-----")
+_PEM_BEGIN_RE = re.compile(rf"-----BEGIN [^-\n]{{0,{_PEM_LABEL_MAX}}}PRIVATE KEY(?: BLOCK)?-----")
+_PEM_END_RE = re.compile(rf"-----END [^-\n]{{0,{_PEM_LABEL_MAX}}}PRIVATE KEY(?: BLOCK)?-----")
+# Lines that look like the inside of an armored key, used to bound a BEGIN that
+# has no END (see _find_pem_spans). Both are matched with fullmatch on a single
+# stripped line and have one unambiguous quantifier each, so they are linear.
+# Base64 body: 16+ characters so a short word or number never counts as key text.
+_PEM_BODY_LINE_RE = re.compile(r"[A-Za-z0-9+/=]{16,}")
+# Armor header: PEM Proc-Type:/DEK-Info:, PGP Version:/Comment:.
+_PEM_HEADER_LINE_RE = re.compile(r"[A-Za-z0-9-]+: .+")
 
 _REDACTED_TOKEN = "‹redacted:{type_name}›"  # ‹redacted:TYPE›
 
@@ -188,17 +196,26 @@ def _find_pem_spans(text: str) -> list[tuple[int, int]]:
 
     Pairing rule: each ``BEGIN`` claims the *next* ``END`` that starts at or
     after that ``BEGIN``'s own end (so a ``BEGIN`` can never "pair" with an
-    ``END`` that appears before it), and each ``END`` is consumed by at most
-    one ``BEGIN`` (advancing a single shared index, never rewound). A
-    ``BEGIN`` with no remaining ``END`` to its right yields no span for it
-    (and, since the index only advances, no span for any later ``BEGIN``
-    either -- correctly reflecting that an unterminated block, and anything
-    that follows it, cannot be a complete, well-formed block). This does not
-    attempt to validate that a ``BEGIN``'s algorithm label matches its
-    paired ``END``'s label (e.g. ``BEGIN RSA...`` / ``END EC...``): a
-    mismatched-but-otherwise-key-shaped block is still redacted, since
-    over-redacting a malformed-but-clearly-key-shaped block is the safe-side
-    outcome this module is biased toward.
+    ``END`` that appears before it), provided no other ``BEGIN`` comes first,
+    and each ``END`` is consumed by at most one ``BEGIN`` (advancing a single
+    shared index, never rewound). A paired block spans ``BEGIN`` through
+    ``END``. This does not attempt to validate that a ``BEGIN``'s algorithm
+    label matches its paired ``END``'s label (e.g. ``BEGIN RSA...`` /
+    ``END EC...``): a mismatched-but-otherwise-key-shaped block is still
+    redacted, since over-redacting a malformed-but-clearly-key-shaped block is
+    the safe-side outcome this module is biased toward.
+
+    A ``BEGIN`` with no ``END`` before the next ``BEGIN`` (or none at all) is
+    what a README or guide shows when it quotes the start of a key, so it is
+    still reported when key material follows it: the span runs from the
+    marker through the last base64 line of the run of key-shaped lines after
+    it (see :func:`_walk_unterminated_pem`). A ``BEGIN`` with nothing
+    key-shaped after it -- text that merely mentions the marker, or a marker
+    followed by prose -- yields no span. Each walk stops at the first line
+    that does not look like key text and never goes past the next ``BEGIN``,
+    so no line is walked from two starting points, the whole scan stays O(n),
+    and every ``BEGIN`` is judged on its own: a bare marker cannot hide a
+    complete key that follows it.
     """
     begins = list(_PEM_BEGIN_RE.finditer(text))
     if not begins:
@@ -206,14 +223,61 @@ def _find_pem_spans(text: str) -> list[tuple[int, int]]:
     ends = list(_PEM_END_RE.finditer(text))
     spans: list[tuple[int, int]] = []
     end_idx = 0
-    for begin_match in begins:
+    for i, begin_match in enumerate(begins):
         while end_idx < len(ends) and ends[end_idx].start() < begin_match.end():
             end_idx += 1
-        if end_idx >= len(ends):
-            break  # no END left for this or any later BEGIN
-        spans.append((begin_match.start(), ends[end_idx].end()))
-        end_idx += 1  # this END is now spoken for; never reused
+        next_begin = begins[i + 1].start() if i + 1 < len(begins) else len(text)
+        if end_idx < len(ends) and ends[end_idx].start() < next_begin:
+            spans.append((begin_match.start(), ends[end_idx].end()))
+            end_idx += 1  # this END is now spoken for; never reused
+            continue
+        span_end = _walk_unterminated_pem(text, begin_match.end(), next_begin)
+        if span_end is not None:
+            spans.append((begin_match.start(), span_end))
     return spans
+
+
+def _walk_unterminated_pem(text: str, marker_end: int, limit: int) -> int | None:
+    """Bound the key text after a ``BEGIN`` marker that has no ``END``.
+
+    ``limit`` is where the next ``BEGIN`` starts (or the end of the text); the
+    walk reads nothing at or past it, so that marker gets its own verdict.
+
+    Walks the lines after the marker's line while each one looks like the
+    inside of an armored key: a base64 line (``_PEM_BODY_LINE_RE``), an armor
+    header (``_PEM_HEADER_LINE_RE``), or an empty line directly after the
+    marker line or a header (PGP puts a blank line after its headers).
+
+    Returns the end of the last base64 line in the run, or ``None`` when the
+    run holds no base64 line, so a header-like line such as ``Note: see
+    below`` never counts as a key by itself and trailing header-like lines are
+    not redacted. A short final base64 line (a
+    PEM body's last line, a PGP ``=XXXX`` checksum) stops the walk and is
+    left in place: the excerpt is redacted, not a complete key.
+    """
+    newline = text.find("\n", marker_end, limit)
+    if newline == -1:
+        return None
+    pos = newline + 1
+    span_end: int | None = None
+    blank_counts = True  # directly after the marker line
+    while pos < limit:
+        newline = text.find("\n", pos, limit)
+        line_end = limit if newline == -1 else newline
+        line = text[pos:line_end].strip()
+        if not line:
+            if not blank_counts:
+                break
+            blank_counts = False
+        elif _PEM_BODY_LINE_RE.fullmatch(line):
+            span_end = line_end
+            blank_counts = False
+        elif _PEM_HEADER_LINE_RE.fullmatch(line):
+            blank_counts = True
+        else:
+            break
+        pos = line_end + 1
+    return span_end
 
 
 def _redact_pem_blocks(text: str, counts: dict[str, int]) -> str:
@@ -240,7 +304,8 @@ def redact(text: str) -> tuple[str, dict[str, int]]:
     database URLs that contain a password, and JWT-shaped strings
     (``eyJ...\\.eyJ...\\....``). Then it applies
     PEM private-key blocks (``-----BEGIN ... PRIVATE KEY-----`` through the
-    matching ``-----END ... PRIVATE KEY-----``, spanning newlines). Each
+    matching ``-----END ... PRIVATE KEY-----``, spanning newlines; with no
+    ``END``, through the last line of key text after the marker). Each
     match is replaced with ``‹redacted:TYPE›`` using the pattern's
     type name as ``TYPE``: the constants defined above, such as
     ``"aws_access_key"`` or ``"private_key"``.
@@ -645,7 +710,9 @@ def _read_text_guarded(root: Path, relpath: str) -> str | None:
 
     Mirrors ``imports_py._read_source_guarded`` / ``stubs._read_text_guarded``:
     returns ``None`` (never raises) for binary, missing, or otherwise
-    unreadable files.
+    unreadable files. One leading byte order mark is dropped: Windows editors
+    write it, and left in place it glues itself to the first line, so a
+    ``.env``'s first key went unreported.
     """
     abs_path = root / relpath
     if is_binary(abs_path):
@@ -655,7 +722,7 @@ def _read_text_guarded(root: Path, relpath: str) -> str | None:
             raw = handle.read(MAX_READ_BYTES)
     except OSError:
         return None
-    return raw.decode("utf-8", "replace")
+    return raw.decode("utf-8", "replace").removeprefix("\ufeff")
 
 
 def _merge_counts(total: dict[str, int], addition: dict[str, int]) -> None:
