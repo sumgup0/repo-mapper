@@ -43,16 +43,26 @@ layer before there is evidence that inline generation is the bottleneck.
 
 ### Codex adapter
 
-`adapters/codex/AGENTS.md` drives the same runtime-agnostic `core/` scripts, with
-stdin-based gates in place of a conversational gate and a `--continue` affordance
-over the on-disk phase artifacts.
+No separate adapter is planned. Read in its source on 2026-12-22, Codex accepts the
+Claude manifests in `.claude-plugin/` and loads `skills/repo-mapper/SKILL.md`,
+which says how to find the plugin root when the placeholder is not filled in. The
+gates are conversational there too. This replaces an earlier plan for a driver
+that would have read the gates from stdin.
 
-The resumability design exists precisely so this adapter is a thin driver rather
-than a rewrite: every phase already persists its artifact, so `--continue` is a
-matter of reading the run directory and resuming at the first missing artifact.
+What is missing is proof: one full run in Codex, on Windows, through both gates,
+a resumed run and a citation that must fail. Check these there:
 
-**Deferred because:** v1 ships one adapter and validates the core against it. The
-scaffold is a stub, marked not wired.
+- A repository outside the working directory. The Windows sandbox may run git as
+  another user, and marks only the working directory's repository as safe.
+- A clone from a URL. The sandbox blocks the network by default.
+- The optional TypeScript and JavaScript parser, whose limits use a Windows job.
+
+An unattended mode is not part of this. It would need an explicit flag and its
+own design: Gate B is the main guard against a guide nobody asked for, so
+silence or end of input must never count as a confirm.
+
+**Deferred because:** nothing has been run in Codex yet, so it is not a supported
+runtime.
 
 ### Depth pass over ops and test infrastructure
 

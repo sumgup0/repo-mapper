@@ -1,4 +1,4 @@
-"""Structural lint for the M10 adapter files.
+"""Structural lint for the M10 adapter file.
 
 Like ``test_reference_lint.py``, this covers authored prose whose acceptance
 criterion is human review. It mechanizes only what a reviewer would otherwise
@@ -24,6 +24,9 @@ What is worth mechanizing here, and why:
 - **No dead references.** Every ``${CLAUDE_PLUGIN_ROOT}/core/...`` path the
   adapter names must exist on disk when the placeholder is mapped to the repo
   root. A pointer-shaped file is worth exactly as much as its pointers resolve.
+- **The plugin root, as a relative path.** Codex does not fill in the
+  placeholder, so ``SKILL.md`` also says where the root is relative to itself.
+  That path must resolve, or the skill cannot find ``core/`` there.
 - **ASCII-only**, per the M9 authoring convention: this content is read by an
   LLM and echoed outward, and PowerShell 5.1 misparses non-ASCII downstream.
 """
@@ -37,7 +40,6 @@ import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SKILL_MD = _REPO_ROOT / "skills" / "repo-mapper" / "SKILL.md"
-_CODEX_AGENTS_MD = _REPO_ROOT / "adapters" / "codex" / "AGENTS.md"
 
 # A one-screen index. 150 is the target from task 40; 160 is the hard ceiling,
 # leaving a little room without letting the file drift into a second manual.
@@ -65,7 +67,7 @@ _MIN_TRIGGER_PHRASES = 3
 _PLUGIN_ROOT_PLACEHOLDER = "${CLAUDE_PLUGIN_ROOT}"
 _PLUGIN_ROOT_PATH_RE = re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}/core/[A-Za-z0-9_./-]+")
 
-_AUTHORED_FILES = (_SKILL_MD, _CODEX_AGENTS_MD)
+_AUTHORED_FILES = (_SKILL_MD,)
 
 
 def _read(path: Path) -> str:
@@ -144,11 +146,9 @@ def test_skill_md_has_no_dead_core_references():
     assert not missing, f"SKILL.md references paths that do not exist: {missing}"
 
 
-def test_codex_agents_md_is_marked_as_an_unwired_scaffold():
-    """The one semantic claim worth pinning: it is a pointer, not a driver.
-
-    Nothing in adapters/codex/ is implemented or exercised, so a reader who
-    mistakes it for a shipped adapter will try to run it. Everything else about
-    this file is the human reviewer's call.
-    """
-    assert "not wired" in _read(_CODEX_AGENTS_MD).lower()
+def test_skill_md_locates_the_plugin_root_without_the_placeholder():
+    """A runtime that leaves the placeholder alone has only this path to go by."""
+    relative = re.findall(r"`((?:\.\./)+core/[A-Za-z0-9_./-]+)`", _read(_SKILL_MD))
+    assert relative, "SKILL.md must give a path to core/ relative to its own folder"
+    missing = [path for path in relative if not (_SKILL_MD.parent / path).is_file()]
+    assert not missing, f"SKILL.md gives relative paths that do not resolve: {missing}"
