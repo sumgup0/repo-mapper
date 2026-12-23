@@ -1,6 +1,7 @@
 import base64
 import time
 
+import pytest
 from repomapper.scan.secrets import find_secrets, redact
 
 
@@ -372,6 +373,77 @@ def test_redact_is_fast_on_many_begin_markers_inside_header_like_lines() -> None
     assert time.perf_counter() - start < 2.0
     assert counts == {}
     assert redacted == text
+
+
+def test_a_cut_off_key_on_one_line_with_escaped_newlines_is_redacted() -> None:
+    # JSON and .env files hold a key as one line with "\\n" between its lines.
+    text = f'"key": "{_RSA_BEGIN}\\n{_b64_line(0)}\\r\\n{_b64_line(48)}...", "next": 1\n'
+
+    redacted, counts = redact(text)
+
+    assert counts == {"private_key": 1}
+    assert redacted == f'"key": "{_KEY_TOKEN}...", "next": 1\n'
+    assert find_secrets(text) == [(1, "private_key")]
+
+
+def test_a_cut_off_one_line_key_before_a_complete_key_is_redacted_too() -> None:
+    cut_off = f"{_RSA_BEGIN}\\n{_b64_line(0)}\\n{_b64_line(48)}"
+    complete = f"{_RSA_BEGIN}\\n{_b64_line(96)}\\n{_RSA_END}"
+    text = f'{{"a": "{cut_off}", "b": "{complete}"}}\n'
+
+    redacted, counts = redact(text)
+
+    assert counts == {"private_key": 2}
+    assert redacted == f'{{"a": "{_KEY_TOKEN}", "b": "{_KEY_TOKEN}"}}\n'
+
+
+@pytest.mark.parametrize("prefix", ["> ", "# ", "// ", " * ", "    ", '"'], ids=repr)
+def test_a_quoted_or_commented_key_excerpt_is_redacted(prefix: str) -> None:
+    text = f"{prefix}{_RSA_BEGIN}\n{prefix}{_b64_line(0)}\n{prefix}{_b64_line(48)}\n{prefix}...\nafter\n"
+
+    redacted, counts = redact(text)
+
+    assert counts == {"private_key": 1}
+    assert redacted == f"{prefix}{_KEY_TOKEN}\n{prefix}...\nafter\n"
+
+
+def test_key_text_before_a_later_complete_key_is_redacted_whatever_its_form() -> None:
+    # Until 2026-12-22 the first marker paired with the only END, so all of
+    # this was one redacted block. Coverage must not be weaker than that.
+    text = (
+        f'key = "{_RSA_BEGIN}\\n" +\n'
+        f'    "{_b64_line(0)}\\n" +\n'
+        "    more_lines()\n"
+        f"{_RSA_BEGIN}\n{_b64_line(48)}\n{_RSA_END}\n"
+    )
+
+    redacted, counts = redact(text)
+
+    assert counts == {"private_key": 2}
+    assert _b64_line(0) not in redacted
+    assert _b64_line(48) not in redacted
+    assert "more_lines()" in redacted
+
+
+def test_key_text_after_a_gap_in_an_excerpt_is_redacted_when_a_complete_key_follows() -> None:
+    text = f"{_RSA_BEGIN}\n{_b64_line(0)}\n...\n{_b64_line(48)}\nprose\n{_RSA_BEGIN}\n{_b64_line(96)}\n{_RSA_END}\n"
+
+    redacted, counts = redact(text)
+
+    assert counts == {"private_key": 2}
+    assert redacted == f"{_KEY_TOKEN}\nprose\n{_KEY_TOKEN}\n"
+
+
+def test_redact_is_fast_on_many_begin_markers_before_one_end_marker() -> None:
+    # Measured 2026-12-22: about 0.2 s. The text between two markers is searched
+    # once, from the first of them only.
+    text = f"{_RSA_BEGIN} then x {_b64_line(0)} y\n" * 20_000 + _RSA_END
+
+    start = time.perf_counter()
+    _, counts = redact(text)
+
+    assert time.perf_counter() - start < 2.0
+    assert counts == {"private_key": 20_000}
 
 
 def test_redact_is_fast_on_many_unterminated_begins_each_with_one_base64_line() -> None:

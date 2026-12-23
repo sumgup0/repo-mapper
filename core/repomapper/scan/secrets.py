@@ -178,6 +178,14 @@ _PEM_END_RE = re.compile(rf"-----END [^-\n]{{0,{_PEM_LABEL_MAX}}}PRIVATE KEY(?: 
 _PEM_BODY_LINE_RE = re.compile(r"[A-Za-z0-9+/=]{16,}")
 # Armor header: PEM Proc-Type:/DEK-Info:, PGP Version:/Comment:.
 _PEM_HEADER_LINE_RE = re.compile(r"[A-Za-z0-9-]+: .+")
+# What a quoted or commented excerpt puts before each line: a Markdown quote, a
+# comment marker, an opening quote. Each alternative starts with a different
+# character, so the repetition is linear.
+_PEM_LINE_PREFIX_RE = re.compile(r"(?:[>#*\"'\s]|//)+")
+# A key held on one line, as JSON and .env files hold it: the marker, then each
+# body line after a written-out "\n" or "\r\n". The backslash is not a base64
+# character, so each repeat has one way to match.
+_PEM_ESCAPED_BODY_RE = re.compile(r"(?:(?:\\r)?\\n[A-Za-z0-9+/=]{16,})+")
 
 _REDACTED_TOKEN = "‹redacted:{type_name}›"  # ‹redacted:TYPE›
 
@@ -216,6 +224,13 @@ def _find_pem_spans(text: str) -> list[tuple[int, int]]:
     so no line is walked from two starting points, the whole scan stays O(n),
     and every ``BEGIN`` is judged on its own: a bare marker cannot hide a
     complete key that follows it.
+
+    While an ``END`` is still ahead, such a ``BEGIN`` is treated less
+    strictly. Until 2026-12-22 it paired with that ``END`` and everything
+    between was redacted, so coverage here must not be weaker: its span runs
+    through the last run of 16 or more base64 characters before the next
+    ``BEGIN``, whatever surrounds that run. Prose with no such run is still
+    left alone.
     """
     begins = list(_PEM_BEGIN_RE.finditer(text))
     if not begins:
@@ -232,6 +247,10 @@ def _find_pem_spans(text: str) -> list[tuple[int, int]]:
             end_idx += 1  # this END is now spoken for; never reused
             continue
         span_end = _walk_unterminated_pem(text, begin_match.end(), next_begin)
+        if end_idx < len(ends):
+            search_from = begin_match.end() if span_end is None else span_end
+            for run in _PEM_BODY_LINE_RE.finditer(text, search_from, next_begin):
+                span_end = run.end()
         if span_end is not None:
             spans.append((begin_match.start(), span_end))
     return spans
@@ -246,7 +265,10 @@ def _walk_unterminated_pem(text: str, marker_end: int, limit: int) -> int | None
     Walks the lines after the marker's line while each one looks like the
     inside of an armored key: a base64 line (``_PEM_BODY_LINE_RE``), an armor
     header (``_PEM_HEADER_LINE_RE``), or an empty line directly after the
-    marker line or a header (PGP puts a blank line after its headers).
+    marker line or a header (PGP puts a blank line after its headers). What a
+    quote or a comment puts before a line (``_PEM_LINE_PREFIX_RE``) is set
+    aside first. A key held on one line, with its line breaks written out
+    after the marker (``_PEM_ESCAPED_BODY_RE``), is bounded on that line.
 
     Returns the end of the last base64 line in the run, or ``None`` when the
     run holds no base64 line, so a header-like line such as ``Note: see
@@ -255,6 +277,9 @@ def _walk_unterminated_pem(text: str, marker_end: int, limit: int) -> int | None
     PEM body's last line, a PGP ``=XXXX`` checksum) stops the walk and is
     left in place: the excerpt is redacted, not a complete key.
     """
+    escaped_body = _PEM_ESCAPED_BODY_RE.match(text, marker_end, limit)
+    if escaped_body is not None:
+        return escaped_body.end()
     newline = text.find("\n", marker_end, limit)
     if newline == -1:
         return None
@@ -265,6 +290,9 @@ def _walk_unterminated_pem(text: str, marker_end: int, limit: int) -> int | None
         newline = text.find("\n", pos, limit)
         line_end = limit if newline == -1 else newline
         line = text[pos:line_end].strip()
+        prefix = _PEM_LINE_PREFIX_RE.match(line)
+        if prefix is not None:
+            line = line[prefix.end() :]
         if not line:
             if not blank_counts:
                 break
