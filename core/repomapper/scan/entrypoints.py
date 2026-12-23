@@ -6,11 +6,10 @@ Cargo binary target (see ``cargo.py``), a Dockerfile ``CMD``/``ENTRYPOINT``,
 or — as a last resort — a well-known filename convention (``main.py``,
 ``app.py``, etc.) with no content evidence at all.
 
-This is deliberately a *text/regex* heuristic layer, not the AST-based import
-analysis reserved for Milestone 3: the goal here is "does this file look like
-where execution starts," which a simple, robust text check answers well
-enough, while a full AST walk would be overkill for a single idiom check and
-would not extend to non-Python entrypoints (package.json, Dockerfile) anyway.
+These are text heuristics, with one exception: a ``__main__`` guard found by
+text is confirmed against the parsed file. Text alone cannot tell a guard from
+one quoted in a comment, a docstring or a test fixture. On this repository two
+of the six reported guards were such quotations (2026-12-22).
 
 Deduplication: a file can only appear once in the result, keyed by path. When
 multiple heuristics apply to the same path, content evidence (main-guard,
@@ -22,8 +21,10 @@ strictly more informative.
 
 from __future__ import annotations
 
+import ast
 import os
 import re
+import warnings
 from pathlib import Path
 from typing import Any, Union
 
@@ -35,9 +36,8 @@ from .npm import read_package_json
 StrPath = Union[str, "os.PathLike[str]"]
 
 # Matches Python's `if __name__ == "__main__":` idiom, tolerating single or
-# double quotes and incidental whitespace around `==`. Deliberately a plain
-# regex, not an AST check (see module docstring) — this idiom is written in
-# only a handful of equivalent textual forms in practice.
+# double quotes and incidental whitespace around `==`. This is only the first
+# step: it picks the few files worth parsing, and _has_main_guard decides.
 _MAIN_GUARD_RE = re.compile(r"""if\s+__name__\s*==\s*["']__main__["']\s*:""")
 
 # Dockerfile instructions are case-insensitive per the Dockerfile spec, but
@@ -91,17 +91,52 @@ def _read_text_guarded(root: Path, relpath: str) -> str:
     return raw.decode("utf-8", "replace")
 
 
+_parse_python = ast.parse  # module-level, so tests can replace it
+
+
+def _is_main_guard(node: ast.AST) -> bool:
+    """Whether ``node`` is an ``if`` or ``elif`` testing ``__name__ == "__main__"``."""
+    match node:
+        case ast.If(
+            test=ast.Compare(
+                left=ast.Name(id="__name__"),
+                ops=[ast.Eq()],
+                comparators=[ast.Constant(value="__main__")],
+            )
+        ):
+            return True
+    return False
+
+
+def _has_main_guard(source: str) -> bool | None:
+    """Whether ``source`` has a guard in its code, or ``None`` if it cannot be parsed."""
+    try:
+        with warnings.catch_warnings():
+            # The import scan parses this file too, and prints any warning once.
+            warnings.simplefilter("ignore")
+            tree = _parse_python(source)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        # Scanned code is untrusted; see "Hostile source" in imports_py.py.
+        return None
+    return any(_is_main_guard(node) for node in ast.walk(tree))
+
+
 def _detect_python_main_guard(root: Path, relpath: str) -> dict[str, Any]:
     if not relpath.endswith(".py"):
         return {}
-    text = _read_text_guarded(root, relpath)
-    if _MAIN_GUARD_RE.search(text):
-        return {
-            "path": relpath,
-            "kind": "main",
-            "evidence": '__main__ guard (if __name__ == "__main__")',
-        }
-    return {}
+    # ast.parse calls a leading byte order mark a syntax error; Python does not.
+    text = _read_text_guarded(root, relpath).removeprefix("\ufeff")
+    if not _MAIN_GUARD_RE.search(text):
+        return {}
+    confirmed = _has_main_guard(text)
+    if confirmed is False:
+        return {}
+    if confirmed is None:
+        # Often a Python 2 script, whose guard is real. Keep it, and say how it was found.
+        evidence = "__main__ guard (text match, file could not be parsed)"
+    else:
+        evidence = '__main__ guard (if __name__ == "__main__")'
+    return {"path": relpath, "kind": "main", "evidence": evidence}
 
 
 def _detect_package_json(root: Path, relpath: str) -> dict[str, Any]:
