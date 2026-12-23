@@ -321,14 +321,30 @@ def test_package_json_script_names_that_are_not_plain_are_left_out_and_counted(t
     assert m["warnings"] == ["package.json: 1 script(s) left out (not plain text)"]
 
 
-def test_a_script_nested_five_thousand_levels_deep_parses_and_is_left_out(tmp_path):
-    text = '{"scripts": {"deep": ' + "[" * 5000 + "]" * 5000 + ', "build": "vite"}}'
+def _package_json_with_a_nested_script(tmp_path, depth):
+    text = '{"scripts": {"deep": ' + "[" * depth + "]" * depth + ', "build": "vite"}}'
     (tmp_path / "package.json").write_text(text, encoding="utf-8")
+    return parse_manifest(tmp_path, "package.json")
 
-    m = parse_manifest(tmp_path, "package.json")
+
+def test_a_script_nested_too_deep_for_the_map_writer_is_left_out(tmp_path):
+    # 1500 levels: every supported interpreter parses it (Python 3.12 on
+    # Windows stops near 3000), and it is deeper than json.dumps(indent=2)
+    # could write, which is how such a value used to end the scan.
+    m = _package_json_with_a_nested_script(tmp_path, 1500)
 
     assert m["scripts"] == {"build": "vite"}
     assert m["warnings"] == ["package.json: 1 script(s) left out (not plain text)"]
+
+
+def test_a_script_nested_too_deep_for_the_parser_never_raises_and_never_enters_the_map(tmp_path):
+    # Where the parser's own limit is reached the whole manifest is refused
+    # with a warning, and where it is not the value is left out. Which one
+    # depends on the interpreter, so only what both must guarantee is pinned.
+    m = _package_json_with_a_nested_script(tmp_path, 100_000)
+
+    assert "deep" not in m["scripts"]
+    assert m["warnings"]
 
 
 def test_package_json_dependency_names_that_are_not_plain_are_left_out_and_counted(tmp_path):
