@@ -54,3 +54,31 @@ def test_nested_ignored_dir_excluded_git_mode_parity(tmp_path):
     assert "pkg/real.py" in git_result
     # git and plain modes must agree on the same tree.
     assert git_result == list_files(tmp_path, plain_dir=True)
+
+
+def test_repository_fsmonitor_command_is_not_run_when_listing_files(tmp_path):
+    """A scanned repo's own core.fsmonitor must not make git run its command."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _mkrepo(repo)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "initial"], cwd=repo, check=True)
+    # git runs the hook from the worktree root, so ../MARKER lands in tmp_path.
+    subprocess.run(["git", "config", "core.fsmonitor", "echo ran > ../MARKER; false"], cwd=repo, check=True)
+
+    assert list_files(repo) == ["a.py", "sub/b.py"]
+    assert not (tmp_path / "MARKER").exists()
+
+
+def test_missing_git_on_path_raises_git_inventory_error_naming_git(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    root.mkdir()
+    _mkrepo(root)
+    empty = tmp_path / "empty_path"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+
+    with pytest.raises(GitInventoryError) as excinfo:
+        list_files(root)
+    assert "git" in str(excinfo.value)

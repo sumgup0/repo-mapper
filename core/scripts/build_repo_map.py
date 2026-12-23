@@ -40,8 +40,9 @@ if str(_CORE_DIR) not in sys.path:
     sys.path.insert(0, str(_CORE_DIR))
 
 from repomapper.scan.assemble import build_map  # noqa: E402  (see sys.path setup above)
+from repomapper.scan.gitcmd import GitNotFoundError, run_git  # noqa: E402
 from repomapper.scan.imports_ts import LANGUAGES  # noqa: E402
-from repomapper.scan.inventory import GitInventoryError  # noqa: E402
+from repomapper.scan.inventory import GitInventoryError, GitUnavailableError  # noqa: E402
 from repomapper.scan.ts_accelerator import detect_ts_accelerator  # noqa: E402
 from repomapper.scan.validate import validate  # noqa: E402
 
@@ -96,12 +97,8 @@ def _resolve_ref(root: Path, requested_ref: str | None, *, plain_dir: bool) -> s
     if plain_dir:
         return _PLACEHOLDER_REF
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "HEAD"],
-            capture_output=True,
-            timeout=30,
-        )
-    except (OSError, subprocess.TimeoutExpired):
+        proc = run_git(root, ["rev-parse", "HEAD"], timeout=30)
+    except (GitNotFoundError, OSError, subprocess.TimeoutExpired):
         return _PLACEHOLDER_REF
     if proc.returncode != 0:
         return _PLACEHOLDER_REF
@@ -113,11 +110,14 @@ def _resolve_ref(root: Path, requested_ref: str | None, *, plain_dir: bool) -> s
 _PLAIN_DIR_GIT_VERSION = "unused (plain-dir mode)"
 
 
-def _git_version() -> str:
-    """Best-effort ``git --version`` string, or ``"unknown"`` if unavailable."""
+def _git_version(root: Path) -> str:
+    """Best-effort ``git --version`` string, or ``"unknown"`` if unavailable.
+
+    ``root`` is the scan root, which the git lookup must never pick git from.
+    """
     try:
-        proc = subprocess.run(["git", "--version"], capture_output=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
+        proc = run_git(root, ["--version"], in_repo=False, timeout=30)
+    except (GitNotFoundError, OSError, subprocess.TimeoutExpired):
         return "unknown"
     if proc.returncode != 0:
         return "unknown"
@@ -238,6 +238,13 @@ def main(argv: list[str] | None = None) -> int:
             ts_accelerator=accelerator,
             ts_unavailable=unavailable,
         )
+    except GitUnavailableError as exc:
+        print(
+            f"error: git could not be run ({exc}).\n"
+            "Install git or put it on PATH, or pass --plain-dir to scan the directory without git.",
+            file=sys.stderr,
+        )
+        return 1
     except GitInventoryError as exc:
         print(
             f"error: {root} does not look like a git repository ({exc}).\n"
@@ -259,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
             # --plain-dir (which makes no git calls at all) must not report a
             # git version merely because git happens to be installed on the
             # machine that ran the scan.
-            "git": _PLAIN_DIR_GIT_VERSION if args.plain_dir else _git_version(),
+            "git": _PLAIN_DIR_GIT_VERSION if args.plain_dir else _git_version(root),
             # Same rule: installed but unused must not be reported.
             **(accelerator.versions if accelerator and parsed else {}),
         },

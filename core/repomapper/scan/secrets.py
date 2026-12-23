@@ -525,11 +525,49 @@ def config_keys_only(relpath: str, text: str) -> list[str]:
     if not _is_sensitive_filename(relpath):
         return []
     keys: list[str] = []
+    # The quote character of a value that opened on an earlier line and has
+    # not closed yet. Lines up to the one that closes it are the value's own
+    # text, whatever they look like, and are never read as assignments. An
+    # unclosed quote hides the rest of the file: fewer keys, never a value.
+    open_quote = ""
     for line in text.splitlines():
+        if open_quote:
+            if open_quote in line:
+                open_quote = ""
+            continue
         parsed = _parse_key_value_line(line)
-        if parsed is not None:
-            keys.append(parsed[0])
+        if parsed is None:
+            continue
+        key, value = parsed
+        # _parse_key_value_line has removed a matching pair, so a value that
+        # still starts with a quote and holds no second one runs on.
+        if value[:1] in ('"', "'") and value.count(value[0]) == 1:
+            open_quote = value[0]
+        if not _looks_like_padded_base64(key, value):
+            keys.append(key)
     return keys
+
+
+def _looks_like_padded_base64(key: str, value: str) -> bool:
+    """Whether a parsed line is really a line of key material, not a key.
+
+    Base64 uses "=" only as trailing padding, so a base64 line ending in
+    padding parses as a key with nothing (or only more "=") after it. Real
+    empty assignments (``DEBUG=``, ``NEXT_PUBLIC_API_URL=`` in a
+    .env.example) are conventionally single-case, so only a mixed-case key is
+    refused. Accepted residual: a single-case base64 line still passes, with
+    probability about 2*(36/62)^L for an L-character line (under 0.01 percent
+    at 20 characters; a 4-character tail passes about 23 percent of the time
+    and discloses at most 3 bytes).
+    """
+    # What can follow the padding on the last line of a quoted multi-line
+    # value: its closing quote, and the comma, semicolon or backslash a JSON,
+    # shell or properties file puts after it.
+    if value.strip("=\"'`,;\\ \t"):
+        return False
+    has_upper = any("A" <= character <= "Z" for character in key)
+    has_lower = any("a" <= character <= "z" for character in key)
+    return has_upper and has_lower
 
 
 # --- Orchestration: redaction enforced at every artifact boundary ----------

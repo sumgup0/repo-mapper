@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Union
 
 from .npm import load_json
+from .plain_text import is_plain_label, redacted_text
 
 StrPath = Union[str, "os.PathLike[str]"]
 
@@ -128,31 +129,37 @@ def _parse_requirements_txt(text: str, relpath: str) -> dict[str, Any]:
     }
 
 
-# Matches a "require (\n ... \n)" block, capturing the inner lines.
-_GO_REQUIRE_BLOCK_RE = re.compile(r"require\s*\(([^)]*)\)", re.DOTALL)
-# Matches a single-line "require module version" statement.
-_GO_REQUIRE_LINE_RE = re.compile(r"^require\s+(\S+)\s+\S+", re.MULTILINE)
-# Within a require block, each line is "module version [// comment]".
-_GO_MODULE_LINE_RE = re.compile(r"^\s*(\S+)\s+\S+", re.MULTILINE)
+# A directive that opens a block, such as "require (" or "replace(". Matched
+# against one comment-stripped line, so it cannot run across the file.
+_GO_BLOCK_OPENER_RE = re.compile(r"^([A-Za-z]+)\s*\($")
 
 
 def _parse_go_mod(text: str, relpath: str) -> dict[str, Any]:
+    # Read line by line, as the go.mod grammar is: a file can hold any number
+    # of require blocks (go mod tidy writes direct and indirect ones apart),
+    # and lines inside replace or exclude blocks also look like
+    # "module version" but are not dependencies.
     modules: list[str] = []
-    block_match = _GO_REQUIRE_BLOCK_RE.search(text)
-    if block_match:
-        block_body = block_match.group(1)
-        for line in block_body.splitlines():
-            line = line.split("//", 1)[0].strip()
-            if not line:
-                continue
-            module_match = _GO_MODULE_LINE_RE.match(line)
-            if module_match:
-                modules.append(module_match.group(1))
-        # Remove the block so the single-line regex below does not also
-        # match the "require (" opener as a single-line require.
-        text = text[: block_match.start()] + text[block_match.end() :]
-    for line_match in _GO_REQUIRE_LINE_RE.finditer(text):
-        modules.append(line_match.group(1))
+    block: str | None = None
+    for raw_line in text.splitlines():
+        line = raw_line.split("//", 1)[0].strip()
+        if not line:
+            continue
+        if block is not None:
+            if line.startswith(")"):
+                block = None
+            elif block == "require":
+                fields = line.split()
+                if len(fields) >= 2:
+                    modules.append(fields[0])
+            continue
+        opener = _GO_BLOCK_OPENER_RE.match(line)
+        if opener:
+            block = opener.group(1)
+            continue
+        fields = line.split()
+        if fields[0] == "require" and len(fields) >= 3:
+            modules.append(fields[1])
     return {
         "path": relpath,
         "ecosystem": "go",
@@ -337,6 +344,10 @@ def parse_manifest(root: StrPath, relpath: str) -> dict[str, Any]:
         result["warnings"] = ["could not read manifest file"]
         return result
 
+    return _admit(_parse_text(text, relpath, ecosystem), relpath)
+
+
+def _parse_text(text: str, relpath: str, ecosystem: str) -> dict[str, Any]:
     name = Path(relpath).name
     if name == "package.json":
         return _parse_package_json(text, relpath)
@@ -358,6 +369,37 @@ def parse_manifest(root: StrPath, relpath: str) -> dict[str, Any]:
     # Recognized ecosystem but no dedicated parser wired up yet.
     result = _empty_result(relpath, ecosystem)
     result["warnings"] = [f"no parser implemented for {name}"]
+    return result
+
+
+def _admit(result: dict[str, Any], relpath: str) -> dict[str, Any]:
+    """Keep only the dependency names and scripts that may enter the map.
+
+    Every parser's output passes through here, so the six parsers need no
+    checks of their own: names must be plain labels, script commands must be
+    one printable line and are stored with recognized secrets redacted. What
+    is left out is counted in a per-file warning.
+    """
+    names = set(result["declared_dependencies"])
+    kept_names = sorted(name for name in names if is_plain_label(name))
+    dropped_names = len(names) - len(kept_names)
+
+    kept_scripts: dict[str, str] = {}
+    for script_name, command in result["scripts"].items():
+        text = redacted_text(command) if is_plain_label(script_name) else None
+        if text is not None:
+            kept_scripts[script_name] = text
+    dropped_scripts = len(result["scripts"]) - len(kept_scripts)
+
+    result["declared_dependencies"] = kept_names
+    result["scripts"] = kept_scripts
+    notes: list[str] = []
+    if dropped_names:
+        notes.append(f"{relpath}: {dropped_names} dependency name(s) left out (not plain names)")
+    if dropped_scripts:
+        notes.append(f"{relpath}: {dropped_scripts} script(s) left out (not plain text)")
+    if notes:
+        result.setdefault("warnings", []).extend(notes)
     return result
 
 

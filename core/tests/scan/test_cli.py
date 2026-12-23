@@ -9,6 +9,7 @@ Python API build_map()/build_detail() already cover.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -176,3 +177,31 @@ def test_output_is_utf8_with_unix_newlines(tmp_path):
     assert b"\r\n" not in raw
     # Decodes cleanly as UTF-8 (would raise otherwise).
     raw.decode("utf-8")
+
+
+def test_missing_git_on_path_gives_an_error_message_not_a_traceback(tmp_path):
+    (tmp_path / "repo").mkdir()
+    root = _mkrepo(tmp_path / "repo")
+    empty = tmp_path / "empty_path"
+    empty.mkdir()
+    # A copy of the environment keeps SYSTEMROOT, which Python needs to start on Windows.
+    env = dict(os.environ)
+    for key in [k for k in env if k.upper() == "PATH"]:
+        del env[key]
+    env["PATH"] = str(empty)
+
+    result = subprocess.run(
+        [sys.executable, str(_SCRIPT), str(root), "--out", str(tmp_path / "out" / "repo-map.json")],
+        cwd=str(root),
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+
+    assert result.returncode != 0
+    assert "Traceback" not in result.stderr
+    assert result.stderr.startswith("error: git could not be run")
+    # The directory IS a git repository; the message must not blame it.
+    assert "does not look like a git repository" not in result.stderr
+    assert "--plain-dir" in result.stderr

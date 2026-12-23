@@ -654,3 +654,41 @@ def test_a_map_field_in_a_src_citation_is_still_a_hard_failure():
 def test_scan_citation_shown_as_an_example_is_not_checked():
     md = "Write `<!-- scan: detail.nope -->`.\n\n```markdown\n<!-- scan: detail.nope -->\n```\n"
     assert check(_map_with_fields(), md).hard_failures == []
+
+
+# --- Audit fixes: false passes and a false failure in the diagram channel ------
+
+
+def _one_file_map() -> dict:
+    return _hand_built_repo_map(files=[{"path": "core/a.py", "lang": "python"}], modules=[{"name": "core"}])
+
+
+def test_citation_after_a_stray_triple_backtick_is_checked_and_fails():
+    md = "Diagrams go in a ```mermaid fence.\n\n<!-- src: core/fabricated.py -->\n\nSee `core/a.py` for more.\n"
+    report = check(_one_file_map(), md)
+    assert report.ok is False
+    assert any("'core/fabricated.py'" in failure for failure in report.hard_failures)
+
+
+def test_unlabelled_flowchart_node_naming_a_missing_file_is_a_hard_failure():
+    report = check(_one_file_map(), "```mermaid\nflowchart LR\n  core/fake.py --> core/a.py\n```\n")
+    assert report.ok is False
+    assert [failure for failure in report.hard_failures if "'core/fake.py'" in failure]
+    assert not any("'core/a.py'" in failure for failure in report.hard_failures)
+
+
+def test_unlabelled_flowchart_node_naming_a_real_file_passes():
+    report = check(_one_file_map(), "```mermaid\nflowchart LR\n  core/a.py --> B\n```\n")
+    assert (report.hard_failures, report.soft_flags, report.ok) == ([], [], True)
+
+
+def test_line_break_tag_in_a_concept_label_draws_no_failure_and_no_advisory():
+    report = check(_one_file_map(), '```mermaid\nflowchart TD\n  A["Deterministic scanner<br/>walks the tree"]\n```\n')
+    assert (report.hard_failures, report.soft_flags, report.ok) == ([], [], True)
+
+
+def test_unresolved_slashed_concept_label_is_still_a_hard_failure():
+    """Diagram cookbook, label discipline: an unresolved slashed label breaks the build."""
+    report = check(_one_file_map(), '```mermaid\nflowchart TD\n  A["CI/CD"]\n```\n')
+    assert report.ok is False
+    assert any("'CI/CD'" in failure for failure in report.hard_failures)

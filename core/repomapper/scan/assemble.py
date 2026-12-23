@@ -60,6 +60,7 @@ from .imports_ts import scan_typescript
 from .inventory import DEFAULT_IGNORES, list_files
 from .languages import detect_language, language_stats
 from .manifests import find_manifests, parse_manifest
+from .plain_text import is_plain_label
 from .secrets import scan_and_redact_repo_text
 from .stubs import find_stubs, stub_coverage_warnings
 from .tests_layout import detect_test_layout, is_test_file
@@ -119,10 +120,11 @@ def _reshape_config_files(config_files_by_path: dict[str, list[str]]) -> list[di
 
     See the module docstring's integration-note-3 section for the full
     rationale, including why ``keys`` is kept as an additional field rather
-    than dropped. Sorted by path for deterministic output.
+    than dropped. Sorted by path for deterministic output. Key names are
+    chosen by the scanned repository, so only plain labels are kept.
     """
     return [
-        {"path": path, "kind": _config_file_kind(path), "keys": sorted(keys)}
+        {"path": path, "kind": _config_file_kind(path), "keys": sorted(key for key in keys if is_plain_label(key))}
         for path, keys in sorted(config_files_by_path.items())
     ]
 

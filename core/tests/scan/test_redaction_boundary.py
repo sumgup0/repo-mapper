@@ -1,3 +1,4 @@
+import base64
 import json
 import time
 
@@ -190,6 +191,19 @@ def test_pem_key_file_routes_to_keys_only_not_global_redact(tmp_path):
     # output field, not a leak.
     assert "server.pem" not in result["config_files"]
     assert result["secrets_redacted"]["count"] == 0
+
+
+def test_padded_base64_in_a_key_file_never_reaches_the_redaction_result(tmp_path):
+    padded = base64.urlsafe_b64encode(bytes(range(32))).decode()
+    _write(tmp_path, "secret.key", padded + "\n")
+    _write(tmp_path, ".env", f"API_URL=https://x.example\n{padded}\n")
+
+    result = scan_and_redact_repo_text(tmp_path, ["secret.key", ".env"])
+
+    combined = json.dumps(result)
+    assert padded not in combined
+    assert padded.rstrip("=") not in combined
+    assert result["config_files"] == {".env": ["API_URL"]}
 
 
 def test_orchestration_layer_is_fast_on_adversarial_files_at_max_read_bytes(tmp_path):

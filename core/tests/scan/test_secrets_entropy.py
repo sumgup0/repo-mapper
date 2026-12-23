@@ -1,3 +1,6 @@
+import base64
+
+import pytest
 from repomapper.scan.secrets import (
     SUSPICIOUS_KEY_PATTERN,
     config_keys_only,
@@ -269,3 +272,77 @@ def test_config_keys_only_skips_comments_and_blank_lines():
     text = "# a comment\n\nDB_HOST=localhost\n  \n# another\nDB_PORT=5432\n"
     keys = config_keys_only(".env", text)
     assert keys == ["DB_HOST", "DB_PORT"]
+
+
+# Base64 of 32 counting bytes: key-shaped text with "=" padding, and no real key.
+_PADDED_BASE64 = base64.urlsafe_b64encode(bytes(range(32))).decode()
+
+
+def test_padded_base64_key_material_is_not_reported_as_a_key_name():
+    assert len(_PADDED_BASE64) == 44
+    assert _PADDED_BASE64.endswith("=")
+    for name in ["secret.key", "deploy/app.pem", ".env"]:
+        assert config_keys_only(name, _PADDED_BASE64 + "\n") == [], name
+
+
+def test_a_pem_body_ending_in_double_padded_base64_yields_no_key_from_that_line():
+    last_line = base64.urlsafe_b64encode(bytes(range(40, 71))).decode()
+    assert last_line.endswith("==")
+    assert any(c.isupper() for c in last_line)
+    assert any(c.islower() for c in last_line)
+    text = f"-----BEGIN PRIVATE KEY-----\nissuer=example.com\n{last_line}\n-----END PRIVATE KEY-----\n"
+
+    assert config_keys_only("server.pem", text) == ["issuer"]
+
+
+def test_a_padded_continuation_line_of_a_multiline_env_value_is_not_a_key():
+    text = f'DB_HOST=localhost\nPRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n{_PADDED_BASE64}\n-----END"\nDB_PORT=5432\n'
+
+    assert config_keys_only(".env", text) == ["DB_HOST", "PRIVATE_KEY", "DB_PORT"]
+
+
+def test_single_case_empty_assignments_in_an_env_example_are_kept():
+    text = "DEBUG=\nNEXT_PUBLIC_API_URL=\nlower_case_key=\n"
+
+    assert config_keys_only(".env.example", text) == ["DEBUG", "NEXT_PUBLIC_API_URL", "lower_case_key"]
+
+
+@pytest.mark.parametrize(
+    ("quote", "tail"),
+    [('"', '"'), ("'", "'"), ('"', '",'), ('"', '";'), ('"', '" '), ("", "\\"), ("", "`"), ("", ","), ("", ";")],
+)
+def test_padded_base64_at_the_end_of_a_multiline_value_is_not_a_key(quote, tail):
+    # The last line of a multi-line value is base64, its padding, and then the
+    # closing quote or what a JSON, shell or properties file puts after it.
+    one_pad = _PADDED_BASE64
+    two_pads = base64.urlsafe_b64encode(bytes(range(40, 71))).decode()
+    assert two_pads.endswith("==")
+    for last_line in (one_pad, two_pads):
+        text = f"DB_HOST=localhost\nSIGNING_KEY={quote}first-line\n{last_line}{tail}\nDB_PORT=5432\n"
+
+        assert config_keys_only(".env", text) == ["DB_HOST", "SIGNING_KEY", "DB_PORT"], last_line + tail
+
+
+def test_a_quote_that_never_closes_hides_the_keys_after_it_and_shows_no_value():
+    text = f'DB_HOST=localhost\nSIGNING_KEY="first-line\n{_PADDED_BASE64}\nDB_PORT=5432\n'
+
+    assert config_keys_only(".env", text) == ["DB_HOST", "SIGNING_KEY"]
+
+
+def test_a_single_case_key_with_an_empty_quoted_value_is_still_kept():
+    assert config_keys_only(".env.example", "DEBUG=\"\"\nlower_case_key=''\n") == ["DEBUG", "lower_case_key"]
+
+
+@pytest.mark.parametrize("tail", ['" # production key', '")', '"}', '" && echo done'])
+def test_no_line_inside_a_quoted_multiline_value_is_read_as_an_assignment(tail):
+    # The value opened by SIGNING_KEY=" runs until the next double quote, so
+    # nothing before that quote is a key, whatever follows it on its line.
+    text = f'DB_HOST=localhost\nSIGNING_KEY="first-line\nmiddle: line\n{_PADDED_BASE64}{tail}\nDB_PORT=5432\n'
+
+    assert config_keys_only(".env", text) == ["DB_HOST", "SIGNING_KEY", "DB_PORT"]
+
+
+def test_a_quoted_value_that_closes_on_its_own_line_does_not_hide_the_next_key():
+    text = 'A="one"\nB=\'two\' # note\nC="it\'s fine"\nD=plain\n'
+
+    assert config_keys_only(".env", text) == ["A", "B", "C", "D"]

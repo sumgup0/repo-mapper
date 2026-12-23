@@ -10,6 +10,7 @@ scanned repo-map.json is Task 33's job (``check``); this module only extracts.
 
 from __future__ import annotations
 
+import pytest
 from repomapper.oracle.identifiers import Claims, extract_claims
 from repomapper.render.blocks import render_markdown
 
@@ -363,3 +364,166 @@ def test_every_extension_the_scanner_calls_code_looks_like_a_file():
     from repomapper.scan.languages import EXT_LANG
 
     assert set(EXT_LANG) == _CODE_EXTENSIONS
+
+
+# --- Back-ticks never delete a real citation (audit S1/B-series, 2026-12-22) --
+#
+# Inline code spans are stripped so a citation shown as a prose EXAMPLE is not a
+# claim. Before this, the span pattern could pair backticks across lines and
+# paragraphs, and it also ran inside real comment blocks, so a citation the
+# renderer emits verbatim was never checked.
+
+_STRAY_FENCE_REPRO = (
+    "Diagrams go in a ```mermaid fence.\n\n<!-- src: core/fabricated.py -->\n\nSee `core/a.py` for more.\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("md", "expected"),
+    [
+        (_STRAY_FENCE_REPRO, ["core/fabricated.py"]),
+        ("Claim.\n<!-- src: `fake/file.py` -->", ["fake/file.py"]),
+        ("An odd ` backtick here.\n\n<!-- src: core/a.py -->\n\nMore prose.\n", ["core/a.py"]),
+        ("One ` here.\n\n<!-- src: core/a.py -->\n\nAnother ` here.\n", ["core/a.py"]),
+        ("Uses `foo` here. <!-- src: core/a.py -->", ["core/a.py"]),
+        ("Write it like `<!-- src: x -->`. <!-- src: core/real.py -->", ["core/real.py"]),
+        ("<!-- src: `core/a.py`, core/b.py, `` -->", ["core/a.py", "core/b.py"]),
+    ],
+)
+def test_backticks_never_hide_or_mangle_a_citation_the_renderer_emits(md, expected):
+    assert extract_claims(md).citations == expected
+
+
+def test_renderer_emits_and_oracle_checks_a_citation_after_a_stray_triple_backtick():
+    assert "<!-- src: core/fabricated.py -->" in render_markdown(_STRAY_FENCE_REPRO)
+    assert "core/fabricated.py" in extract_claims(_STRAY_FENCE_REPRO).citations
+
+
+# --- Unlabelled flowchart tokens are displayed, so they are claims ------------
+#
+# Mermaid draws an unlabelled node id as the node's text, so `core/fake.py -->
+# pkg.fake_mod` claims both. Only single tokens with a "/" or "." count; an id
+# that receives a label anywhere displays the label instead.
+
+
+_CD = ["core/c.py", "core/d.py"]
+
+
+def _flow(*lines: str, header: str = "flowchart LR") -> str:
+    return "```mermaid\n" + header + "\n" + "\n".join(lines) + "\n```\n"
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        (("  core/fake.py --> pkg.fake_mod",), ["core/fake.py", "pkg.fake_mod"]),
+        (("  core/a.py-->core/b.py",), ["core/a.py", "core/b.py"]),
+        (("  core/a.py --> core/b.py & core/c.py",), ["core/a.py", "core/b.py", "core/c.py"]),
+        (("  core/a.py --> core/b.py;",), ["core/a.py", "core/b.py"]),
+        (("  core/a.py:::hot --> B",), ["core/a.py"]),
+        (("  A -->|core/cfg.yaml| B",), ["core/cfg.yaml"]),
+        (("  subgraph core/scan", "  A --> B", "  end"), ["core/scan"]),
+        (("  core/a.py -.-> core/b.py", "  core/c.py ==> core/d.py"), ["core/a.py", "core/b.py", *_CD]),
+        (("  core/a.py <--> core/b.py", "  core/c.py --o core/d.py"), ["core/a.py", "core/b.py", *_CD]),
+    ],
+)
+def test_unlabelled_flowchart_token_with_a_slash_or_dot_is_a_mermaid_ref(lines, expected):
+    assert extract_claims(_flow(*lines)).mermaid_refs == expected
+
+
+def test_graph_header_behaves_like_flowchart_for_unlabelled_tokens():
+    assert extract_claims(_flow("  core/fake.py --> pkg.fake_mod", header="graph TD")).mermaid_refs == [
+        "core/fake.py",
+        "pkg.fake_mod",
+    ]
+
+
+def test_flowchart_id_that_receives_a_label_anywhere_is_not_a_claim():
+    c = extract_claims(_flow('  core/x.py["Scanner"] --> B', "  core/x.py --> C"))
+    assert c.mermaid_refs == ["Scanner"]
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ("  A -->|imports| B",),
+        ("  A -->|reads the config/settings| B",),
+        ("  subgraph Scanner", "  end"),
+        ("  subgraph s1 [Scan stage]", "  end"),
+        ('  subgraph "Scan stage"', "  end"),
+        ("  style A fill:#f9f,stroke:#333,stroke-width:4px",),
+        ("  classDef hot fill:#f96",),
+        ("  linkStyle 0 stroke:#f66,stroke-width:2px",),
+        ("  direction LR",),
+        ("  %% see core/x.py",),
+    ],
+)
+def test_flowchart_lines_that_display_no_slashed_or_dotted_token_contribute_nothing(lines):
+    assert extract_claims(_flow(*lines)).mermaid_refs == []
+
+
+def test_flowchart_click_directive_contributes_no_unlabelled_token():
+    refs = extract_claims(_flow('  click core/a.py href "https://example.com/x.html"')).mermaid_refs
+    assert "core/a.py" not in refs
+
+
+def test_sequence_message_line_is_not_read_as_a_flowchart_statement():
+    # A message's endpoints are participants, extracted by the sequence path
+    # alone; the flowchart walker would also split "->>" differently.
+    c = extract_claims(_seq("  a.py->>b.py: call"))
+    assert c.mermaid_refs == ["a.py", "b.py"]
+
+
+# --- Line-break tags and shape slashes are label syntax, not paths ------------
+
+
+@pytest.mark.parametrize("tag", ["<br/>", "<br>", "<BR />"])
+def test_line_break_tag_in_a_concept_label_contributes_no_mermaid_ref(tag):
+    md = _flow(f'  A["Deterministic scanner{tag}walks the tree"]')
+    assert extract_claims(md).mermaid_refs == []
+
+
+def test_paths_joined_by_a_line_break_tag_are_still_one_claim():
+    assert extract_claims(_flow('  A["core/a.py<br/>core/b.py"]')).mermaid_refs == ["core/a.py core/b.py"]
+
+
+@pytest.mark.parametrize("node", ["E[/core/www.py/]", "E[\\core/www.py\\]", "E[/core/www.py\\]", "E[\\core/www.py/]"])
+def test_parallelogram_and_trapezoid_slashes_are_not_part_of_the_label(node):
+    assert extract_claims(_flow(f"  {node}")).mermaid_refs == ["core/www.py"]
+
+
+def test_backticked_entry_in_a_comment_that_ends_a_prose_line_is_still_a_citation():
+    # The renderer splits this line and emits the comment verbatim, so the
+    # backticks are inside a real citation, not around a prose example.
+    md = "The scanner walks files. <!-- src: `core/fabricated.py` -->"
+
+    assert "<!-- src: `core/fabricated.py` -->" in render_markdown(md).split("\n")
+    assert extract_claims(md).citations == ["core/fabricated.py"]
+
+
+def test_asymmetric_flowchart_shape_does_not_become_a_bare_token():
+    # "A>text]" is a labelled node in a shape the walker does not model; its
+    # leftover "A>core/x.py]" must not be checked as if it were a node id.
+    md = "```mermaid\nflowchart LR\n  A>core/x.py] --> B\n```\n"
+
+    assert extract_claims(md).mermaid_refs == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "graph LR; core/fake.py --> B",
+        "flowchart LR\n  style A fill:#fff; core/fake.py --> B",
+        "flowchart LR\n  A --> B; core/fake.py --> C;",
+    ],
+)
+def test_a_flowchart_statement_after_a_semicolon_is_read_like_one_on_its_own_line(body):
+    md = f"```mermaid\n{body}\n```\n"
+
+    assert extract_claims(md).mermaid_refs == ["core/fake.py"]
+
+
+def test_a_semicolon_inside_a_quoted_flowchart_label_does_not_start_a_statement():
+    md = '```mermaid\nflowchart LR\n  A["first; core/x.py --> B"] --> C\n```\n'
+
+    assert "core/x.py" not in extract_claims(md).mermaid_refs
