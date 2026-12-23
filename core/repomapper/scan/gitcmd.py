@@ -46,10 +46,17 @@ def find_git(root: StrPath) -> str:
                 continue
             if os.name != "nt" and not os.access(candidate, os.X_OK):
                 continue
-            # The path as written and the path it resolves to: a link inside
-            # the repository can point at a program outside it, and a link
-            # outside can lead in.
-            spellings = (Path(os.path.abspath(candidate)), Path(candidate).resolve())
+            # The path as written, the path it resolves to, and the same
+            # file name under every resolved folder above it: a link inside
+            # the repository can point at a program outside it, a link
+            # outside can lead in, and a path can do both, entering by a
+            # link to any folder of the repository and leaving by another.
+            written = Path(os.path.abspath(candidate))
+            spellings = (
+                written,
+                Path(candidate).resolve(),
+                *(parent.resolve() / _GIT_NAME for parent in written.parents),
+            )
             if any(_passes_through(spelling, untrusted) for spelling in spellings):
                 continue
         except OSError:

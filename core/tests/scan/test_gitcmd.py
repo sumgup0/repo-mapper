@@ -133,6 +133,30 @@ def test_find_git_never_chooses_a_git_reached_through_the_root_and_out_again_by_
     assert _same_file(find_git(root), trusted_git)
 
 
+def test_find_git_never_chooses_an_outside_program_through_a_link_to_a_folder_of_the_root(tmp_path, monkeypatch):
+    # PATH names a link to a folder inside the root, not to the root itself,
+    # and the git file there is a link the repository owns.
+    outside_program = _fake_git(tmp_path / "elsewhere", "some-program")
+    trusted_git = _fake_git(tmp_path / "trusted")
+    root = tmp_path / "root"
+    _link_or_skip(root / "bin" / _GIT_NAME, outside_program)
+    _link_or_skip(tmp_path / "shortcut", root / "bin", directory=True)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(tmp_path / "shortcut"), str(tmp_path / "trusted")]))
+
+    assert _same_file(find_git(root), trusted_git)
+
+
+def test_find_git_never_chooses_a_git_through_a_link_to_a_folder_of_the_root_and_out_again(tmp_path, monkeypatch):
+    _fake_git(tmp_path / "elsewhere")
+    trusted_git = _fake_git(tmp_path / "trusted")
+    root = tmp_path / "root"
+    _link_or_skip(root / "bin" / "sub", tmp_path / "elsewhere", directory=True)
+    _link_or_skip(tmp_path / "shortcut", root / "bin", directory=True)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(tmp_path / "shortcut" / "sub"), str(tmp_path / "trusted")]))
+
+    assert _same_file(find_git(root), trusted_git)
+
+
 def test_find_git_skips_relative_and_empty_path_entries(tmp_path, monkeypatch):
     cwd_dir = tmp_path / "cwd_dir"
     _fake_git(cwd_dir)
