@@ -13,6 +13,8 @@ import subprocess
 from collections.abc import Set as AbstractSet
 from pathlib import Path
 
+from .gitcmd import GitNotFoundError, run_git
+
 # Directories that are skipped in addition to anything git already ignores.
 # Mirrors the ``ignored_paths`` set from the design (§6): vendored, generated,
 # and tooling directories that would otherwise flood the map.
@@ -38,6 +40,10 @@ class GitInventoryError(RuntimeError):
     """Raised when ``git ls-files`` fails; never silently swallowed."""
 
 
+class GitUnavailableError(GitInventoryError):
+    """git itself could not be found or started, whatever the directory holds."""
+
+
 def _is_ignored_path(rel_posix: str, ignored: AbstractSet[str]) -> bool:
     """True if any *directory* segment of a relative path is ignored.
 
@@ -53,10 +59,10 @@ def _list_git(root: Path, ignored: AbstractSet[str]) -> list[str]:
     Uses ``-z`` (NUL-delimited) framing and byte output so filenames with
     spaces or non-ASCII characters round-trip exactly.
     """
-    proc = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "-z"],
-        capture_output=True,
-    )
+    try:
+        proc: subprocess.CompletedProcess[bytes] = run_git(root, ["ls-files", "-z"])
+    except (GitNotFoundError, OSError) as exc:
+        raise GitUnavailableError(str(exc)) from exc
     if proc.returncode != 0:
         message = proc.stderr.decode("utf-8", "replace").strip()
         raise GitInventoryError(message or "git ls-files failed")
