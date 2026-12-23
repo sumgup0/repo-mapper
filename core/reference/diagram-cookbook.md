@@ -100,6 +100,12 @@ These are validated as **hard claims**. Unresolved means a build-breaking
 failure. That is the point: diagram edges are exactly the "claims about
 dependency structure" this tool exists to guard.
 
+A flowchart node with no label displays its id, so a slashed or dotted id is the
+same claim without the brackets: `pkg/module.py --> pkg.other_module` is checked
+exactly like the snippet above. So is a one-token `|edge label|` and an
+unbracketed `subgraph` title. An id that carries a label anywhere in the diagram
+displays the label, and only the label is checked.
+
 **2. A prose label mixing text with a path never resolves, and hard-fails.**
 
 ```mermaid
@@ -110,6 +116,13 @@ flowchart TD
 The extracted token is the whole string `Loads pkg/module.py at startup`, which
 is not a file and not a symbol, so it fails. Keep explanatory text in the
 surrounding Markdown, not in node labels.
+
+A slash or a dot is what makes a label a claim, wherever it comes from. `CI/CD`,
+`I/O`, `read/write layer` and `Node.js` are slashed or dotted labels and fail
+unless they name something scanned: write `CI and CD`, `IO`, `read and write
+layer`, `Node`. A line-break tag is the exception - `<br/>` inside a label is
+read as a space - and so are the outer slashes of the `[/text/]` and `[\text\]`
+shapes, which draw the shape and are not part of the text.
 
 **3. A bare SINGLE WORD label is checked, but is only ever ADVISORY when
 unresolved.**

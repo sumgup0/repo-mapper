@@ -43,12 +43,13 @@ Four extraction channels, each answering a different question:
   ``core/a.py``/``pkg.mod`` are real -- diagram edges are exactly the
   "claims about dependency structure" this whole project exists to guard
   (see the milestone's framing: a diagram node claiming an edge to a module
-  that isn't real is the failure mode this project prevents). Only
-  bracketed/quoted node *label* content is inspected, not bare node ids or
-  Mermaid's own syntax keywords -- see ``_MERMAID_LABEL_RE`` and
-  ``_MERMAID_KEYWORDS``. In a ``sequenceDiagram`` the displayed participant
+  that isn't real is the failure mode this project prevents). Bracketed/quoted
+  node *label* content is inspected, never Mermaid's own syntax keywords --
+  see ``_MERMAID_LABEL_RE`` and ``_MERMAID_KEYWORDS``. In a ``sequenceDiagram`` the displayed participant
   names are inspected too, since they carry no brackets -- see
-  ``_extract_sequence_participants``.
+  ``_extract_sequence_participants``. In a flowchart, an unlabelled node id
+  with a "/" or "." is displayed as the node's text, so it is inspected as
+  well -- see ``_extract_flowchart_bare_tokens``.
 - ``prose_backticks``: every back-ticked `` `token` `` appearing in ordinary
   prose, outside of citations and mermaid fences. These are informal,
   frequently non-referential (a prose author might backtick a concept name,
@@ -173,8 +174,17 @@ _HTML_COMMENT_END_RE = re.compile(r"-->\s*$")
 
 # An inline code span (`token`). Stripped before citation scanning so a
 # citation written as a prose EXAMPLE -- `<!-- src: x -->` -- is never
-# mistaken for a real citation; see ``_extract_citations``.
-_INLINE_CODE_SPAN_RE = re.compile(r"`[^`]*`")
+# mistaken for a real citation; see ``_extract_citations``. A span never
+# crosses a line break: a lone backtick earlier in the guide would otherwise
+# pair with one paragraphs later and swallow a real citation in between.
+_INLINE_CODE_SPAN_RE = re.compile(r"`[^`\n]*`")
+
+# A prose line that ends in one complete HTML comment. Mirrors blocks.py's
+# ``_TRAILING_HTML_COMMENT_RE`` (same duplication rule as the fence patterns
+# above): the renderer splits such a line and emits the comment verbatim, so
+# the comment is a real citation and its backticks are not a prose example.
+_CLOSED_HTML_COMMENT = r"<!--(?!-?>)(?:(?!--!?>).)*-->"
+_TRAILING_HTML_COMMENT_RE = re.compile(r"^(?P<text>.*\S)\s*(?P<comment>" + _CLOSED_HTML_COMMENT + r")\s*$")
 
 # Node/edge label content: text inside [...], (...), {...}, or "..." --
 # Mermaid's own node-shape and label delimiters. This deliberately targets
@@ -182,6 +192,10 @@ _INLINE_CODE_SPAN_RE = re.compile(r"`[^`]*`")
 # bare node ids or arrows, so plumbing like "A --> B" never contributes a
 # ref merely because "A" and "B" exist.
 _MERMAID_LABEL_RE = re.compile(r'[\[({]"?([^\[\]({})"]+?)"?[\])}]|"([^"]+)"')
+
+# A line-break tag inside a label is layout, not text: without this the "/" of
+# "<br/>" made a multi-word concept label look like a path and hard-fail.
+_LINE_BREAK_TAG_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
 
 # A ref-shaped token: looks like a file path (handled separately, see
 # _looks_like_file_ref) or a dotted/bare Python-identifier-style symbol
@@ -288,10 +302,10 @@ def _looks_like_symbol_ref(token: str) -> bool:
     return token.lower() not in _MERMAID_KEYWORDS
 
 
-def _scan_fences(md: str) -> tuple[list[str], str]:
+def _scan_fences(md: str) -> tuple[list[str], str, str]:
     """Walk ``md``'s fenced blocks exactly as the renderer's state machine does.
 
-    Returns ``(mermaid_bodies, outside_text)``:
+    Returns ``(mermaid_bodies, outside_text, citation_text)``:
 
     - ``mermaid_bodies``: the body of every fence whose info string is
       exactly ``"mermaid"`` -- i.e. exactly the fences the renderer emits as
@@ -299,6 +313,11 @@ def _scan_fences(md: str) -> tuple[list[str], str]:
     - ``outside_text``: ``md`` with every fenced block (opener line, body,
       and closer line) removed, remaining lines rejoined with newlines.
       HTML comments survive here untouched, since citations live in them.
+    - ``citation_text``: ``outside_text`` with inline code spans removed
+      line by line, except on the lines of an HTML comment block and inside
+      a complete comment that ends a prose line. Those are the comments the
+      renderer emits verbatim, so a backtick there is part of a real comment,
+      never the edge of a prose example.
 
     Fences are walked SEQUENTIALLY, so an opener-shaped line appearing while
     a fence is already open is body text rather than a new fence -- the
@@ -307,8 +326,8 @@ def _scan_fences(md: str) -> tuple[list[str], str]:
     semantics being mirrored and why.
 
     This one walker serves all three extraction channels: mermaid bodies for
-    ``_extract_mermaid_refs``, and ``outside_text`` for both
-    ``_extract_citations`` and ``_extract_prose_backticks`` (neither of which
+    ``_extract_mermaid_refs``, ``citation_text`` for ``_extract_citations``
+    and ``outside_text`` for ``_extract_prose_backticks`` (neither of which
     may ever see fenced-code content -- a citation written as a code example
     is not a citation, and a code fence's own delimiters otherwise pair with
     back-ticks in the code body to manufacture nonsense prose tokens).
@@ -317,6 +336,7 @@ def _scan_fences(md: str) -> tuple[list[str], str]:
     total = len(lines)
     mermaid_bodies: list[str] = []
     outside_lines: list[str] = []
+    citation_lines: list[str] = []
 
     index = 0
     while index < total:
@@ -328,15 +348,18 @@ def _scan_fences(md: str) -> tuple[list[str], str]:
         # outside_text -- they are where citations live.
         if _HTML_COMMENT_START_RE.match(line):
             outside_lines.append(line)
+            citation_lines.append(line)
             while not _HTML_COMMENT_END_RE.search(lines[index]) and index + 1 < total:
                 index += 1
                 outside_lines.append(lines[index])
+                citation_lines.append(lines[index])
             index += 1
             continue
 
         open_match = _FENCE_OPEN_RE.match(line)
         if not open_match:
             outside_lines.append(line)
+            citation_lines.append(_without_prose_code_spans(line))
             index += 1
             continue
 
@@ -353,32 +376,41 @@ def _scan_fences(md: str) -> tuple[list[str], str]:
         if info_string == "mermaid":
             mermaid_bodies.append("\n".join(body))
 
-    return mermaid_bodies, "\n".join(outside_lines)
+    return mermaid_bodies, "\n".join(outside_lines), "\n".join(citation_lines)
 
 
-def _extract_citations(outside_text: str) -> tuple[list[str], list[str]]:
+def _without_prose_code_spans(line: str) -> str:
+    """``line`` with its inline code spans removed, except inside a trailing comment."""
+    trailing = _TRAILING_HTML_COMMENT_RE.match(line)
+    if trailing is None:
+        return _INLINE_CODE_SPAN_RE.sub("", line)
+    return _INLINE_CODE_SPAN_RE.sub("", trailing.group("text")) + " " + trailing.group("comment")
+
+
+def _extract_citations(citation_text: str) -> tuple[list[str], list[str]]:
     """Extract every citation entry, as ``(citations, scan_fields)``: the paths of
     ``src:`` and ``why:`` comments, and the map fields of ``scan:`` comments.
 
     Each matched comment's content is split on commas and each piece
     stripped of surrounding whitespace (newlines included, so a multi-line
-    citation's entries come out clean); empty pieces (e.g. a trailing comma)
-    are dropped.
+    citation's entries come out clean). One pair of wrapping backticks is
+    then removed, since `` <!-- src: `a.py` --> `` still cites ``a.py``;
+    empty pieces (e.g. a trailing comma) are dropped.
 
-    ``outside_text`` already has every fenced block removed (``_scan_fences``),
-    and inline code spans are stripped here as well, so a citation written as
-    an EXAMPLE -- inside a fence, or back-ticked in prose as
-    `` `<!-- src: x -->` `` -- never becomes a real claim about a file named
-    "x". Real citations are never back-ticked: blocks.py's comment detection
-    is line-anchored, so a citation the renderer honours sits on its own line.
+    ``citation_text`` comes from ``_scan_fences``: every fenced block is
+    removed and inline code spans are stripped outside comment blocks, so a
+    citation written as an EXAMPLE -- inside a fence, or back-ticked in prose
+    as `` `<!-- src: x -->` `` -- never becomes a real claim about a file
+    named "x".
     """
     citations: list[str] = []
     scan_fields: list[str] = []
-    scannable = _INLINE_CODE_SPAN_RE.sub("", outside_text)
-    for prefix, content in _CITATION_RE.findall(scannable):
+    for prefix, content in _CITATION_RE.findall(citation_text):
         entries = scan_fields if prefix.lower() == "scan" else citations
         for piece in content.split(","):
             stripped = piece.strip()
+            if len(stripped) >= 2 and stripped[0] == stripped[-1] == "`":
+                stripped = stripped[1:-1].strip()
             if stripped:
                 entries.append(stripped)
     return citations, scan_fields
@@ -389,24 +421,43 @@ def _extract_mermaid_refs(mermaid_bodies: list[str]) -> list[str]:
 
     Takes the fence bodies ``_scan_fences`` collected (not raw Markdown), so
     the set of fences inspected is exactly the set the renderer draws as
-    diagrams. Only bracketed/quoted node label content is inspected (see
-    ``_MERMAID_LABEL_RE``); a matched label is kept as a ref only if it
-    looks like a file path or a dotted/bare symbol and is not a Mermaid
-    syntax keyword.
+    diagrams. Bracketed/quoted node label content is inspected (see
+    ``_MERMAID_LABEL_RE``), after ``_normalize_label``; so are the displayed
+    participant names of a sequence diagram and the unlabelled tokens a
+    flowchart displays. A token is kept as a ref only if it looks like a file
+    path or a dotted/bare symbol and is not a Mermaid syntax keyword.
     """
     refs: list[str] = []
     for fence_body in mermaid_bodies:
         for match in _MERMAID_LABEL_RE.finditer(fence_body):
-            label = (match.group(1) or match.group(2) or "").strip()
+            label = _normalize_label(match.group(1) or match.group(2) or "")
             if not label:
                 continue
             if _looks_like_file_ref(label) or _looks_like_symbol_ref(label):
                 refs.append(label)
-        if _diagram_type(fence_body) == "sequencediagram":
+        diagram_type = _diagram_type(fence_body)
+        if diagram_type == "sequencediagram":
             for name in _extract_sequence_participants(fence_body):
                 if name and (_looks_like_file_ref(name) or _looks_like_symbol_ref(name)):
                     refs.append(name)
+        elif diagram_type == "graph" or diagram_type.startswith("flowchart"):
+            for token in _extract_flowchart_bare_tokens(fence_body):
+                if _looks_like_file_ref(token) or _looks_like_symbol_ref(token):
+                    refs.append(token)
     return refs
+
+
+def _normalize_label(label: str) -> str:
+    """The text a label displays: line-break tags become spaces, shape slashes go.
+
+    ``[/text/]``, ``[\\text\\]``, ``[/text\\]`` and ``[\\text/]`` are Mermaid's
+    parallelogram and trapezoid shapes; the outer slashes draw the shape and are
+    not part of the text.
+    """
+    label = _LINE_BREAK_TAG_RE.sub(" ", label).strip()
+    if len(label) > 2 and label[0] in "/\\" and label[-1] in "/\\":
+        label = label[1:-1].strip()
+    return label
 
 
 # --- sequenceDiagram participants (trial finding T21, 2026-12-18) ----------
@@ -438,8 +489,8 @@ _SEQUENCE_ARROW = r"(?:<<-->>|<<->>|-->>|->>|-->|->|--x|-x|--\)|-\))"
 _SEQUENCE_MESSAGE_RE = re.compile(r"^\s*(.+?)\s*" + _SEQUENCE_ARROW + r"\s*[+-]?\s*([^:]+?)\s*:")
 
 
-def _diagram_type(fence_body: str) -> str:
-    """Return the lowercased first keyword of a mermaid body, past frontmatter and comments."""
+def _lines_after_frontmatter(fence_body: str) -> list[str]:
+    """The lines of a mermaid body after its ``---`` frontmatter block, if any."""
     lines = fence_body.split("\n")
     index = 0
     if lines and lines[0].strip() == "---":
@@ -447,7 +498,12 @@ def _diagram_type(fence_body: str) -> str:
         while index < len(lines) and lines[index].strip() != "---":
             index += 1
         index += 1
-    for line in lines[index:]:
+    return lines[index:]
+
+
+def _diagram_type(fence_body: str) -> str:
+    """Return the lowercased first keyword of a mermaid body, past frontmatter and comments."""
+    for line in _lines_after_frontmatter(fence_body):
         stripped = line.strip()
         if not stripped or stripped.startswith("%%"):
             continue
@@ -478,6 +534,90 @@ def _extract_sequence_participants(fence_body: str) -> list[str]:
                 if name not in declared_ids:
                     displayed.append(name)
     return displayed
+
+
+# --- Unlabelled flowchart tokens (audit, 2026-12-22) ------------------------
+#
+# Mermaid draws an unlabelled node id as the node's text, so in
+# "core/fake.py --> pkg.fake_mod" both ids are displayed claims, while
+# _MERMAID_LABEL_RE only ever saw bracketed or quoted text. The walker below
+# finds the single tokens a flowchart displays without brackets: node ids that
+# never receive a label, one-token "|...|" edge labels, and unbracketed subgraph
+# titles. It is conservative because a false hard failure is costly: only a
+# token with a "/" or "." is kept, multi-word text is never sub-extracted (the
+# cookbook's rule that the oracle does not pull a path out of prose), and
+# directive lines (style, classDef, click, ...) are skipped whole.
+# fmt: off
+_FLOWCHART_SKIP_WORDS = frozenset(
+    {
+        "end", "direction", "classdef", "class", "style", "linkstyle", "click",
+        "acctitle", "acctitle:", "accdescr", "accdescr:",
+    }
+)
+# fmt: on
+_QUOTED_STRING_RE = re.compile(r'"[^"]*"')
+_PIPE_EDGE_LABEL_RE = re.compile(r"\|([^|]*)\|")
+_INNERMOST_BRACKET_RE = re.compile(r"\[[^\[\]]*\]|\([^()]*\)|\{[^{}]*\}")
+_LABEL_MARKER = "\x00"
+# ";" and "&" separate statements and fan-out targets; the rest is a link
+# operator: "--", "==", "-.-", "~~~" families, with an optional "<" or "o"/"x"
+# head on either end (an "o"/"x" head only when whitespace sets it apart from
+# an id that merely ends in that letter).
+_FLOWCHART_SPLIT_RE = re.compile(r"[;&]|(?:<|(?<=\s)[ox])?(?:-{2,}|={2,}|-\.+-?|\.+-|~{3,})(?:>|[ox](?=\s|$))?")
+_CLASS_SUFFIX_RE = re.compile(r":::\S+")
+# Left over from syntax this walker does not model, such as the asymmetric
+# shape "A>text]": a token holding one of these is not a bare id.
+_NOT_IN_A_BARE_TOKEN = frozenset('[](){}<>|"')
+
+
+def _extract_flowchart_bare_tokens(fence_body: str) -> list[str]:
+    """Return the single slashed or dotted tokens a flowchart displays unbracketed."""
+    candidates: list[str] = []
+    labelled: set[str] = set()
+    header_seen = False
+    for line in _lines_after_frontmatter(fence_body):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("%%"):
+            continue
+        if not header_seen:
+            header_seen = True
+            continue
+        first_word = stripped.split()[0].lower()
+        if first_word in _FLOWCHART_SKIP_WORDS:
+            continue
+        if first_word == "subgraph":
+            title = stripped[len("subgraph") :].strip()
+            # A quoted or bracketed title is label text, already read by
+            # _MERMAID_LABEL_RE, and whatever precedes it is an id.
+            if title and '"' not in title and "[" not in title:
+                candidates.append(title)
+            continue
+        statement = _QUOTED_STRING_RE.sub('""', stripped)
+        for edge_label in _PIPE_EDGE_LABEL_RE.findall(statement):
+            text = edge_label.strip()
+            if text and text != '""':
+                candidates.append(text)
+        statement = _PIPE_EDGE_LABEL_RE.sub(" ", statement)
+        previous = None
+        while previous != statement:
+            previous = statement
+            statement = _INNERMOST_BRACKET_RE.sub(_LABEL_MARKER, statement)
+        for segment in _FLOWCHART_SPLIT_RE.split(statement):
+            segment = _CLASS_SUFFIX_RE.sub("", segment.strip())
+            if _LABEL_MARKER in segment:
+                labelled.add(segment.split(_LABEL_MARKER, 1)[0].strip().removesuffix("@"))
+            elif '""' not in segment:
+                candidates.append(segment)
+    # An id that receives a label anywhere displays the label, not the id.
+    return [
+        token
+        for token in candidates
+        if token
+        and not any(char.isspace() for char in token)
+        and ("/" in token or "." in token)
+        and _NOT_IN_A_BARE_TOKEN.isdisjoint(token)
+        and token not in labelled
+    ]
 
 
 def _extract_prose_backticks(outside_text: str) -> list[str]:
@@ -529,8 +669,8 @@ def extract_claims(md: str) -> Claims:
     See the module docstring for what each channel means and why prose
     backticks are kept separate.
     """
-    mermaid_bodies, outside_text = _scan_fences(md)
-    citations, scan_fields = _extract_citations(outside_text)
+    mermaid_bodies, outside_text, citation_text = _scan_fences(md)
+    citations, scan_fields = _extract_citations(citation_text)
     mermaid_refs = _extract_mermaid_refs(mermaid_bodies)
     prose_backticks = _extract_prose_backticks(outside_text)
     hard = _dedupe_sorted(citations + mermaid_refs)
