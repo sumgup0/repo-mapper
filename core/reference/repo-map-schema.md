@@ -168,6 +168,10 @@ What is detected: Python `__main__` guards, `package.json` `bin` and
 conventional filenames as a last resort. Entrypoints of other languages are not
 detected, so an empty array does not mean a repository has none.
 
+A `__main__` guard counts only in code, not in a comment or a string. When the
+file cannot be parsed, as with Python 2, the evidence says `text match`: the guard
+may then be a quotation, so read the file before calling it an entrypoint.
+
 Cargo binaries are always `main`, because Cargo does not say whether a binary is
 a command-line tool or a server. Use the evidence to tell them apart:
 

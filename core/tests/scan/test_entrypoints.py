@@ -1,3 +1,7 @@
+import warnings
+
+import pytest
+from repomapper.scan import entrypoints
 from repomapper.scan.entrypoints import find_entrypoints
 
 
@@ -24,6 +28,72 @@ def test_python_main_guard_single_quotes(tmp_path):
     entries = find_entrypoints(tmp_path, ["run_job.py"])
     assert len(entries) == 1
     assert entries[0]["kind"] == "main"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        '# Matches the `if __name__ == "__main__":` idiom.\nx = 1\n',
+        '"""Run it with\n\nif __name__ == "__main__":\n    main()\n"""\n',
+        "FIXTURE = 'if __name__ == \"__main__\":\\n    pass\\n'\n",
+    ],
+    ids=["comment", "docstring", "string"],
+)
+def test_main_guard_that_is_only_text_is_not_an_entrypoint(tmp_path, source):
+    _write(tmp_path, "detector.py", source)
+    assert find_entrypoints(tmp_path, ["detector.py"]) == []
+
+
+def test_main_guard_that_is_only_text_leaves_the_filename_evidence(tmp_path):
+    _write(tmp_path, "main.py", '# if __name__ == "__main__":\nrun()\n')
+    entries = find_entrypoints(tmp_path, ["main.py"])
+    assert entries == [{"path": "main.py", "kind": "main", "evidence": "filename convention"}]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        '# if __name__ == "__main__":\nif __name__ == "__main__":\n    run()\n',
+        'if DEBUG:\n    pass\nelif __name__ == "__main__":\n    run()\n',
+        'try:\n    if __name__ == "__main__":\n        run()\nfinally:\n    pass\n',
+        '\ufeffif __name__ == "__main__":\n    run()\n',
+    ],
+    ids=["comment and code", "elif", "nested", "byte order mark"],
+)
+def test_main_guard_in_code_is_found_wherever_it_is(tmp_path, source):
+    _write(tmp_path, "run_job.py", source)
+    entries = find_entrypoints(tmp_path, ["run_job.py"])
+    assert [entry["evidence"] for entry in entries] == ['__main__ guard (if __name__ == "__main__")']
+
+
+_TEXT_MATCH = "__main__ guard (text match, file could not be parsed)"
+
+
+def test_main_guard_in_a_python_2_script_is_kept_as_a_text_match(tmp_path):
+    _write(tmp_path, "old.py", 'print "hi"\nif __name__ == "__main__":\n    run()\n')
+    entries = find_entrypoints(tmp_path, ["old.py"])
+    assert entries == [{"path": "old.py", "kind": "main", "evidence": _TEXT_MATCH}]
+
+
+@pytest.mark.parametrize("error", [ValueError, RecursionError, MemoryError])
+def test_parser_giving_up_on_a_hostile_file_does_not_stop_the_scan(tmp_path, monkeypatch, error):
+    """Simulated: how deep a file must be to fail depends on the platform."""
+
+    def give_up(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(entrypoints, "_parse_python", give_up)
+    _write(tmp_path, "deep.py", 'if __name__ == "__main__":\n    run()\n')
+    assert [entry["evidence"] for entry in find_entrypoints(tmp_path, ["deep.py"])] == [_TEXT_MATCH]
+
+
+def test_parsing_for_the_main_guard_prints_no_warnings_about_scanned_code(tmp_path):
+    """The import scan parses the same file; its warnings must not appear twice."""
+    _write(tmp_path, "run_job.py", 'PATTERN = "\\d"\nif __name__ == "__main__":\n    run()\n')
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert len(find_entrypoints(tmp_path, ["run_job.py"])) == 1
+    assert caught == []
 
 
 def test_package_json_bin_is_cli(tmp_path):
