@@ -187,3 +187,66 @@ def test_refuse_link_returns_for_a_regular_file_and_for_a_missing_path(tmp_path)
 
     refuse_link(regular)
     refuse_link(tmp_path / "missing.md")
+
+
+@pytest.mark.parametrize("make_link", _DIR_LINKERS, ids=_DIR_LINK_IDS)
+def test_a_dot_dot_after_a_link_is_resolved_as_text_so_the_write_stays_below_the_current_directory(
+    tmp_path, monkeypatch, make_link
+):
+    # "artifacts/side/../out.json" is "artifacts/out.json" as text, but a
+    # system that walks through the link "side" would land beside its target.
+    work = _work_dir(tmp_path, monkeypatch)
+    target = _target_dir(tmp_path)
+    (work / "artifacts").mkdir()
+    make_link(target, work / "artifacts" / "side")
+
+    write_text_artifact(Path("artifacts") / "side" / ".." / "out.json", "x")
+
+    assert (work / "artifacts" / "out.json").read_text(encoding="utf-8") == "x\n"
+    assert not (tmp_path / "out.json").exists()
+    assert list(target.iterdir()) == []
+
+
+@pytest.mark.parametrize("make_link", _DIR_LINKERS, ids=_DIR_LINK_IDS)
+def test_the_current_directory_is_recognized_when_the_path_names_it_through_a_link(tmp_path, monkeypatch, make_link):
+    # The path is absolute and spells the current directory by another name;
+    # the planted link below it must still be found.
+    work = _work_dir(tmp_path, monkeypatch)
+    target = _target_dir(tmp_path)
+    make_link(work, tmp_path / "alias")
+    make_link(target, work / "artifacts")
+
+    with pytest.raises(ArtifactError) as info:
+        write_text_artifact(tmp_path / "alias" / "artifacts" / "out.json", "x")
+
+    assert "is a link" in str(info.value)
+    assert list(target.iterdir()) == []
+
+
+@pytest.mark.parametrize("make_link", _DIR_LINKERS, ids=_DIR_LINK_IDS)
+def test_a_link_below_the_current_directory_that_leads_back_to_it_is_refused(tmp_path, monkeypatch, make_link):
+    work = _work_dir(tmp_path, monkeypatch)
+    make_link(work, work / "loop")
+
+    with pytest.raises(ArtifactError):
+        write_text_artifact(Path("loop") / "out.json", "x")
+
+    assert not (work / "out.json").exists()
+
+
+@pytest.mark.parametrize("make_link", _DIR_LINKERS, ids=_DIR_LINK_IDS)
+def test_an_input_is_not_read_through_a_linked_folder_below_the_current_directory(tmp_path, monkeypatch, make_link):
+    work = _work_dir(tmp_path, monkeypatch)
+    target = _target_dir(tmp_path)
+    (target / "guide.md").write_text("from elsewhere", encoding="utf-8")
+    make_link(target, work / "run")
+
+    with pytest.raises(ArtifactError):
+        refuse_link(Path("run") / "guide.md")
+
+
+def test_refuse_link_returns_the_path_to_read_from(tmp_path, monkeypatch):
+    work = _work_dir(tmp_path, monkeypatch)
+    (work / "guide.md").write_text("mine", encoding="utf-8")
+
+    assert refuse_link(Path("sub") / ".." / "guide.md") == work / "guide.md"

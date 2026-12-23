@@ -113,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
     out_path = args.out if args.out is not None else _default_out_path(guide_md_path)
 
     try:
-        refuse_link(guide_md_path)
+        guide_source = refuse_link(guide_md_path)
     except ArtifactError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -126,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
     # alongside OSError so a non-UTF-8 input is a reported usage error
     # rather than a traceback.
     try:
-        md = guide_md_path.read_text(encoding="utf-8-sig")
+        md = guide_source.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as exc:
         print(f"error: could not read {guide_md_path} ({exc}).", file=sys.stderr)
         return 1

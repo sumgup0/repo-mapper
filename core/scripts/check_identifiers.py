@@ -140,8 +140,8 @@ def main(argv: list[str] | None = None) -> int:
     report_path = args.report_path if args.report_path is not None else _default_report_path(guide_md_path)
 
     try:
-        refuse_link(guide_md_path)
-        refuse_link(repo_map_json_path)
+        guide_source = refuse_link(guide_md_path)
+        repo_map_source = refuse_link(repo_map_json_path)
     except ArtifactError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return _EXIT_TOOLING_ERROR
@@ -154,13 +154,13 @@ def main(argv: list[str] | None = None) -> int:
     # UnicodeDecodeError is caught alongside OSError: a non-UTF-8 input is a
     # usage error to report, not a traceback to dump.
     try:
-        md = guide_md_path.read_text(encoding="utf-8-sig")
+        md = guide_source.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as exc:
         print(f"error: could not read {guide_md_path} ({exc}).", file=sys.stderr)
         return _EXIT_TOOLING_ERROR
 
     try:
-        repo_map_text = repo_map_json_path.read_text(encoding="utf-8-sig")
+        repo_map_text = repo_map_source.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as exc:
         print(f"error: could not read {repo_map_json_path} ({exc}).", file=sys.stderr)
         return _EXIT_TOOLING_ERROR
