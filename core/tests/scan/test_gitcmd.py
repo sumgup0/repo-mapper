@@ -212,3 +212,63 @@ def test_run_git_outside_the_repo_runs_only_the_given_arguments(tmp_path, monkey
     run_git(root, ["--version"], in_repo=False)
 
     assert recorder.argv == [find_git(root), "--version"]
+
+
+def test_find_git_never_chooses_a_git_elsewhere_in_the_repository_that_holds_the_scan_root(tmp_path, monkeypatch):
+    # Scanning a subdirectory does not make the rest of that repository
+    # trusted: git treats the enclosing worktree as the repository.
+    repository = tmp_path / "repository"
+    (repository / ".git").mkdir(parents=True)
+    _fake_git(repository / "bin")
+    scan_root = repository / "packages" / "app"
+    scan_root.mkdir(parents=True)
+    trusted_git = _fake_git(tmp_path / "trusted")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(repository / "bin"), str(tmp_path / "trusted")]))
+
+    assert _same_file(find_git(scan_root), trusted_git)
+
+
+def test_find_git_only_widens_the_refusal_to_the_nearest_enclosing_repository(tmp_path, monkeypatch):
+    # A home directory that is itself a repository (dotfiles) must not make
+    # every git below it unusable when the scan root is its own repository.
+    home = tmp_path / "home"
+    (home / ".git").mkdir(parents=True)
+    home_git = _fake_git(home / "tools")
+    scan_root = home / "projects" / "app"
+    (scan_root / ".git").mkdir(parents=True)
+    monkeypatch.setenv("PATH", str(home / "tools"))
+
+    assert _same_file(find_git(scan_root), home_git)
+
+
+def test_find_git_compares_directories_by_identity_not_by_spelling(tmp_path, monkeypatch):
+    # On a case-insensitive file system the scan root can be spelled in
+    # another case on PATH; where case matters this path does not exist and
+    # the entry is simply skipped. Either way the root's git is not chosen.
+    root = tmp_path / "root"
+    _fake_git(root / "bin")
+    trusted_git = _fake_git(tmp_path / "trusted")
+    respelled = tmp_path / "ROOT" / "bin"
+    monkeypatch.setenv("PATH", os.pathsep.join([str(respelled), str(tmp_path / "trusted")]))
+
+    assert _same_file(find_git(root), trusted_git)
+
+
+def test_run_git_in_a_repository_forbids_fetching_and_every_transport(tmp_path, monkeypatch):
+    # Repository config can make git fetch a missing object on its own, and a
+    # fetch runs the programs that config names for the transport.
+    _fake_git(tmp_path / "trusted")
+    root = tmp_path / "root"
+    root.mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "trusted"))
+    monkeypatch.setenv("KEPT_FROM_THE_CALLER", "yes")
+    recorder = _RecordingRun()
+    monkeypatch.setattr(gitcmd.subprocess, "run", recorder)
+
+    run_git(root, ["ls-files", "-z"])
+
+    env = recorder.kwargs["env"]
+    assert env["GIT_NO_LAZY_FETCH"] == "1"
+    assert env["GIT_ALLOW_PROTOCOL"] == "none"
+    assert env["KEPT_FROM_THE_CALLER"] == "yes"
+    assert "GIT_NO_LAZY_FETCH" not in os.environ

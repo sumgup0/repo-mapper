@@ -32,18 +32,11 @@ def find_git(root: StrPath) -> str:
     to run a scan has the untrusted repository as the current directory.
     Relative and empty PATH entries also mean the current directory, so they
     are skipped. An absolute entry is the user's own setting and is honoured,
-    except inside the scan root: a tool that puts a directory of the scanned
-    repository on PATH (``node_modules/.bin``, an activated environment) must
+    except inside the scanned repository: a tool that puts one of its
+    directories on PATH (``node_modules/.bin``, an activated environment) must
     not hand the scan a git that the repository supplied.
     """
-    # A candidate is refused when its path touches the scan root at any step,
-    # because links hide that in three ways: a link inside the root that points
-    # at a program outside it resolves to an outside path, a link outside that
-    # points in is written as an outside path, and a path can enter the root
-    # through one link and leave it through another that the repository owns.
-    # So the path as written, its resolved form and every resolved ancestor are
-    # compared with both spellings of the root.
-    scan_roots = (Path(root).resolve(), Path(os.path.abspath(root)))
+    untrusted = _untrusted_directories(Path(root))
     for entry in os.environ.get("PATH", "").split(os.pathsep):
         if not entry or not os.path.isabs(entry):
             continue
@@ -53,14 +46,49 @@ def find_git(root: StrPath) -> str:
                 continue
             if os.name != "nt" and not os.access(candidate, os.X_OK):
                 continue
-            written = Path(os.path.abspath(candidate))
-            locations = (written, Path(candidate).resolve(), *(parent.resolve() for parent in written.parents))
+            # The path as written and the path it resolves to: a link inside
+            # the repository can point at a program outside it, and a link
+            # outside can lead in.
+            spellings = (Path(os.path.abspath(candidate)), Path(candidate).resolve())
+            if any(_passes_through(spelling, untrusted) for spelling in spellings):
+                continue
         except OSError:
-            continue
-        if any(location.is_relative_to(base) for location in locations for base in scan_roots):
             continue
         return candidate
     raise GitNotFoundError("git was not found on PATH outside the scanned directory")
+
+
+def _untrusted_directories(root: Path) -> list[os.stat_result]:
+    """The scan root and the repository that holds it, as directory identities.
+
+    Scanning a subdirectory does not make the rest of its repository trusted,
+    so the nearest directory at or above the root with a ``.git`` entry counts
+    too: that is the worktree git itself will treat as the repository. Only the
+    nearest one, so a home directory that is also a repository does not put
+    every git below it out of reach.
+    """
+    directories = [root]
+    resolved = root.resolve()
+    for directory in (resolved, *resolved.parents):
+        if (directory / ".git").exists():
+            directories.append(directory)
+            break
+    identities: list[os.stat_result] = []
+    for directory in directories:
+        try:
+            identities.append(os.stat(directory))
+        except OSError:
+            continue
+    return identities
+
+
+def _passes_through(path: Path, untrusted: Sequence[os.stat_result]) -> bool:
+    """Whether a directory above ``path`` is one of ``untrusted``.
+
+    Directories are compared by identity, not by spelling: a case-insensitive
+    file system, a link or a second mount gives one directory several names.
+    """
+    return any(os.path.samestat(os.stat(parent), known) for parent in path.parents for known in untrusted)
 
 
 def run_git(
@@ -75,7 +103,13 @@ def run_git(
     Raises GitNotFoundError, OSError and subprocess.TimeoutExpired unchanged.
     """
     git = find_git(root)
+    if not in_repo:
+        return subprocess.run([git, *args], capture_output=True, timeout=timeout)
     # Repository-local config can name a program for git to run: ls-files reads the
     # index and git 2.53 was observed running the core.fsmonitor command (2026-12-22).
-    repo_options = ["-c", "core.fsmonitor=false", "-C", str(root)] if in_repo else []
-    return subprocess.run([git, *repo_options, *args], capture_output=True, timeout=timeout)
+    # The same config can make git fetch a missing object by itself, and a fetch
+    # runs the programs configured for its transport, so fetching is switched off
+    # and no transport is allowed ("none" names no protocol).
+    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
+    argv = [git, "-c", "core.fsmonitor=false", "-C", str(root), *args]
+    return subprocess.run(argv, capture_output=True, timeout=timeout, env=env)
