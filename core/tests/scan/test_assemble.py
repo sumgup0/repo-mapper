@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import subprocess
 
+from repomapper.scan import assemble, stubs
 from repomapper.scan.assemble import _collapse_repeated_warnings, build_detail
+from repomapper.scan.inventory import NO_TRACKED_WARNING
 
 
 def _run_git(args, cwd):
@@ -307,3 +309,34 @@ def test_a_message_that_starts_with_a_huge_number_is_not_read_as_a_count():
         f"18 more files: {'9' * 5000} imports left out",
         *sorted(warnings)[:3],
     ]
+
+
+def test_what_the_inventory_left_out_is_reported_in_the_map_warnings(tmp_path, monkeypatch):
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    left_out = "2 path(s) left out of the scan: not a regular file inside the scanned directory"
+    monkeypatch.setattr(assemble, "list_files_checked", lambda root, plain_dir=False: (["a.py"], [left_out]))
+
+    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+
+    assert left_out in detail["warnings"]
+    assert [f["path"] for f in detail["files"]] == ["a.py"]
+
+
+def test_a_git_repository_with_nothing_tracked_says_so_in_the_map_warnings(tmp_path):
+    _run_git(["init", "-q"], tmp_path)
+    (tmp_path / "not_added_yet.py").write_text("x = 1\n", encoding="utf-8")
+
+    detail = build_detail(tmp_path, "HEAD")
+
+    assert detail["files"] == []
+    assert NO_TRACKED_WARNING in detail["warnings"]
+
+
+def test_stub_markers_past_the_per_file_limit_are_counted_in_the_map_warnings(tmp_path, monkeypatch):
+    monkeypatch.setattr(stubs, "_MAX_FINDINGS_PER_FILE", 3)
+    (tmp_path / "todo.py").write_text("# TODO\n" * 10, encoding="utf-8")
+
+    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+
+    assert len(detail["stubs"]) == 3
+    assert "todo.py: 7 stub marker(s) left out (more than 3 in one file)" in detail["warnings"]
