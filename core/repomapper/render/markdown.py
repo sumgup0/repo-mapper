@@ -81,7 +81,10 @@ _ITALIC_RE = re.compile(
 )
 _LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)]*)\)")
 
-# A target with no scheme (a path, "#anchor" or "?query") is allowed as well.
+# A target with no scheme (a path, "#anchor" or "?query") is allowed as well,
+# except one starting with two slashes or backslashes in any mix: a guide is
+# opened from disk, so "//host/x" resolves against file: to a UNC path, and one
+# click would make a Windows reader's machine connect to that host.
 _ALLOWED_URL_SCHEMES = frozenset({"http", "https", "mailto"})
 _URL_SCHEME_RE = re.compile(r"([a-z][a-z0-9+.\-]*):", re.IGNORECASE)
 # Browsers drop leading control characters and spaces, and tabs and newlines
@@ -107,7 +110,10 @@ def _escape_html(text: str) -> str:
 
 
 def _is_allowed_url(url: str) -> bool:
-    scheme = _URL_SCHEME_RE.match(_URL_IGNORED_CHARS_RE.sub("", url))
+    cleaned = _URL_IGNORED_CHARS_RE.sub("", url)
+    if len(cleaned) >= 2 and cleaned[0] in "/\\" and cleaned[1] in "/\\":
+        return False
+    scheme = _URL_SCHEME_RE.match(cleaned)
     return scheme is None or scheme.group(1).lower() in _ALLOWED_URL_SCHEMES
 
 
