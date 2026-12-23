@@ -29,6 +29,7 @@ reference.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -42,6 +43,7 @@ _CORE_DIR = Path(__file__).resolve().parent.parent
 if str(_CORE_DIR) not in sys.path:
     sys.path.insert(0, str(_CORE_DIR))
 
+from repomapper.artifacts import ArtifactError, refuse_link, write_text_artifact  # noqa: E402
 from repomapper.render.nav import assemble_html  # noqa: E402  (see sys.path setup above)
 from repomapper.scan.secrets import find_secrets  # noqa: E402
 
@@ -63,8 +65,11 @@ examples:
 
 
 def _default_out_path(guide_md_path: Path) -> Path:
-    """Default ``--out``: ``guide.html`` next to the input file."""
-    return guide_md_path.resolve().parent / "guide.html"
+    """Default ``--out``: ``guide.html`` next to the input file.
+
+    From the path as given, not ``resolve()``: a link must not move the output.
+    """
+    return Path(os.path.abspath(guide_md_path)).parent / "guide.html"
 
 
 def _build_argument_parser() -> argparse.ArgumentParser:
@@ -106,6 +111,12 @@ def main(argv: list[str] | None = None) -> int:
 
     guide_md_path: Path = args.guide_md_path
     out_path = args.out if args.out is not None else _default_out_path(guide_md_path)
+
+    try:
+        refuse_link(guide_md_path)
+    except ArtifactError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
     # "utf-8-sig" strips a leading BOM if present and behaves exactly like
     # "utf-8" otherwise. Without it, a BOM lands at the start of the first
@@ -151,14 +162,12 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     html = assemble_html(md, args.title, shell, mermaid_js, notices)
-    if not html.endswith("\n"):
-        html += "\n"
 
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    # open() rather than Path.write_text(newline=...): chosen when the floor was
-    # Python 3.9, which lacked that argument. Equivalent now, so left as is.
-    with open(out_path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(html)
+    try:
+        write_text_artifact(out_path, html)
+    except ArtifactError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
     return 0
 

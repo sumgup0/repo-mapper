@@ -14,6 +14,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "build_repo_map.py"
 
 
@@ -205,3 +207,74 @@ def test_missing_git_on_path_gives_an_error_message_not_a_traceback(tmp_path):
     # The directory IS a git repository; the message must not blame it.
     assert "does not look like a git repository" not in result.stderr
     assert "--plain-dir" in result.stderr
+
+
+# --- Scan roots that are not directories, unsafe output paths ---------------
+
+
+def _assert_one_error_line(result):
+    lines = result.stderr.strip().splitlines()
+    assert len(lines) == 1, f"stderr: {result.stderr}"
+    assert lines[0].startswith("error:")
+    assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize("kind", ["missing", "file"])
+@pytest.mark.parametrize("flags", [[], ["--plain-dir"], ["--dry-run"], ["--plain-dir", "--dry-run"]])
+def test_a_scan_root_that_is_not_a_directory_exits_one_and_writes_nothing(tmp_path, kind, flags):
+    work = tmp_path / "work"
+    work.mkdir()
+    root = tmp_path / "root"
+    if kind == "file":
+        root.write_text("x = 1\n", encoding="utf-8")
+
+    result = _run_cli([str(root), *flags], cwd=str(work))
+
+    assert result.returncode == 1
+    _assert_one_error_line(result)
+    assert "is not a directory" in result.stderr
+    assert result.stdout == ""
+    assert list(work.iterdir()) == []
+
+
+def test_out_naming_an_existing_directory_exits_one_with_one_error_line(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "a.py").write_text("x = 1\n", encoding="utf-8")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    result = _run_cli([str(root), "--plain-dir", "--out", str(out_dir)])
+
+    assert result.returncode == 1
+    _assert_one_error_line(result)
+
+
+@pytest.mark.parametrize("ref", ["release:1", "../../x", "a\\b", ".."])
+def test_default_out_path_keeps_an_unsafe_ref_inside_one_run_directory(tmp_path, ref):
+    root = tmp_path / "root"
+    root.mkdir()
+
+    result = _run_cli([str(root), "--plain-dir", "--dry-run", "--ref", ref], cwd=str(tmp_path))
+
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+    parts = Path(result.stdout.strip()).parts
+    assert len(parts) == 4, parts
+    assert parts[0] == "artifacts"
+    assert parts[1] == "repo-guide"
+    assert parts[3] == "repo-map.json"
+    assert parts[2] not in ("", ".", "..")
+    for character in ":/\\":
+        assert character not in parts[2]
+
+
+def test_an_unsafe_ref_is_still_recorded_in_the_map_exactly_as_given(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "a.py").write_text("x = 1\n", encoding="utf-8")
+    out_path = tmp_path / "repo-map.json"
+
+    result = _run_cli([str(root), "--plain-dir", "--ref", "release:1", "--out", str(out_path)])
+
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+    assert json.loads(out_path.read_bytes().decode("utf-8"))["git_ref"] == "release:1"

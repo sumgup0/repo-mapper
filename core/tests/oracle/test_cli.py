@@ -296,3 +296,41 @@ def test_report_flag_optional_defaults_somewhere_sensible(tmp_path):
     # reflects ok/not-ok correctly.
     result = _run_cli([str(guide_md), str(repo_map_path)])
     assert result.returncode == 0, f"stderr: {result.stderr}"
+
+
+# --- A report that cannot be written is a tooling error ----------------------
+
+
+def test_report_naming_an_existing_directory_exits_two_with_one_error_line(tmp_path):
+    repo_map_path = tmp_path / "repo-map.json"
+    _write_repo_map(repo_map_path)
+    guide_md = tmp_path / "guide.md"
+    guide_md.write_text("<!-- src: core/a.py -->\n", encoding="utf-8")
+    report_dir = tmp_path / "report"
+    report_dir.mkdir()
+
+    result = _run_cli([str(guide_md), str(repo_map_path), "--report", str(report_dir)])
+
+    assert result.returncode == 2
+    lines = result.stderr.strip().splitlines()
+    assert len(lines) == 1, f"stderr: {result.stderr}"
+    assert lines[0].startswith("error:")
+    assert "Traceback" not in result.stderr
+
+
+def test_unwritable_report_still_prints_the_findings_before_the_error(tmp_path):
+    repo_map_path = tmp_path / "repo-map.json"
+    _write_repo_map(repo_map_path)
+    guide_md = tmp_path / "guide.md"
+    guide_md.write_text("<!-- src: core/does_not_exist.py -->\nThe `SomeConcept` is prose.\n", encoding="utf-8")
+    report_dir = tmp_path / "report"
+    report_dir.mkdir()
+
+    result = _run_cli([str(guide_md), str(repo_map_path), "--report", str(report_dir)])
+
+    assert result.returncode == 2
+    assert "Traceback" not in result.stderr
+    lines = result.stderr.strip().splitlines()
+    assert lines[-1].startswith("error:")
+    assert result.stderr.index("core/does_not_exist.py") < result.stderr.index(lines[-1])
+    assert result.stderr.index("SomeConcept") < result.stderr.index(lines[-1])

@@ -10,6 +10,7 @@ exit codes, and the written file's content), not the Python API
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -283,3 +284,39 @@ def test_guide_that_only_discusses_secrets_still_renders(tmp_path):
 
     assert result.returncode == 0, f"stderr: {result.stderr}"
     assert (tmp_path / "guide.html").exists()
+
+
+# --- Output paths that cannot or must not be written ---------------------
+
+
+def test_out_naming_an_existing_directory_exits_one_with_one_error_line(tmp_path):
+    guide_md = tmp_path / "guide.md"
+    guide_md.write_text(_FIXTURE_MD, encoding="utf-8")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    result = _run_cli([str(guide_md), "--out", str(out_dir)])
+
+    assert result.returncode == 1
+    lines = result.stderr.strip().splitlines()
+    assert len(lines) == 1, f"stderr: {result.stderr}"
+    assert lines[0].startswith("error:")
+    assert "Traceback" not in result.stderr
+
+
+@pytest.mark.skipif(os.name != "nt", reason="junctions exist only on Windows")
+def test_an_output_directory_that_is_a_junction_below_the_current_directory_is_refused(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(work / "out"), str(target)], check=True, capture_output=True)
+    guide_md = work / "guide.md"
+    guide_md.write_text(_FIXTURE_MD, encoding="utf-8")
+
+    result = _run_cli(["guide.md", "--out", str(Path("out") / "guide.html")], cwd=str(work))
+
+    assert result.returncode == 1
+    assert "is a link" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert list(target.iterdir()) == []

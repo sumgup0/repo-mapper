@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import platform
+import re
 import subprocess
 import sys
 
@@ -39,7 +40,8 @@ _CORE_DIR = Path(__file__).resolve().parent.parent
 if str(_CORE_DIR) not in sys.path:
     sys.path.insert(0, str(_CORE_DIR))
 
-from repomapper.scan.assemble import build_map  # noqa: E402  (see sys.path setup above)
+from repomapper.artifacts import ArtifactError, write_text_artifact  # noqa: E402  (see sys.path setup above)
+from repomapper.scan.assemble import build_map  # noqa: E402
 from repomapper.scan.gitcmd import GitNotFoundError, run_git  # noqa: E402
 from repomapper.scan.imports_ts import LANGUAGES  # noqa: E402
 from repomapper.scan.inventory import GitInventoryError, GitUnavailableError  # noqa: E402
@@ -128,16 +130,27 @@ def _default_out_path(root: Path, ref: str) -> Path:
     """The default ``--out`` location: ``artifacts/repo-guide/<repo-name>-<ref>/repo-map.json``.
 
     ``<repo-name>`` is ``root``'s resolved directory name; ``<ref>`` is the
-    resolved ref exactly as ``_resolve_ref`` returned it (a full SHA by
-    default). Rooted under the *current working directory*'s
+    resolved ref from ``_resolve_ref`` (a full SHA by default). In both, every
+    character outside ``[A-Za-z0-9._-]`` becomes ``-`` for this directory name
+    only, so a ref such as ``release:1`` or ``../../x`` cannot fail on Windows or
+    leave ``artifacts/``; the map still records the ref as given. Rooted under
+    the *current working directory*'s
     ``artifacts/`` (matching the repo's own convention of an untracked,
     gitignored ``artifacts/`` directory for generated output -- see
     ``.gitignore``), not under the scanned repo itself, since the scanned
     repo may be read-only, unrelated to this tool, or simply not the place
     generated tool output should land.
     """
-    repo_name = Path(root).resolve().name
-    return Path("artifacts") / "repo-guide" / f"{repo_name}-{ref}" / "repo-map.json"
+    repo_name = _safe_name_part(Path(root).resolve().name)
+    return Path("artifacts") / "repo-guide" / f"{repo_name}-{_safe_name_part(ref)}" / "repo-map.json"
+
+
+_UNSAFE_NAME_CHARACTERS = re.compile(r"[^A-Za-z0-9._-]")
+
+
+def _safe_name_part(value: str) -> str:
+    cleaned = _UNSAFE_NAME_CHARACTERS.sub("-", value)
+    return "-" if cleaned in ("", ".", "..") else cleaned
 
 
 def _build_argument_parser() -> argparse.ArgumentParser:
@@ -217,6 +230,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     root = Path(args.repo)
+    # Checked before any git call: a missing root otherwise scans as an empty
+    # map and exits 0.
+    if not root.is_dir():
+        print(f"error: {root} is not a directory.", file=sys.stderr)
+        return 1
     ref = _resolve_ref(root, args.ref, plain_dir=args.plain_dir)
     out_path = args.out if args.out is not None else _default_out_path(root, ref)
 
@@ -287,14 +305,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {message}", file=sys.stderr)
         return 1
 
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(repo_map, indent=2, sort_keys=False)
-    if not text.endswith("\n"):
-        text += "\n"
-    # open() rather than Path.write_text(newline=...): chosen when the floor was
-    # Python 3.9, which lacked that argument. Equivalent now, so left as is.
-    with open(out_path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(text)
+    try:
+        write_text_artifact(out_path, json.dumps(repo_map, indent=2, sort_keys=False))
+    except ArtifactError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
     return 0
 
