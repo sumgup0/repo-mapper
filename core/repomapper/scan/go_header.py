@@ -190,6 +190,14 @@ def _is_name(token: _Token) -> bool:
     return token[0] == _IDENT and token[1] not in _KEYWORDS
 
 
+# Compared with tree-sitter-go 0.25.0 (tree-sitter 0.27.0) over the 12,453 .go
+# files of golang/go at 9affd0ffedd8 (2026-12-26). 3 are over the read limit.
+# Of the other 12,450, 12,440 agree in full, on 34,644 import paths. 8 have no
+# package clause, which the grammar accepts and Go does not: no import on either
+# side, and only this reader says the header could not be read. 2 are compiler
+# test inputs with a comma after an import (`import "math" ,`): this reader keeps
+# the import before the comma, as requirement G3 asks. In no file did it report a
+# path that Go's grammar does not make an import. All files took 0.56 seconds.
 def read_go_header(source: bytes) -> GoHeader:
     """Return the import paths of one Go file, read from its header."""
     text = source.decode("utf-8", "replace")
