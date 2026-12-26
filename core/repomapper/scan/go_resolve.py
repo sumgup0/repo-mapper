@@ -49,9 +49,9 @@ class GoContext(NamedTuple):
     package_dirs: frozenset[str]
     # Directory of each scanned go.mod to its GoMod, or None when unusable (G9).
     modules: Mapping[str, GoMod | None]
-    # Module paths of the usable scanned go.mod files, for rule 4.
+    # Module paths of the usable scanned go.mod files, for rule 5.
     module_paths: frozenset[str]
-    # The requires of each usable go.mod, by directory, as sets for rule 5.
+    # The requires of each usable go.mod, by directory, as sets for rule 6.
     requires: Mapping[str, frozenset[str]]
 
 
@@ -91,15 +91,15 @@ def _prefixes(specifier: str) -> list[str]:
 
 
 def _resolve_own(elements: list[str], module_path: str, module_dir: str, context: GoContext) -> GoTarget:
-    """Rule 2: the specifier names ``module_path`` or the path ``elements`` below it."""
+    """Rule 3: the specifier names ``module_path`` or the path ``elements`` below it.
+
+    Rule 2 has already refused an empty, ``.`` or ``..`` element, so the target
+    directory cannot lie outside the module.
+    """
     if module_path.split("/", 1)[0] in GO_STDLIB_TOP_LEVEL:
         # Go itself would take the standard library package, so the edge the
         # author meant cannot be told apart (AE8).
         return GoTarget(None, "unresolved", "low", "shadowed")
-    if any(element in ("", ".", "..") for element in elements):
-        # Go rejects these, and following them could name a directory outside
-        # the module.
-        return GoTarget(None, "unresolved", "high", "none")
     target = posixpath.join(module_dir, *elements) if elements else module_dir
     directory = target
     while directory != module_dir:
@@ -115,12 +115,27 @@ def _resolve_own(elements: list[str], module_path: str, module_dir: str, context
 def resolve_go_import(from_path: str, specifier: str, context: GoContext) -> GoTarget:
     """Where the import ``specifier`` written in ``from_path`` leads.
 
-    The rules apply in order and the first that decides wins. Prefixes are
-    looked up in sets, so the cost depends on the length of the specifier and
-    not on the number of modules.
+    The rules apply in order and the first that decides wins:
+
+    1. ``C``: cgo.
+    2. An empty, ``.`` or ``..`` element (a leading or trailing slash, ``//``,
+       a relative path): unresolved. Go refuses such a path, so it is no import
+       of the standard library or of a dependency, and a confident label on it
+       would be wrong. This rule is checked ahead of the requirements' own
+       order, which tested elements only below the module path.
+    3. The governing module's own path or a path below it (``_resolve_own``).
+    4. A standard library first element.
+    5. A prefix that is the module path of another scanned go.mod.
+    6. A prefix in the governing module's requires.
+    7. Otherwise unresolved.
+
+    Prefixes are looked up in sets, so the cost depends on the length of the
+    specifier and not on the number of modules.
     """
     if specifier == "C":
         return GoTarget(None, "external", "high", "cgo")
+    if any(element in ("", ".", "..") for element in specifier.split("/")):
+        return GoTarget(None, "unresolved", "high", "none")
     governing = governing_module(from_path, context)
     module_dir, module = governing if governing is not None else ("", None)
     module_path = module.module if module is not None else None

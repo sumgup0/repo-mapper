@@ -148,3 +148,27 @@ def test_governing_module_is_the_nearest_scanned_go_mod_at_or_above_the_file():
     assert governing_module(_FROM, _context([], {"": _ROOT})) == ("", _ROOT)
     assert governing_module("sub/a.go", _context(_AE7_FILES, _AE7_MODULES)) == ("sub", None)
     assert governing_module(_FROM, _context([], {})) is None
+
+
+@pytest.mark.parametrize(
+    "specifier",
+    ["github.com/x/y/", "github.com/x/y/../../z", "net/../x", "net//http", "/net/http", "./store", "../store", "."],
+)
+def test_an_import_path_with_an_empty_dot_or_dot_dot_element_is_unresolved_before_any_other_rule(specifier: str):
+    assert _resolve(specifier) == GoTarget(None, "unresolved", "high", "none")
+
+
+def test_a_go_mod_in_the_target_directory_itself_makes_it_another_module():
+    target = _resolve("example.com/m/tools", ["tools/t.go"], {"": _ROOT, "tools": GoMod("example.com/m/tools", ())})
+    assert target == GoTarget(None, "unresolved", "low", "other-module")
+
+
+def test_an_unusable_nested_go_mod_still_ends_the_own_module():
+    target = _resolve("example.com/m/sub/pkg", ["sub/pkg/p.go"], {"": _ROOT, "sub": None})
+    assert target == GoTarget(None, "unresolved", "low", "other-module")
+
+
+def test_a_file_of_a_nested_module_importing_the_root_module_sees_another_module():
+    context = _context(["svc/a.go", "internal/store/store.go"], {"": _ROOT, "svc": GoMod("example.com/svc", ())})
+    target = resolve_go_import("svc/a.go", "example.com/m/internal/store", context)
+    assert target == GoTarget(None, "unresolved", "low", "other-module")
