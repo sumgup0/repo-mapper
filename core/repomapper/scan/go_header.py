@@ -13,19 +13,22 @@ ruling is Q2 in docs/brainstorms/2026-12-26-go-import-edges-requirements.md.
 The grammar is Go's own for the header, so that only an import Go would accept
 is counted and nothing is taken after the first syntax error (G3)::
 
-    file  = "package" name ";" { "import" decl ";" } rest
+    file  = "package" pkg ";" { "import" decl ";" } rest
     decl  = spec | "(" { spec ";" } ")"       the ";" before ")" may be left out
     spec  = [ name | "." ] string
     name  = an identifier that is not a Go keyword ("_" is a name)
+    pkg   = a name other than "_"
 
 Tokens, after a leading byte order mark is dropped:
 
 - Blank: space, tab, CR, and a ``/* */`` comment with no line feed in it.
 - Line break: a line feed, and a ``/* */`` comment that holds one. A ``//``
   comment runs up to its line feed. An unclosed ``/*`` runs to the end.
-- An identifier (``_`` or a letter, then ``_``, letters and digits), a string
-  (``"..."`` on one line, a backslash skips the next character, or a raw
-  ```...```), ``(``, ``)``, ``.`` and ``;``. Anything else is unexpected.
+- An identifier (``_`` or a letter, then ``_``, letters and digits, where a
+  letter is a Unicode letter and a digit a Unicode decimal digit, category Nd,
+  as in Go), a string (``"..."`` on one line, a backslash skips the next
+  character, or a raw string between backticks), ``(``, ``)``, ``.`` and ``;``.
+  Anything else is unexpected.
 - As in the Go specification, a line break or the end of input after an
   identifier that is not a keyword, a string or ``)`` produces a ``;``. After a
   keyword such as ``import`` it does not, which is why ``import`` may end a line.
@@ -165,7 +168,9 @@ class _Lexer:
                         return token
             elif c == "_" or c.isalpha():
                 end = i + 1
-                while end < n and (text[end] == "_" or text[end].isalnum()):
+                # Go's letters are Unicode letters and "_", its digits only
+                # category Nd: str.isalnum() would also take signs such as U+00BD.
+                while end < n and (text[end] == "_" or text[end].isalpha() or text[end].isdecimal()):
                     end += 1
                 self.i = end
                 word = text[i:end]
@@ -210,7 +215,11 @@ def read_go_header(source: bytes) -> GoHeader:
     token = lexer.next()
     if token[0] == _END:
         return GoHeader([], 0, True)
-    if token != (_IDENT, "package", False) or not _is_name(lexer.next()) or lexer.next()[0] != _SEMI:
+    if token != (_IDENT, "package", False):
+        return GoHeader([], 0, False)
+    # Go refuses "package _", though "_" is a valid import alias.
+    package_name = lexer.next()
+    if not _is_name(package_name) or package_name[1] == "_" or lexer.next()[0] != _SEMI:
         return GoHeader([], 0, False)
 
     while True:

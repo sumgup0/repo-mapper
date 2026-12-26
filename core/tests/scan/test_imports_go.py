@@ -142,6 +142,47 @@ def test_a_go_file_keeps_at_most_the_per_file_limit_of_edges(tmp_path):
     detail = _detail(tmp_path, {"go.mod": _MOD, "a.go": f"package a\n\nimport (\n{specs})\n"})
     assert len(_go(detail)) == MAX_EDGES_PER_FILE
     assert edges_left_out_warning("a.go", 2) in detail["warnings"]
+    # The kept edges are the first in source order, not the first after sorting.
+    kept = {edge["raw_specifier"] for edge in _go(detail)}
+    assert "example.com/p0" in kept
+    assert f"example.com/p{MAX_EDGES_PER_FILE}" not in kept
+    assert f"example.com/p{MAX_EDGES_PER_FILE + 1}" not in kept
+
+
+def test_a_binary_go_file_gives_no_edge_and_is_reported_as_unreadable(tmp_path):
+    _write(tmp_path, {"go.mod": _MOD})
+    (tmp_path / "a.go").write_bytes(b'package a\n\nimport "fmt"\n\x00\n')
+    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    assert _go(detail) == []
+    assert "a.go: could not be read, go imports not extracted" in _warnings(detail)
+
+
+def test_a_binary_go_mod_is_unusable_and_its_imports_are_classified_but_not_resolved(tmp_path):
+    _write(tmp_path, {"a.go": 'package a\n\nimport (\n"fmt"\n"example.com/m/x"\n)\n'})
+    (tmp_path / "go.mod").write_bytes(b"module example.com/m\n\x00\n")
+    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    assert [(edge["raw_specifier"], edge["resolution"], edge["confidence"]) for edge in _go(detail)] == [
+        ("example.com/m/x", "unresolved", "high"),
+        ("fmt", "external", "high"),
+    ]
+    unusable = "go.mod: module path could not be read; go imports under it are classified but not resolved"
+    assert unusable in _warnings(detail)
+
+
+def test_the_go_mod_that_passes_the_per_scan_require_limit_is_the_later_one_in_sorted_order(tmp_path, monkeypatch):
+    monkeypatch.setattr("repomapper.scan.imports_go._MAX_REQUIRES_PER_SCAN", 3)
+    requires = "require example.com/d1 v1.0.0\nrequire example.com/d2 v1.0.0\n"
+    detail = _detail(
+        tmp_path,
+        {
+            "a/go.mod": f"module example.com/a\n\n{requires}",
+            "a/a.go": "package a\n",
+            "b/go.mod": f"module example.com/b\n\n{requires}",
+            "b/b.go": "package b\n",
+        },
+    )
+    unusable = [warning for warning in _warnings(detail) if "module path could not be read" in warning]
+    assert unusable == ["b/go.mod: module path could not be read; go imports under it are classified but not resolved"]
 
 
 def test_an_import_of_another_module_of_this_repository_is_unresolved_and_counted(tmp_path):

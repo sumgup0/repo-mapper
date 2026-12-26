@@ -456,7 +456,7 @@ does not change.
     the imports before that point are kept.
   - `<path>: N go import(s) left out because the specifier is not a plain path or name`
 - Pruning counts a Go edge under the first segment of its target directory, and
-  an edge to the root package under `.`.
+  an edge to a package at the scan root under `.`.
 
 ### The `"(external)"` sentinel
 

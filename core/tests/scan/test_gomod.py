@@ -39,6 +39,11 @@ def test_a_module_path_that_is_not_a_plain_specifier_is_dropped():
     assert parse_go_mod("module https://user:pw@example.com/m\n").module is None
 
 
+def test_a_module_path_that_is_not_plain_and_holds_no_comment_marker_is_dropped_by_the_plainness_check():
+    # No "//" in the path, so the comment cut leaves it whole and the plainness check alone must drop it.
+    assert parse_go_mod("module example.com/<m>\n").module is None
+
+
 def test_a_quoted_require_path_is_read_without_its_quotes():
     assert parse_go_mod('require "example.com/x" v1.0.0\n').requires == ("example.com/x",)
 

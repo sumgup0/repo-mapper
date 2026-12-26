@@ -217,8 +217,8 @@ def _collect_warnings(
       degraded/fallback path; absent otherwise).
     - ``edge_warnings``: the whole-invocation ``List[str]`` returned
       alongside the edges of ``extract_edges``, ``scan_typescript`` and
-      ``scan_go`` (syntax
-      errors on individual files, the once-per-call cross-language scope note).
+      ``scan_go`` (syntax errors on individual files, the once-per-call
+      cross-language scope note).
     - ``package_warnings``: the same shape from ``find_cargo_packages``, for
       dependencies that could not be confirmed as edges.
     - ``entrypoints.py`` has no warnings channel at all, so there is

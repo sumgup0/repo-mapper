@@ -97,6 +97,15 @@ def test_a_package_name_that_starts_with_a_digit():
     assert read_go_header(b'package 9\nimport "fmt"\n') == GoHeader([], 0, False)
 
 
+def test_a_package_name_of_a_lone_underscore_is_refused_as_go_refuses_it():
+    assert read_go_header(b'package _\nimport "fmt"\n') == GoHeader([], 0, False)
+
+
+def test_an_alias_holding_a_character_that_is_alphanumeric_but_not_a_go_identifier_character_stops_the_read():
+    # U+00BD is in category No: str.isalnum() accepts it, Go's identifier rule does not.
+    assert read_go_header('package x\nimport a\u00bd "m/p"\n'.encode()) == GoHeader([], 0, False)
+
+
 def test_an_alias_and_its_path_on_different_lines():
     assert read_go_header(b'package x\nimport a\n"m/p"\n') == GoHeader([], 0, False)
 
