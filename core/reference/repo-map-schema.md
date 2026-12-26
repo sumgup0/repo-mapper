@@ -22,7 +22,7 @@ Nine required top-level fields.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | string | Version of the schema this map was produced against, e.g. `"1.3"`. Version 1.1 added `detail.packages`; older maps lack that key. Version 1.2 made each `modules[]` entry `{name, file_count}` instead of `{name, files}`. Version 1.3 added `detail.exports`. |
+| `schema_version` | string | Version of the schema this map was produced against, e.g. `"1.4"`. Version 1.1 added `detail.packages`; older maps lack that key. Version 1.2 made each `modules[]` entry `{name, file_count}` instead of `{name, files}`. Version 1.3 added `detail.exports`. Version 1.4 lets an `import_edges[]` `to_path` name a directory, for Go. |
 | `repo_root` | string | Absolute, resolved path to the scanned repository root. It can include a user name: do not copy it into a guide, and remove it before sharing the map. |
 | `git_ref` | string | The ref this scan represents. A label only: the scan reads the files on disk, whatever `--ref` says - **see the caveat below.** |
 | `generated_at` | string | ISO-8601 UTC timestamp stamped at scan time. |
@@ -232,7 +232,7 @@ name.
 
 ### `import_edges[]`
 
-The resolved import graph for Python, and for TypeScript and JavaScript when the optional parser
+The resolved import graph for Python and Go, and for TypeScript and JavaScript when the optional parser
 ran, plus external, third-party, and unresolved edges. `lang` says which. Shape depends on `truncation_applied`.
 
 In the full shape:
@@ -247,9 +247,9 @@ much is known, and the distinction is the point:
 
 | Value | Meaning |
 |---|---|
-| `resolved` | A real file in the scanned set. `to_path` is non-null. |
-| `external` | A module of the language's own runtime: Python's stdlib, or a Node built-in. |
-| `third_party` | Not in the scanned set, but its top-level name matches a dependency this repository declares in its own manifests of that language. Ordinary and expected. |
+| `resolved` | A real file in the scanned set, or for a Go edge the package directory, `.` for the scan root. `to_path` is non-null. |
+| `external` | A module of the language's own runtime: Python's stdlib, a Node built-in, or Go's standard library and cgo's `C`. |
+| `third_party` | Not in the scanned set, but its top-level name matches a dependency this repository declares in its own manifests of that language; for Go, the path is or lies below a `require` path of the `go.mod` that governs the file. Ordinary and expected. |
 | `unresolved` | Nothing accounts for it. **This is the one that deserves a reader's attention** - report it as such. |
 
 A declared dependency whose import name differs from its distribution name
@@ -263,7 +263,8 @@ asserting the link yourself - if you name it, name it as your own inference.
 normal, expected value - it means `resolution` is anything other than
 `resolved`, i.e. the target is not a file in the scanned set. It is not missing
 data and not a quality problem. A consumer walking this array must treat `null`
-as "no target file", never as invalid.
+as "no target file", never as invalid. A non-null `to_path` is a file, or for a
+Go edge the package directory, `.` for the scan root.
 
 **Language coverage.** Read it from the map, not from memory:
 
@@ -271,6 +272,7 @@ as "no target file", never as invalid.
 - **TypeScript (`.ts`, `.tsx`):** only when `tool_versions` has `tree_sitter`.
   Otherwise `warnings[]` says that TypeScript imports were not extracted, and why.
 - **JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`):** the same, with the same parser.
+- **Go:** always, from the file header. No optional parser, on every platform.
 - **Everything else:** never. `warnings[]` carries one
   run-level entry.
 
@@ -283,7 +285,7 @@ warning names it and counts the rest (`<path>: N imports left out, over the limi
 of 5000 per file`). No real file measured came close: the most was 1,283, over
 about 15,600 files (2026-12-17). The limit exists because one hostile 2 MB file
 can hold 200,000 imports. Python keeps module-level imports first, in source
-order; TypeScript and JavaScript keep them in source order.
+order; TypeScript, JavaScript and Go keep them in source order.
 
 **What a JavaScript edge can and cannot say.** The rules for TypeScript below
 apply, except that a JavaScript file is resolved as Node would run it:
@@ -401,6 +403,50 @@ apply, except that a JavaScript file is resolved as Node would run it:
 - Pruning reduces all of this to counts between top-level directories, which for a
   large TypeScript repository usually says nothing. Scan again with a higher
   `--max-tokens` to keep the edges.
+
+**What a Go edge can and cannot say.** Imports are read from the file's header
+only, by Go's own grammar: the import declarations between the `package` clause
+and the first other declaration. No optional parser is used, so `tool_versions`
+does not change.
+
+- A `resolved` edge leads to the package directory the import names, never to a
+  file: an import does not say which file of the package is used. That directory
+  holds at least one scanned `.go` file that is not a `_test.go` file, and the
+  root package is `.`. A `resolved` Go edge is always `high`.
+- An import resolves only within the module of the nearest `go.mod` at or above
+  the file. An import of another module's package, even one in this repository,
+  is counted, not drawn. `go.work` and `replace` are not followed.
+- Build constraints are not evaluated, so the edges are the union over every
+  build: a file for one platform keeps its imports beside the others. Imports in
+  `_test.go` files are edges too.
+- A `vendor` directory is not scanned, so a vendored package is `third_party`
+  when `go.mod` requires it, and never `resolved`.
+- `external` is a path whose first element is a top-level name of Go's standard
+  library, from a dated list, or cgo's `C`. `third_party` is a path equal to or
+  below a `require` path of the `go.mod` that governs the file.
+- A path with an empty, `.` or `..` element, such as a trailing slash or `./x`,
+  is `unresolved` with `high` confidence, whatever it names: Go refuses it.
+- `unresolved` with `low` confidence is a known limit, not the alarming kind. It
+  is one of two cases: the path names a package of another module of this
+  repository, or the governing module's own path starts with a standard-library
+  name, so Go would take the standard library package and the scan cannot tell
+  which was meant. A warning covers each.
+- `unresolved` with `high` confidence otherwise means this scan found nothing
+  that accounts for the import, as for TypeScript.
+- Warnings, with `<path>` and `N` where the scan writes a value:
+  - `<path>: module path could not be read; go imports under it are classified but not resolved`:
+    a `go.mod` that cannot be read, has no module path, or holds more
+    `require` paths than the scan keeps. Files below it belong to no module the scan can read.
+  - `N go file(s) have no go.mod above them; their imports are classified but not resolved`
+  - `go imports left unresolved: N naming another module of this repository`
+  - `<path>: module path starts with a standard-library name; imports of its own packages are left unresolved`,
+    naming the `go.mod`.
+  - `<path>: could not be read, go imports not extracted`
+  - `<path>: go import section could not be read to its end, imports after that point were left out`:
+    the imports before that point are kept.
+  - `<path>: N go import(s) left out because the specifier is not a plain path or name`
+- Pruning counts a Go edge under the first segment of its target directory, and
+  an edge to the root package under `.`.
 
 ### The `"(external)"` sentinel
 

@@ -117,7 +117,7 @@ scan can establish by itself, and so how much of the guide it can back up.
 | TypeScript (`.ts`, `.tsx`) | With an [optional parser](#optional-typescript-and-javascript-imports); not on macOS | `package.json` | `package.json` `bin` and `start` |
 | JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`) | With the same optional parser; not on macOS | `package.json` | `package.json` `bin` and `start`, `index.js` |
 | Rust | Between Cargo packages, not between files | `Cargo.toml` | Cargo binaries |
-| Go | No | `go.mod` | No |
+| Go | Yes, from each file to the package directory it imports, within one module | `go.mod` | No |
 | Java | No | `pom.xml`, not Gradle | No |
 | C, C++, C#, Kotlin, PHP, Ruby, Shell, Swift | No | No | No |
 
@@ -135,6 +135,7 @@ When the scan cannot establish something, the guide says so instead of guessing.
 - A large repository is scanned in full, but the scan result is shortened to fit a
   size limit (`--max-tokens`), and says what was dropped.
 - Imports built at run time and wiring done by a framework are not traced.
+- Imports between two Go modules of one repository are counted, not followed.
 
 ## Privacy and secrets
 
