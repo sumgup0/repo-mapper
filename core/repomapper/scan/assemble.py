@@ -55,6 +55,7 @@ from typing import Any, Union
 from .cargo import find_cargo_packages, read_manifests
 from .entrypoints import find_entrypoints
 from .fsutil import count_lines, is_binary
+from .imports_go import scan_go
 from .imports_py import build_module_map, extract_edges
 from .imports_ts import scan_typescript
 from .inventory import DEFAULT_IGNORES, list_files_checked
@@ -215,7 +216,8 @@ def _collect_warnings(
       ``manifests.parse_manifest`` (present only on manifests that hit a
       degraded/fallback path; absent otherwise).
     - ``edge_warnings``: the whole-invocation ``List[str]`` returned
-      alongside ``extract_edges``'s and ``scan_typescript``'s edges (syntax
+      alongside the edges of ``extract_edges``, ``scan_typescript`` and
+      ``scan_go`` (syntax
       errors on individual files, the once-per-call cross-language scope note).
     - ``package_warnings``: the same shape from ``find_cargo_packages``, for
       dependencies that could not be confirmed as edges.
@@ -303,6 +305,7 @@ def build_detail(
     ``list_files`` -> ``language_stats`` -> ``find_manifests`` +
     ``parse_manifest`` per manifest -> ``find_entrypoints`` ->
     ``detect_test_layout`` -> ``build_module_map`` + ``extract_edges`` ->
+    ``scan_typescript`` -> ``scan_go`` ->
     ``find_cargo_packages`` -> ``find_stubs`` ->
     ``scan_and_redact_repo_text``. See the module
     docstring for the two shape-reconciliation jobs this function performs
@@ -373,7 +376,10 @@ def build_detail(
     # It is already parsed above, so this costs nothing extra.
     python_edges, edge_warnings = extract_edges(root_path, files, module_map, manifests)
     ts_edges, ts_warnings, exports = scan_typescript(root_path, files, ts_accelerator, ts_unavailable)
-    import_edges = sorted([*python_edges, *ts_edges], key=lambda edge: (edge["from_path"], edge["raw_specifier"]))
+    go_edges, go_warnings = scan_go(root_path, files)
+    import_edges = sorted(
+        [*python_edges, *ts_edges, *go_edges], key=lambda edge: (edge["from_path"], edge["raw_specifier"])
+    )
 
     packages, package_warnings = find_cargo_packages(read_manifests(root_path, files))
 
@@ -412,7 +418,10 @@ def build_detail(
         )
 
     warnings = _collect_warnings(
-        manifests, [*inventory_warnings, *edge_warnings, *ts_warnings, *stub_warnings], package_warnings, files
+        manifests,
+        [*inventory_warnings, *edge_warnings, *ts_warnings, *go_warnings, *stub_warnings],
+        package_warnings,
+        files,
     )
 
     return {
@@ -619,7 +628,15 @@ def _collapse_edges_to_module_counts(detail: dict[str, Any]) -> dict[str, Any]:
     counts: dict[tuple, int] = {}
     for edge in detail["import_edges"]:
         from_module = _module_name_for(edge["from_path"])
-        to_module = _module_name_for(edge["to_path"]) if edge["to_path"] is not None else "(external)"
+        if edge["to_path"] is None:
+            to_module = "(external)"
+        elif edge["lang"] == "go":
+            # A Go to_path is a package directory, not a file (G22): "store" is
+            # the module "store", where _module_name_for would read it as a file
+            # at the root. The root package is ".", which this also keeps.
+            to_module = edge["to_path"].split("/", 1)[0]
+        else:
+            to_module = _module_name_for(edge["to_path"])
         key = (from_module, to_module)
         counts[key] = counts.get(key, 0) + 1
     collapsed = [

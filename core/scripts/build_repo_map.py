@@ -48,7 +48,7 @@ from repomapper.scan.inventory import GitInventoryError, GitUnavailableError  # 
 from repomapper.scan.ts_accelerator import detect_ts_accelerator  # noqa: E402
 from repomapper.scan.validate import validate  # noqa: E402
 
-SCHEMA_VERSION = "1.3"
+SCHEMA_VERSION = "1.4"
 DEFAULT_MAX_TOKENS = 120_000
 _PLACEHOLDER_REF = "HEAD"
 
