@@ -249,7 +249,7 @@ much is known, and the distinction is the point:
 |---|---|
 | `resolved` | A real file in the scanned set, or for a Go edge the package directory, `.` for the scan root. `to_path` is non-null. |
 | `external` | A module of the language's own runtime: Python's stdlib, a Node built-in, or Go's standard library and cgo's `C`. |
-| `third_party` | Not in the scanned set, but its top-level name matches a dependency this repository declares in its own manifests of that language; for Go, the path is or lies below a `require` path of the `go.mod` that governs the file. Ordinary and expected. |
+| `third_party` | Not in the scanned set, but its top-level name matches a dependency this repository declares in its own manifests of that language (for Go: the path is or lies below a `require` path of the governing `go.mod`). Ordinary and expected. |
 | `unresolved` | Nothing accounts for it. **This is the one that deserves a reader's attention** - report it as such. |
 
 A declared dependency whose import name differs from its distribution name
@@ -261,9 +261,9 @@ asserting the link yourself - if you name it, name it as your own inference.
 
 **`to_path` nullability.** `to_path` is `string` **or `null`**, and `null` is a
 normal, expected value - it means `resolution` is anything other than
-`resolved`, i.e. the target is not a file in the scanned set. It is not missing
-data and not a quality problem. A consumer walking this array must treat `null`
-as "no target file", never as invalid. A non-null `to_path` is a file, or for a
+`resolved`, i.e. the target is not a file (for Go, a package directory) in the
+scanned set. It is not missing data and not a quality problem. A consumer walking
+this array must treat `null` as "no target", never as invalid. A non-null `to_path` is a file, or for a
 Go edge the package directory, `.` for the scan root.
 
 **Language coverage.** Read it from the map, not from memory:
@@ -411,11 +411,16 @@ does not change.
 
 - A `resolved` edge leads to the package directory the import names, never to a
   file: an import does not say which file of the package is used. That directory
-  holds at least one scanned `.go` file that is not a `_test.go` file, and the
-  root package is `.`. A `resolved` Go edge is always `high`.
+  holds at least one scanned `.go` file that is not a `_test.go` file, and a
+  package at the scan root is `.`. A `resolved` Go edge is always `high`.
 - An import resolves only within the module of the nearest `go.mod` at or above
-  the file. An import of another module's package, even one in this repository,
-  is counted, not drawn. `go.work` and `replace` are not followed.
+  the file. `go.work` and `replace` are not followed. An import of a package of
+  another module of this repository is `unresolved` with `low` confidence and
+  counted in a warning, not drawn, when both `go.mod` files could be read. When
+  the other module's `go.mod` could not be read, its module path is unknown, so
+  the import is classified like any other path - often `third_party`, because
+  such modules are usually required - and that `go.mod` has its own warning.
+  Read that warning before calling a `third_party` Go edge an outside dependency.
 - Build constraints are not evaluated, so the edges are the union over every
   build: a file for one platform keeps its imports beside the others. Imports in
   `_test.go` files are edges too.
@@ -428,11 +433,16 @@ does not change.
   is `unresolved` with `high` confidence, whatever it names: Go refuses it.
 - `unresolved` with `low` confidence is a known limit, not the alarming kind. It
   is one of two cases: the path names a package of another module of this
-  repository, or the governing module's own path starts with a standard-library
+  repository, under the condition above, or the governing module's own path starts with a standard-library
   name, so Go would take the standard library package and the scan cannot tell
   which was meant. A warning covers each.
 - `unresolved` with `high` confidence otherwise means this scan found nothing
-  that accounts for the import, as for TypeScript.
+  that accounts for the import, as for TypeScript. That includes every import
+  outside the standard library and cgo's `C` in a file that no readable `go.mod` governs; the
+  two module warnings below say when that is the case.
+- Go files under a `testdata` directory are read like any other, so a fixture's
+  imports that resolve only under a test harness can show as `unresolved` with
+  `high` confidence.
 - Warnings, with `<path>` and `N` where the scan writes a value:
   - `<path>: module path could not be read; go imports under it are classified but not resolved`:
     a `go.mod` that cannot be read, has no module path, or holds more

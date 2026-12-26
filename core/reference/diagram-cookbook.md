@@ -198,7 +198,7 @@ footnote.
 
 A Go edge leads to a package directory, not a file, so draw it between package
 directories: from the directory of `from_path` to `to_path`, each node labeled
-with the directory path, and the root package labeled `.`. A directory label is
+with the directory path, and a package at the scan root labeled `.`. A directory label is
 accepted for a diagram node (rule 7 above), never for a citation.
 
 In a pruned map (`truncation_applied: true`) the edges are module pairs with no
