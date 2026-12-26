@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Union
 
 from .fsutil import MAX_READ_BYTES, is_binary
+from .gomod import parse_go_mod
 from .npm import load_json
 from .plain_text import is_plain_label, redacted_text
 
@@ -137,41 +138,13 @@ def _parse_requirements_txt(text: str, relpath: str) -> dict[str, Any]:
     }
 
 
-# A directive that opens a block, such as "require (" or "replace(". Matched
-# against one comment-stripped line, so it cannot run across the file.
-_GO_BLOCK_OPENER_RE = re.compile(r"^([A-Za-z]+)\s*\($")
-
-
 def _parse_go_mod(text: str, relpath: str) -> dict[str, Any]:
-    # Read line by line, as the go.mod grammar is: a file can hold any number
-    # of require blocks (go mod tidy writes direct and indirect ones apart),
-    # and lines inside replace or exclude blocks also look like
-    # "module version" but are not dependencies.
-    modules: list[str] = []
-    block: str | None = None
-    for raw_line in text.splitlines():
-        line = raw_line.split("//", 1)[0].strip()
-        if not line:
-            continue
-        if block is not None:
-            if line.startswith(")"):
-                block = None
-            elif block == "require":
-                fields = line.split()
-                if len(fields) >= 2:
-                    modules.append(fields[0])
-            continue
-        opener = _GO_BLOCK_OPENER_RE.match(line)
-        if opener:
-            block = opener.group(1)
-            continue
-        fields = line.split()
-        if fields[0] == "require" and len(fields) >= 3:
-            modules.append(fields[1])
+    # gomod.py is the one place that parses go.mod; its requires are already
+    # sorted and unique.
     return {
         "path": relpath,
         "ecosystem": "go",
-        "declared_dependencies": sorted(set(modules)),
+        "declared_dependencies": list(parse_go_mod(text).requires),
         "scripts": {},
     }
 
