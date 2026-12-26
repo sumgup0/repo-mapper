@@ -42,9 +42,9 @@ def test_byte_order_mark_and_crlf_change_nothing():
     assert read_go_header(source) == GoHeader(_PATHS, 0, True)
 
 
-def test_nothing_but_blank_space_and_comments():
-    for source in (b"", b"\n\n", b"// note\n/* x */\n"):
-        assert read_go_header(source) == GoHeader([], 0, True)
+@pytest.mark.parametrize("source", [b"", b"\n\n", b"// note\n/* x */\n"])
+def test_nothing_but_blank_space_and_comments(source):
+    assert read_go_header(source) == GoHeader([], 0, True)
 
 
 def test_no_package_clause():
@@ -85,6 +85,67 @@ def test_the_same_path_twice_gives_it_twice():
     assert read_go_header(source) == GoHeader(["m/p", "m/p"], 0, True)
 
 
+def test_a_semicolon_after_the_import_keyword():
+    assert read_go_header(b'package x\nimport ;\nvar "m/p"\n') == GoHeader([], 0, False)
+
+
+def test_an_alias_that_starts_with_a_digit():
+    assert read_go_header(b'package x\nimport 7 "m/p"\n') == GoHeader([], 0, False)
+
+
+def test_a_package_name_that_starts_with_a_digit():
+    assert read_go_header(b'package 9\nimport "fmt"\n') == GoHeader([], 0, False)
+
+
+def test_an_alias_and_its_path_on_different_lines():
+    assert read_go_header(b'package x\nimport a\n"m/p"\n') == GoHeader([], 0, False)
+
+
+def test_a_keyword_as_an_alias():
+    assert read_go_header(b'package x\nimport var "m/p"\n') == GoHeader([], 0, False)
+
+
+def test_no_semicolon_after_the_package_clause():
+    assert read_go_header(b'package x import "fmt"\n') == GoHeader([], 0, False)
+
+
+def test_two_specs_on_one_line_of_a_group_without_a_semicolon():
+    assert read_go_header(b'package x\nimport (\n"a" "b"\n)\n') == GoHeader(["a"], 0, False)
+
+
+def test_a_comma_after_a_spec_in_a_group_keeps_the_spec():
+    assert read_go_header(b'package main\nimport (\n\t"io",\n\t"os"\n)\n') == GoHeader(["io"], 0, False)
+
+
+def test_a_comma_after_a_single_import_keeps_it():
+    assert read_go_header(b'package p\nimport "math" ,\n') == GoHeader(["math"], 0, False)
+
+
+def test_an_import_with_no_path_stops_the_read():
+    assert read_go_header(b'package p\n\nimport ; // x\nimport "fmt"\n') == GoHeader([], 0, False)
+
+
+def test_a_block_comment_across_lines_is_a_line_break():
+    assert read_go_header(b'package x /*\n*/ import "fmt"\n') == GoHeader(["fmt"], 0, True)
+
+
+def test_everything_on_one_line_with_semicolons():
+    assert read_go_header(b'package x; import "fmt"; import "os"\n') == GoHeader(["fmt", "os"], 0, True)
+
+
+def test_a_line_break_after_the_import_keyword_and_inside_a_group():
+    source = b'package x\nimport\n"fmt"\nimport (\n\n"os"\n\n)\n'
+    assert read_go_header(source) == GoHeader(["fmt", "os"], 0, True)
+
+
+def test_a_group_closed_on_the_line_of_its_last_spec():
+    assert read_go_header(b'package x\nimport ("fmt"; "os")\n') == GoHeader(["fmt", "os"], 0, True)
+
+
+def test_the_last_line_has_no_line_feed():
+    assert read_go_header(b'package x\nimport "fmt"') == GoHeader(["fmt"], 0, True)
+
+
 _HOSTILE = {
     "open comments": b"/*" * 1_000_000,
     "quotes": b'"' * 2_000_000,
@@ -97,8 +158,12 @@ _HOSTILE = {
 
 
 @pytest.mark.parametrize("source", list(_HOSTILE.values()), ids=list(_HOSTILE))
-def test_hostile_input_returns_a_header_without_raising_in_under_five_seconds(source):
+def test_hostile_input_returns_a_header_without_raising_in_under_thirty_seconds(source):
     started = time.perf_counter()
     header = read_go_header(source)
     assert isinstance(header, GoHeader)
-    assert time.perf_counter() - started < 5
+    # The bound is there to catch growth faster than linear, which on 2 MB
+    # would take minutes, not to time the reader. Measured 2026-12-26: the
+    # slowest case took 2.35 s on a desktop, about 2.07 s of it inside
+    # is_plain_specifier, and CI runners are often 2 to 3 times slower.
+    assert time.perf_counter() - started < 30

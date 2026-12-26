@@ -10,14 +10,25 @@ any statement, and finding them means telling strings, template literals,
 regular expressions and JSX apart, which only a real parser does. The owner's
 ruling is Q2 in docs/brainstorms/2026-12-26-go-import-edges-requirements.md.
 
-The grammar read, and nothing more::
+The grammar is Go's own for the header, so that only an import Go would accept
+is counted and nothing is taken after the first syntax error (G3)::
 
-    file    = [BOM] skip "package" skip identifier { skip import } skip rest
-    import  = "import" skip ( spec | "(" { skip spec } skip ")" )
-    spec    = [ identifier | "." ] skip string
-    string  = '"' ... '"' on one line, a backslash skips the next character
-            | "`" ... "`"
-    skip    = spaces, tabs, CR, LF, ";", "//" to end of line, "/*" to "*/"
+    file  = "package" name ";" { "import" decl ";" } rest
+    decl  = spec | "(" { spec ";" } ")"       the ";" before ")" may be left out
+    spec  = [ name | "." ] string
+    name  = an identifier that is not a Go keyword ("_" is a name)
+
+Tokens, after a leading byte order mark is dropped:
+
+- Blank: space, tab, CR, and a ``/* */`` comment with no line feed in it.
+- Line break: a line feed, and a ``/* */`` comment that holds one. A ``//``
+  comment runs up to its line feed. An unclosed ``/*`` runs to the end.
+- An identifier (``_`` or a letter, then ``_``, letters and digits), a string
+  (``"..."`` on one line, a backslash skips the next character, or a raw
+  ```...```), ``(``, ``)``, ``.`` and ``;``. Anything else is unexpected.
+- As in the Go specification, a line break or the end of input after an
+  identifier that is not a keyword, a string or ``)`` produces a ``;``. After a
+  keyword such as ``import`` it does not, which is why ``import`` may end a line.
 
 The source is untrusted, so the read is one forward pass that jumps to the end
 of a comment or string with ``str.find``: no recursion, and no regular
@@ -30,38 +41,53 @@ from typing import NamedTuple
 
 from .plain_text import is_plain_specifier
 
-_BLANK = frozenset(" \t\r\n;")
+# Go's 25 keywords.
+_KEYWORDS = frozenset(
+    {
+        "break",
+        "case",
+        "chan",
+        "const",
+        "continue",
+        "default",
+        "defer",
+        "else",
+        "fallthrough",
+        "for",
+        "func",
+        "go",
+        "goto",
+        "if",
+        "import",
+        "interface",
+        "map",
+        "package",
+        "range",
+        "return",
+        "select",
+        "struct",
+        "switch",
+        "type",
+        "var",
+    }
+)
+
+# Token kinds. A token is (kind, text, has_backslash); text is the identifier or
+# the string's contents, and has_backslash is only ever True for a string.
+_IDENT = "identifier"
+_STRING = "string"
+_SEMI = ";"
+_END = "end"
+_UNEXPECTED = "unexpected"
+_PUNCTUATION = frozenset("().;")
+
+_Token = tuple[str, str, bool]
 
 
 class GoHeader(NamedTuple):
     specifiers: list[str]  # plain import paths, in source order
     left_out: int  # import specs not recorded (G4)
     complete: bool  # False when the import section could not be read to its end
-
-
-def _skip(text: str, i: int) -> int:
-    """Return the position of the next token at or after ``i``, or ``len(text)``.
-    A block comment that is never closed runs to the end of the input."""
-    n = len(text)
-    while i < n:
-        if text[i] in _BLANK:
-            i += 1
-        elif text.startswith("//", i):
-            end = text.find("\n", i + 2)
-            i = n if end < 0 else end + 1
-        elif text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            i = n if end < 0 else end + 2
-        else:
-            break
-    return i
-
-
-def _identifier_end(text: str, i: int) -> int:
-    n = len(text)
-    while i < n and (text[i].isalnum() or text[i] == "_"):
-        i += 1
-    return i
 
 
 def _string(text: str, i: int) -> tuple[str, bool, int] | None:
@@ -74,8 +100,6 @@ def _string(text: str, i: int) -> tuple[str, bool, int] | None:
             return None
         value = text[i + 1 : end]
         return value, "\\" in value, end + 1
-    if not text.startswith('"', i):
-        return None
     # The closing quote only ever moves forward, and each backslash moves the
     # search start past the character it escapes, so the whole string is
     # scanned a bounded number of times however many escapes it holds.
@@ -96,56 +120,120 @@ def _string(text: str, i: int) -> tuple[str, bool, int] | None:
     return text[start:close], has_backslash, close + 1
 
 
+class _Lexer:
+    """Go's tokens for the header, with automatic semicolons. After an
+    unexpected token the reader stops, so the lexer need not recover."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.i = 0
+        # Whether a line break or the end of input now produces a ";".
+        self.semicolon_due = False
+
+    def _automatic_semicolon(self) -> _Token | None:
+        if self.semicolon_due:
+            self.semicolon_due = False
+            return (_SEMI, ";", False)
+        return None
+
+    def next(self) -> _Token:
+        text, n = self.text, len(self.text)
+        while True:
+            i = self.i
+            if i >= n:
+                return self._automatic_semicolon() or (_END, "", False)
+            c = text[i]
+            if c in " \t\r":
+                self.i = i + 1
+            elif c == "\n":
+                self.i = i + 1
+                token = self._automatic_semicolon()
+                if token:
+                    return token
+            elif text.startswith("//", i):
+                end = text.find("\n", i + 2)
+                self.i = n if end < 0 else end
+            elif text.startswith("/*", i):
+                end = text.find("*/", i + 2)
+                if end < 0:
+                    self.i = n
+                    continue
+                self.i = end + 2
+                if text.find("\n", i + 2, end) >= 0:
+                    token = self._automatic_semicolon()
+                    if token:
+                        return token
+            elif c == "_" or c.isalpha():
+                end = i + 1
+                while end < n and (text[end] == "_" or text[end].isalnum()):
+                    end += 1
+                self.i = end
+                word = text[i:end]
+                self.semicolon_due = word not in _KEYWORDS
+                return (_IDENT, word, False)
+            elif c in '"`':
+                read = _string(text, i)
+                if read is None:
+                    return (_UNEXPECTED, c, False)
+                value, has_backslash, self.i = read
+                self.semicolon_due = True
+                return (_STRING, value, has_backslash)
+            elif c in _PUNCTUATION:
+                self.i = i + 1
+                self.semicolon_due = c == ")"
+                return (c, c, False)
+            else:
+                return (_UNEXPECTED, c, False)
+
+
+def _is_name(token: _Token) -> bool:
+    return token[0] == _IDENT and token[1] not in _KEYWORDS
+
+
 def read_go_header(source: bytes) -> GoHeader:
     """Return the import paths of one Go file, read from its header."""
     text = source.decode("utf-8", "replace")
     if text.startswith("\ufeff"):
         text = text[1:]
-    n = len(text)
+    lexer = _Lexer(text)
     specifiers: list[str] = []
     left_out = 0
 
-    i = _skip(text, 0)
-    if i >= n:
+    token = lexer.next()
+    if token[0] == _END:
         return GoHeader([], 0, True)
-    end = _identifier_end(text, i)
-    if text[i:end] != "package":
+    if token != (_IDENT, "package", False) or not _is_name(lexer.next()) or lexer.next()[0] != _SEMI:
         return GoHeader([], 0, False)
-    i = _skip(text, end)
-    end = _identifier_end(text, i)
-    if end == i:
-        return GoHeader([], 0, False)
-    i = end
 
     while True:
-        i = _skip(text, i)
-        end = _identifier_end(text, i)
-        if text[i:end] != "import":
+        token = lexer.next()
+        if token != (_IDENT, "import", False):
             return GoHeader(specifiers, left_out, True)
-        i = _skip(text, end)
-        grouped = text.startswith("(", i)
+        token = lexer.next()
+        grouped = token[0] == "("
         if grouped:
-            i += 1
-        while True:
-            if grouped:
-                i = _skip(text, i)
-                if i >= n:
-                    return GoHeader(specifiers, left_out, False)
-                if text[i] == ")":
-                    i += 1
-                    break
+            token = lexer.next()
+        while not (grouped and token[0] == ")"):
             # An optional package name or "." before the path.
-            i = i + 1 if text.startswith(".", i) else _identifier_end(text, i)
-            i = _skip(text, i)
-            read = _string(text, i)
-            if read is None:
+            if _is_name(token) or token[0] == ".":
+                token = lexer.next()
+            if token[0] != _STRING:
                 return GoHeader(specifiers, left_out, False)
-            value, has_backslash, i = read
+            _, value, has_backslash = token
             # A path with an escape is counted, not decoded: decoding would let
             # an escape spell text the plain-text predicate is meant to keep out.
             if not has_backslash and is_plain_specifier(value):
                 specifiers.append(value)
             else:
                 left_out += 1
+            token = lexer.next()
             if not grouped:
                 break
+            if token[0] == _SEMI:
+                token = lexer.next()
+            elif token[0] != ")":
+                return GoHeader(specifiers, left_out, False)
+        if grouped:
+            token = lexer.next()
+        if token[0] != _SEMI:
+            return GoHeader(specifiers, left_out, False)
