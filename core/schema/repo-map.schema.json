@@ -189,14 +189,14 @@
                   "from_path": { "type": "string" },
                   "to_path": {
                     "type": ["string", "null"],
-                    "description": "null is a normal, expected value -- it means resolution is anything other than \"resolved\" (the target isn't a file in the scanned set), not a data-quality problem. A consumer walking this array should treat null to_path as 'no target file', never as missing/invalid data."
+                    "description": "null is a normal, expected value -- it means resolution is anything other than \"resolved\" (the target isn't a file in the scanned set), not a data-quality problem. A consumer walking this array should treat null to_path as 'no target file', never as missing/invalid data. From schema 1.4, a resolved Go edge (lang \"go\") names the imported package directory instead of a file, \".\" for the scan root."
                   },
                   "raw_specifier": { "type": "string" },
                   "lang": { "type": "string" },
                   "resolution": {
                     "type": "string",
                     "enum": ["resolved", "unresolved", "external", "third_party"],
-                    "description": "How much is known about this specifier's target. \"resolved\": a real file in the scanned set (to_path is non-null). \"external\": a stdlib module. \"third_party\": not in the scanned set, but its top-level name matches a dependency this repository declares in its own Python manifests. \"unresolved\": nothing accounts for it -- the label that deserves a reader's attention. A declared dependency whose import name differs from its distribution name (PyYAML -> yaml) stays \"unresolved\" by design: that mapping needs installed package metadata the scanner does not have for a repository it never installs, and under-classifying is preferred to asserting an unverified link."
+                    "description": "How much is known about this specifier's target. \"resolved\": a real file in the scanned set (to_path is non-null); from schema 1.4, for a Go edge, a package directory in the scanned set, \".\" for the scan root. \"external\": a stdlib module. \"third_party\": not in the scanned set, but its top-level name matches a dependency this repository declares in its own Python manifests. \"unresolved\": nothing accounts for it -- the label that deserves a reader's attention. A declared dependency whose import name differs from its distribution name (PyYAML -> yaml) stays \"unresolved\" by design: that mapping needs installed package metadata the scanner does not have for a repository it never installs, and under-classifying is preferred to asserting an unverified link."
                   },
                   "confidence": { "type": "string", "enum": ["high", "low"] }
                 }

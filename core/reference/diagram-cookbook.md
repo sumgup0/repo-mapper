@@ -196,6 +196,11 @@ only. Dashed arrows (`-.->`) for low-confidence ones. An edge you cannot trace i
 `import_edges[]` is not drawn at all - it goes into the Known limitations
 footnote.
 
+A Go edge leads to a package directory, not a file, so draw it between package
+directories: from the directory of `from_path` to `to_path`, each node labeled
+with the directory path, and a package at the scan root labeled `.`. A directory label is
+accepted for a diagram node (rule 7 above), never for a citation.
+
 In a pruned map (`truncation_applied: true`) the edges are module pairs with no
 confidence. Draw those pairs dashed, leave out `(external)` and pairs whose two
 modules are the same, and say that confidence is not available. See

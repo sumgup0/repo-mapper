@@ -171,7 +171,8 @@ oversights:
   optional, runtime-detected accelerator for TypeScript and JavaScript instead; without it the scan
   still runs.
 - **Regex-based multi-language import resolution.** Python edges come from `ast`,
-  TypeScript and JavaScript edges from an optional real parser. Every other language's source
+  TypeScript and JavaScript edges from an optional real parser, and Go edges
+  from a standard-library header reader. Every other language's source
   files are never processed for edges at all - they produce no `import_edges[]`
   entries, not `unresolved` ones - and a single run-level warning records the
   omission. Guessing edges with regex would trade the under-draw guarantee - the
@@ -184,3 +185,7 @@ oversights:
   to source where the config says how (R14, R21, R22, 2026-12-21). `exports`
   entries with a `*` and project `references` are not followed; see the
   [requirements document](https://github.com/sumgup0/repo-mapper/blob/v1.0.3/docs/brainstorms/2026-08-18-ts-import-accelerator-requirements.md).
+  Go is the one exception, by owner ruling of 2026-12-26: Go's grammar ends the
+  import section at the first declaration, so its reader follows a short, closed
+  grammar and guesses nothing. Every other language still arrives through the
+  optional-accelerator seam or not at all.

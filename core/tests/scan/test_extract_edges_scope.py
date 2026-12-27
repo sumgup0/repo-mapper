@@ -5,7 +5,7 @@ from repomapper.scan.imports_py import build_module_map, extract_edges
 # Reworded 2026-12-17 (owner-approved review fix): it used to say "python only"
 # even in maps that also hold TypeScript edges.
 _SCOPE_WARNING = (
-    "cross-language import resolution not implemented: import edges come only from Python, "
+    "cross-language import resolution not implemented: import edges come only from Python and Go, "
     "and from TypeScript and JavaScript when their optional parser runs"
 )
 
@@ -20,14 +20,14 @@ def test_non_python_source_files_produce_zero_edges_and_one_scope_warning(tmp_pa
     _write(tmp_path, "pkg/__init__.py", "")
     _write(tmp_path, "pkg/a.py", "import os\n")
     _write(tmp_path, "app.ts", "import { x } from './other';\n")
-    _write(tmp_path, "main.go", 'package main\nimport "fmt"\n')
-    files = ["pkg/__init__.py", "pkg/a.py", "app.ts", "main.go"]
+    _write(tmp_path, "Main.java", "class Main {}\n")
+    files = ["pkg/__init__.py", "pkg/a.py", "app.ts", "Main.java"]
     module_map = build_module_map(files)
     edges, warnings = extract_edges(tmp_path, files, module_map)
 
     # No edge originates from a non-Python file -- they are not processed at
     # all, not even to produce an "unresolved" placeholder.
-    assert all(not e["from_path"].endswith((".ts", ".go")) for e in edges)
+    assert all(not e["from_path"].endswith((".ts", ".java")) for e in edges)
     assert any(e["from_path"] == "pkg/a.py" for e in edges)
 
     scope_notes = [w for w in warnings if "cross-language import resolution" in w]

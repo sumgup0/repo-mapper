@@ -16,7 +16,11 @@ by relative path, by a package's name or a path below it when that leads to a
 scanned file, and, with `low` confidence, by a `tsconfig` path alias or from build
 output back to its source. JavaScript imports resolve in the same ways, with the files
 Node would load. What leads to no single scanned file is recorded as
-`unresolved` with `low` confidence. Every other language's specifiers are not
+`unresolved` with `low` confidence. Go imports resolve to package directories,
+and in a multi-module Go repository they stop at module boundaries: imports of
+another module are `unresolved` with `low` confidence, and `warnings[]` counts
+them, when both `go.mod` files could be read (otherwise often `third_party`; see
+`core/reference/repo-map-schema.md`). Every other language's specifiers are not
 extracted (absent from `import_edges[]`, with a run-level warning). Cargo workspaces are the
 exception at package level: `packages[]` holds their declared dependency graph.
 Everything below is shaped by that fact.
@@ -106,8 +110,11 @@ config and CI files.
 **Known limitations (ANCHOR).** For a monorepo this section is unusually
 important and must name, explicitly:
 
-- Which languages had no import resolution at all (everything except Python, and
-  TypeScript and JavaScript when `tool_versions` has `tree_sitter`).
+- Which languages had no import resolution at all (everything except Python and
+  Go, and TypeScript and JavaScript when `tool_versions` has `tree_sitter`).
+- In a multi-module Go repository, the imports between modules, which no edge
+  follows. `warnings[]` counts them when both `go.mod` files could be read; see
+  `core/reference/repo-map-schema.md` for the other case.
 - Path aliases and workspace imports that stayed `unresolved`, and barrel
   re-exports that were never resolved.
 - Any package whose internal structure was not read.

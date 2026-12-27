@@ -23,7 +23,7 @@ from repomapper.scan.ts_accelerator import Extraction, ExtractionFailed, TsAccel
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "build_repo_map.py"
 _GENERIC = (
-    "cross-language import resolution not implemented: import edges come only from Python, "
+    "cross-language import resolution not implemented: import edges come only from Python and Go, "
     "and from TypeScript and JavaScript when their optional parser runs"
 )
 _COMPONENTS = "imports inside single-file components (.svelte, .vue, .astro) not extracted"
@@ -215,9 +215,9 @@ def test_only_tsx_and_javascript_files_use_the_tsx_grammar(tmp_path):
 
 def test_generic_warning_stays_for_other_languages_only(tmp_path):
     typescript_only = _detail(tmp_path / "one", {"a.ts": ""})
-    with_go = _detail(tmp_path / "two", {"a.ts": "", "b.go": ""})
+    with_java = _detail(tmp_path / "two", {"a.ts": "", "b.java": ""})
     assert typescript_only["warnings"] == []
-    assert with_go["warnings"] == [_GENERIC]
+    assert with_java["warnings"] == [_GENERIC]
 
 
 def test_build_map_passes_the_accelerator_on(tmp_path):
@@ -553,7 +553,7 @@ def test_exported_names_are_never_pruned(tmp_path):
 def test_cli_writes_schema_1_3_with_exported_names(tmp_path):
     _write(tmp_path / "repo", {"a.ts": ""})
     written = _cli(tmp_path / "repo", tmp_path / "map.json", "--no-accelerators")
-    assert written["schema_version"] == "1.3"
+    assert written["schema_version"] == "1.4"
     assert written["detail"]["exports"] == []
 
 

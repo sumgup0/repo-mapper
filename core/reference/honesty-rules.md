@@ -334,9 +334,11 @@ that are real mistakes, and report the rest as advisories.
 **Invariant: a graph node must exist in the scanned file set, or the edge is
 `unresolved`.** Under-draw; never assert structure you did not verify.
 
-- Import edges are resolved for **Python** always, and for **TypeScript** and
+- Import edges are resolved for **Python** and **Go** always, and for **TypeScript** and
   **JavaScript** only when
-  the map's `tool_versions` has `tree_sitter`. Every other language gets file
+  the map's `tool_versions` has `tree_sitter`. A Go edge's node is a package
+  directory, which exists in the scanned set as a directory holding scanned
+  files. Every other language gets file
   tree, parsed manifests, and entrypoints - its cross-file edges are **not
   extracted at all** (they are absent from `import_edges[]`, not reported as
   `unresolved`), and a run-level warning says so. Never guessed.
@@ -347,7 +349,7 @@ that are real mistakes, and report the rest as advisories.
   runtime, `third_party` is a package the repository declares in its own
   manifests, and `unresolved` means **nothing this scan accounts for**. Report
   them separately: a count that folds declared dependencies into `unresolved`
-  reads as alarming and says nothing. For TypeScript and JavaScript, `unresolved` with `low`
+  reads as alarming and says nothing. For TypeScript, JavaScript and Go, `unresolved` with `low`
   confidence is a known limit of the scan, and with `high` confidence it can
   still have a cause the scan does not follow; see
   `core/reference/repo-map-schema.md` before calling an import broken.

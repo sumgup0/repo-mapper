@@ -48,7 +48,6 @@ _parse_python = ast.parse  # module-level, so tests can replace it
 # genuine non-Python *code* does.
 _NON_PYTHON_SOURCE_LANGUAGES = frozenset(
     {
-        "go",
         "rust",
         "java",
         "ruby",
@@ -67,7 +66,7 @@ _NON_PYTHON_SOURCE_LANGUAGES = frozenset(
 # are never processed for import edges at all in v1 (C4 -- Python-only
 # resolved graph), so this makes the omission explicit rather than silent.
 _CROSS_LANGUAGE_SCOPE_WARNING = (
-    "cross-language import resolution not implemented: import edges come only from Python, "
+    "cross-language import resolution not implemented: import edges come only from Python and Go, "
     "and from TypeScript and JavaScript when their optional parser runs"
 )
 
@@ -613,7 +612,8 @@ def extract_edges(
     A file keeps at most ``MAX_EDGES_PER_FILE`` edges; a warning counts the rest.
 
     TypeScript and JavaScript have their own optional path (``imports_ts.py``),
-    which states its own gaps. Other non-Python source files (Go/Rust/Java/etc. — see
+    which states its own gaps, and so does Go (``imports_go.py``). Other
+    non-Python source files (Rust/Java/etc. — see
     ``_NON_PYTHON_SOURCE_LANGUAGES``) are never processed for edges at all
     (v1 scope, design §3 C4): resolving their imports would require
     per-language parsers this tool does not have, and a best-effort guess
