@@ -103,3 +103,23 @@ def _script_src_snippets(html: str) -> str:
     import re
 
     return " ".join(re.findall(r'<script[^>]*\bsrc="([^"]*)"', html))
+
+
+def test_nav_links_only_to_headings_the_page_draws():
+    # A "##" line inside a code fence or an HTML comment is not a heading, and a
+    # bare "##" does not take the next line as its text. Each used to get a nav
+    # entry whose anchor was nowhere in the page.
+    import re
+
+    md = (
+        "# Title\n\n## Real\n\n"
+        "```text\n## In a fence\n```\n\n"
+        "<!--\n## In a comment\n-->\n\n"
+        "##\nstray\n\n### Also real\n"
+    )
+
+    hrefs = re.findall(r'href="#([^"]*)"', build_nav(md))
+    ids = re.findall(r'<h[1-4] id="([^"]*)"', render_markdown(md))
+
+    assert hrefs == ["real", "also-real"]
+    assert set(hrefs) <= set(ids)

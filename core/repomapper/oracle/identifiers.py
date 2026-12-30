@@ -21,10 +21,8 @@ spans, HTML-escaping) getting in the way of matching.
 Scanning the source rather than the HTML does carry one obligation: this
 module has to decide "is this a mermaid fence?" the same way the renderer
 does, or the two halves of the tool disagree about what the guide even
-says. ``_scan_fences`` mirrors ``repomapper.render.blocks``'s fence state
-machine exactly for that reason -- see the comment above ``_FENCE_OPEN_RE``
-for the full list of semantics being replicated and what each divergence
-would cost.
+says. Both therefore walk the blocks of ``repomapper.markdown_blocks``, which
+is where the rules for fences and comment blocks are written down.
 
 Four extraction channels, each answering a different question:
 
@@ -100,6 +98,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from repomapper.markdown_blocks import Comment, Fence, split_blocks, split_trailing_comment
 from repomapper.scan.imports_py import build_module_map
 from repomapper.scan.ts_resolve import NODE_BUILTIN_SUBPATHS, NODE_BUILTINS
 
@@ -132,66 +131,12 @@ from repomapper.scan.ts_resolve import NODE_BUILTIN_SUBPATHS, NODE_BUILTINS
 # that regex's matches did, which the tests check against the old pattern.
 _CITATION_HEAD_RE = re.compile(r"\s*(src|why|scan)\s*:", re.IGNORECASE)
 
-# --- Fenced blocks: mirrored from the renderer's own state machine ----------
-#
-# These two patterns and the walker below (``_scan_fences``) replicate
-# ``repomapper.render.blocks``'s fence handling EXACTLY, character for
-# character. That equivalence is load-bearing, not cosmetic: the oracle must
-# scan precisely the fences the renderer draws as diagrams. A fence the
-# renderer draws but this module skips is a silent false negative (a guide
-# ships fabricated diagram nodes with ok=true); a fence this module scans but
-# the renderer never draws is a false positive (hard failures for text no
-# reader ever sees as a diagram). The earlier single-regex approach
-# (``r"```mermaid\n(.*?)```"``, DOTALL) diverged in both directions at once:
-# it missed a ```mermaid opener with a trailing space or tab (which the
-# renderer DOES draw), and it matched openers the renderer does not treat as
-# mermaid fences at all -- indented ones, four-backtick ones, and openers
-# sitting inside an already-open ```python block that merely documents
-# mermaid syntax.
-#
-# The exact semantics being mirrored (see blocks.py's ``render_markdown``):
-#
-# - An opener must start at column 0 (no indentation), be exactly three
-#   backticks, and carry a non-whitespace info string followed only by
-#   optional trailing whitespace. So "````mermaid" has info "`mermaid" (not
-#   "mermaid"), "  ```mermaid" is not an opener at all, and
-#   "```mermaid extra" is not an opener at all (the trailing words fail the
-#   ``\s*$`` tail) -- all three render as something other than a diagram.
-# - A closer must be exactly three backticks plus optional trailing
-#   whitespace; an info-carrying line never closes an open fence, so an
-#   opener appearing inside an open fence is body text.
-# - An unterminated fence at EOF still yields everything collected so far.
-# - HTML comments are recognized BEFORE fences and may span lines, so a
-#   fence-opener-looking line inside a multi-line comment is comment text,
-#   not an opener.
-#
-# Duplicated here rather than imported from ``repomapper.render.blocks``
-# because the oracle deliberately does not depend on the renderer (it scans
-# Markdown source, never rendered HTML -- see the module docstring), matching
-# how ``_CODE_EXTENSIONS`` below mirrors ``languages.EXT_LANG``'s key set
-# instead of importing it. The duplication is guarded against drift by the
-# renderer/oracle agreement tests in
-# ``core/tests/oracle/test_identifiers.py``, which assert the biconditional
-# directly for every edge case above.
-_FENCE_OPEN_RE = re.compile(r"^```(\S*)\s*$")
-_FENCE_CLOSE_RE = re.compile(r"^```\s*$")
-_HTML_COMMENT_START_RE = re.compile(r"^\s*<!--")
-_HTML_COMMENT_END_RE = re.compile(r"-->\s*$")
-
 # An inline code span (`token`). Stripped before citation scanning so a
 # citation written as a prose EXAMPLE -- `<!-- src: x -->` -- is never
 # mistaken for a real citation; see ``_extract_citations``. A span never
 # crosses a line break: a lone backtick earlier in the guide would otherwise
 # pair with one paragraphs later and swallow a real citation in between.
 _INLINE_CODE_SPAN_RE = re.compile(r"`[^`\n]*`")
-
-# A prose line that ends in one complete HTML comment. Mirrors blocks.py's
-# ``_TRAILING_HTML_COMMENT_RE`` (same duplication rule as the fence patterns
-# above): the renderer splits such a line and emits the comment verbatim, so
-# the comment is a real citation and its backticks are not a prose example.
-# ``_split_trailing_comment`` is that pattern as a linear scan; this is the
-# closer search it uses.
-_COMMENT_CLOSE_RE = re.compile(r"--!?>")
 
 # Node/edge label content: text inside [...], (...), {...}, or "..." --
 # Mermaid's own node-shape and label delimiters. This deliberately targets
@@ -310,7 +255,7 @@ def _looks_like_symbol_ref(token: str) -> bool:
 
 
 def _scan_fences(md: str) -> tuple[list[str], str, str]:
-    """Walk ``md``'s fenced blocks exactly as the renderer's state machine does.
+    """Sort ``md``'s blocks into what each extraction channel reads.
 
     Returns ``(mermaid_bodies, outside_text, citation_text)``:
 
@@ -326,97 +271,34 @@ def _scan_fences(md: str) -> tuple[list[str], str, str]:
       renderer emits verbatim, so a backtick there is part of a real comment,
       never the edge of a prose example.
 
-    Fences are walked SEQUENTIALLY, so an opener-shaped line appearing while
-    a fence is already open is body text rather than a new fence -- the
-    property a single regex over the whole document cannot express. See the
-    ``_FENCE_OPEN_RE``/``_FENCE_CLOSE_RE`` comment above for the full list of
-    semantics being mirrored and why.
-
-    This one walker serves all three extraction channels: mermaid bodies for
-    ``_extract_mermaid_refs``, ``citation_text`` for ``_extract_citations``
-    and ``outside_text`` for ``_extract_prose_backticks`` (neither of which
-    may ever see fenced-code content -- a citation written as a code example
-    is not a citation, and a code fence's own delimiters otherwise pair with
-    back-ticks in the code body to manufacture nonsense prose tokens).
+    Neither ``_extract_citations`` nor ``_extract_prose_backticks`` may ever
+    see fenced-code content: a citation written as a code example is not a
+    citation, and a code fence's own delimiters otherwise pair with back-ticks
+    in the code body to manufacture nonsense prose tokens.
     """
-    lines = md.split("\n")
-    total = len(lines)
     mermaid_bodies: list[str] = []
     outside_lines: list[str] = []
     citation_lines: list[str] = []
-
-    index = 0
-    while index < total:
-        line = lines[index]
-
-        # HTML comments are recognized before fences (blocks.py checks them
-        # first) and may span lines, so a fence-opener-looking line inside
-        # one is comment text, not an opener. Comments are kept in
-        # outside_text -- they are where citations live.
-        if _HTML_COMMENT_START_RE.match(line):
-            outside_lines.append(line)
-            citation_lines.append(line)
-            while not _HTML_COMMENT_END_RE.search(lines[index]) and index + 1 < total:
-                index += 1
-                outside_lines.append(lines[index])
-                citation_lines.append(lines[index])
-            index += 1
-            continue
-
-        open_match = _FENCE_OPEN_RE.match(line)
-        if not open_match:
-            outside_lines.append(line)
-            citation_lines.append(_without_prose_code_spans(line))
-            index += 1
-            continue
-
-        info_string = open_match.group(1)
-        body: list[str] = []
-        index += 1
-        while index < total and not _FENCE_CLOSE_RE.match(lines[index]):
-            body.append(lines[index])
-            index += 1
-        # Consume the closing fence line if there is one; an unterminated
-        # fence at EOF still yields everything collected so far.
-        if index < total:
-            index += 1
-        if info_string == "mermaid":
-            mermaid_bodies.append("\n".join(body))
-
+    for block in split_blocks(md):
+        if isinstance(block, Fence):
+            if block.info == "mermaid":
+                mermaid_bodies.append(block.body)
+        elif isinstance(block, Comment):
+            outside_lines.extend(block.lines)
+            citation_lines.extend(block.lines)
+        else:
+            outside_lines.append(block.line)
+            citation_lines.append(_without_prose_code_spans(block.line))
     return mermaid_bodies, "\n".join(outside_lines), "\n".join(citation_lines)
 
 
 def _without_prose_code_spans(line: str) -> str:
     """``line`` with its inline code spans removed, except inside a trailing comment."""
-    trailing = _split_trailing_comment(line)
+    trailing = split_trailing_comment(line)
     if trailing is None:
         return _INLINE_CODE_SPAN_RE.sub("", line)
     text, comment = trailing
     return _INLINE_CODE_SPAN_RE.sub("", text) + " " + comment
-
-
-def _split_trailing_comment(line: str) -> tuple[str, str] | None:
-    """``(text, comment)`` if one-line ``line`` is prose ending in a complete HTML comment.
-
-    Equal to matching
-    ``^(?P<text>.*\\S)\\s*(?P<comment><!--(?!-?>)(?:(?!--!?>).)*-->)\\s*$``, and
-    the same steps as the function of this name in blocks.py: the comment ends
-    at the first "-->" or "--!>" after its opener, and that must be the "-->"
-    ending the line.
-    """
-    stripped = line.rstrip()
-    if not stripped.endswith("-->"):
-        return None
-    # Only the rightmost opener needs checking: an earlier opener's content
-    # would contain whatever made the rightmost one fail.
-    opener = stripped.rfind("<!--", 0, len(stripped) - 3)
-    if opener == -1 or stripped.startswith((">", "->"), opener + 4):
-        return None
-    closer = _COMMENT_CLOSE_RE.search(stripped, opener + 4)
-    if closer is None or closer.start() != len(stripped) - 3:
-        return None
-    text = stripped[:opener].rstrip()
-    return (text, stripped[opener:]) if text else None
 
 
 def _citation_matches(text: str) -> list[tuple[int, int, str, str]]:

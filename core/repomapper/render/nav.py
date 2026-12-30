@@ -2,7 +2,7 @@
 
 Two entry points:
 
-* ``build_nav(md)`` scans ``md`` for ``##``/``###`` ATX headings (h1 is the
+* ``build_nav(md)`` takes the ``##``/``###`` headings of ``md`` (h1 is the
   page title, not nav-worthy; h4 is too granular for a sticky nav -- see
   ``repomapper.render.blocks`` for the full heading-level story) and
   returns an HTML string of level-classed
@@ -21,7 +21,9 @@ The one property that must hold across this module and
 corresponding rendered heading's ``id="slug"`` are always the same string.
 Both call ``repomapper.render.markdown.slugify`` on the (plain, pre-render)
 heading text, so there is exactly one place the slugging scheme is defined
--- see that module's docstring for the full rationale.
+-- see that module's docstring for the full rationale. Both also take their
+headings from ``repomapper.markdown_blocks.split_blocks``, so the nav never
+links to a line the page does not draw as a heading.
 """
 
 from __future__ import annotations
@@ -29,12 +31,11 @@ from __future__ import annotations
 import html
 import re
 
+from repomapper.markdown_blocks import Heading, split_blocks
 from repomapper.render.blocks import render_markdown
 from repomapper.render.markdown import render_inline, slugify
 
-# Matches only h2/h3 (## or ###, not # or ####) -- deliberately narrower
-# than blocks.py's _ATX_HEADING_RE, which accepts h1 through h4.
-_NAV_HEADING_RE = re.compile(r"^(##|###)\s+(.*)$", re.MULTILINE)
+_NAV_CLASS_BY_LEVEL = {2: "nav-h2", 3: "nav-h3"}
 
 _PLACEHOLDER_RE = re.compile(r"\{\{(?:TITLE|NAV|CONTENT|THIRD_PARTY_NOTICES|MERMAID_JS)\}\}")
 
@@ -52,11 +53,10 @@ def build_nav(md: str) -> str:
     ``id``.
     """
     entries: list[str] = []
-    for match in _NAV_HEADING_RE.finditer(md):
-        heading_text = match.group(2)
-        slug = slugify(heading_text)
-        level_class = "nav-h2" if match.group(1) == "##" else "nav-h3"
-        entries.append(f'<a class="{level_class}" href="#{slug}">{render_inline(heading_text)}</a>')
+    for block in split_blocks(md):
+        if isinstance(block, Heading) and block.level in _NAV_CLASS_BY_LEVEL:
+            level_class = _NAV_CLASS_BY_LEVEL[block.level]
+            entries.append(f'<a class="{level_class}" href="#{slugify(block.text)}">{render_inline(block.text)}</a>')
     return "\n".join(entries)
 
 

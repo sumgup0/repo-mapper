@@ -76,7 +76,7 @@ Recognized block types, each producing one HTML element:
   left alone (inline and escaped): splitting a line into three blocks would
   reorder the author's sentence.
   Only what a browser also reads as one closed comment is passed through (see
-  ``_closed_comment_spans``). Anything else on the lines a comment block
+  ``closed_comment_spans``). Anything else on the lines a comment block
   covers is rendered as an escaped paragraph, because raw it would be live
   markup.
 
@@ -88,9 +88,20 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from repomapper.markdown_blocks import (
+    ATX_HEADING_RE,
+    FENCE_OPEN_RE,
+    Block,
+    Comment,
+    Fence,
+    Heading,
+    Line,
+    closed_comment_spans,
+    split_blocks,
+    split_trailing_comment,
+)
 from repomapper.render.markdown import render_inline, slugify
 
-_ATX_HEADING_RE = re.compile(r"^(#{1,4})\s+(.*)$")
 # Only spaces count as list indentation; a tab-indented line keeps rendering as
 # paragraph text, as it did before nesting existed.
 _UNORDERED_LIST_ITEM_RE = re.compile(r"^( *)-\s+(.*)$")
@@ -99,78 +110,9 @@ _THEMATIC_BREAK_RE = re.compile(r"^-{3,}[ \t]*$")
 # Same pairing rule as render_inline's code spans, so a table cell is split
 # exactly where render_inline will not see a code span.
 _CODE_SPAN_RE = re.compile(r"`[^`]*`")
-_FENCE_OPEN_RE = re.compile(r"^```(\S*)\s*$")
-_FENCE_CLOSE_RE = re.compile(r"^```\s*$")
 _TABLE_ROW_RE = re.compile(r"^\|(.+)\|\s*$")
 _TABLE_SEPARATOR_CELL_RE = re.compile(r"^:?-+:?$")
 _BLOCKQUOTE_RE = re.compile(r"^>\s?(.*)$")
-_HTML_COMMENT_START_RE = re.compile(r"^\s*<!--")
-_HTML_COMMENT_END_RE = re.compile(r"-->\s*$")
-
-# One closed comment is "<!--" up to the first "-->" after it, which is where a
-# browser ends it. Browsers also end a comment at "--!>", and end one that
-# starts "<!-->" or "<!--->" at once; text after that point is live markup, so
-# those forms are not closed comments. This is the rule of the regex
-# <!--(?!-?>)(?:(?!--!?>).)*-->, done by scanning instead: that regex let every
-# unclosed opener scan to the end of the text, so time grew with the square of
-# a guide's size.
-_COMMENT_OPENER = "<!--"
-_COMMENT_TERMINATOR_RE = re.compile(r"--!?>")
-
-
-def _closed_comment_spans(text: str) -> list[tuple[int, int]]:
-    """The ``(start, end)`` of every closed comment in ``text``, left to right."""
-    spans: list[tuple[int, int]] = []
-    position = 0
-    while True:
-        start = text.find(_COMMENT_OPENER, position)
-        if start == -1:
-            return spans
-        content_start = start + len(_COMMENT_OPENER)
-        if text.startswith((">", "->"), content_start):
-            position = start + 1
-            continue
-        terminator = _COMMENT_TERMINATOR_RE.search(text, content_start)
-        if terminator is None:
-            # Any later opener would need a terminator after this one's.
-            return spans
-        if terminator.group() == "-->":
-            spans.append((start, terminator.end()))
-            position = terminator.end()
-        else:
-            # "--!>" ends every opener whose content starts at or before it. An
-            # opener starting up to three characters before it ("<!---!>") has
-            # its content start after it, so it can still be closed later.
-            position = terminator.start() - 3
-
-
-def _split_trailing_comment(line: str) -> tuple[str, str] | None:
-    """Split a line ending in a closed comment into ``(text, comment)``.
-
-    E.g. "Some sentence. <!-- src: a.py -->". The text part must contain at
-    least one non-space character (a line that is only a comment is already
-    handled by _HTML_COMMENT_START_RE, which takes priority), and only
-    whitespace may follow the comment -- a comment with prose after it
-    deliberately does not split; see render_markdown.
-    """
-    stripped = line.rstrip()
-    if not stripped.endswith("-->"):
-        return None
-    # Only the rightmost opener needs checking: an earlier opener's content
-    # would contain whatever made the rightmost one fail.
-    start = stripped.rfind(_COMMENT_OPENER, 0, len(stripped) - 3)
-    if start == -1:
-        return None
-    content_start = start + len(_COMMENT_OPENER)
-    if stripped.startswith((">", "->"), content_start):
-        return None
-    terminator = _COMMENT_TERMINATOR_RE.search(stripped, content_start)
-    if terminator is None or terminator.start() != len(stripped) - 3:
-        return None
-    text = stripped[:start].rstrip()
-    if not text:
-        return None
-    return text, stripped[start:]
 
 
 def _split_table_row(line: str) -> list[str]:
@@ -259,10 +201,10 @@ def _is_list_continuation(line: str) -> bool:
         return False
     stripped = line.strip()
     return not (
-        _FENCE_OPEN_RE.match(stripped)
-        or _ATX_HEADING_RE.match(stripped)
+        FENCE_OPEN_RE.match(stripped)
+        or ATX_HEADING_RE.match(stripped)
         or _TABLE_ROW_RE.match(stripped)
-        or _split_trailing_comment(line)
+        or split_trailing_comment(line)
     )
 
 
@@ -275,12 +217,21 @@ def _render_comment_block(text: str) -> list[str]:
             blocks.append(f"<p>{render_inline(rest.strip())}</p>")
 
     position = 0
-    for start, end in _closed_comment_spans(text):
+    for start, end in closed_comment_spans(text):
         _append_escaped(text[position:start])
         blocks.append(text[start:end])
         position = end
     _append_escaped(text[position:])
     return blocks
+
+
+def _line_at(blocks: list[Block], position: int) -> str | None:
+    """The line at ``position``, if there is a block there and it is a plain line."""
+    if position < len(blocks):
+        block = blocks[position]
+        if isinstance(block, Line):
+            return block.line
+    return None
 
 
 def render_markdown(md: str) -> str:
@@ -290,7 +241,7 @@ def render_markdown(md: str) -> str:
     rules governing each (especially HTML comments, which are the only author
     text that reaches the output unescaped).
     """
-    lines = md.split("\n")
+    blocks = split_blocks(md)
     output: list[str] = []
 
     paragraph_buffer: list[str] = []
@@ -337,57 +288,38 @@ def render_markdown(md: str) -> str:
         _flush_list()
 
     index = 0
-    total = len(lines)
+    total = len(blocks)
     while index < total:
-        line = lines[index]
+        block = blocks[index]
 
-        # HTML comments take priority over every other rule and are never
-        # merged into a paragraph. A comment may open and close on the same
-        # line, or span multiple lines. The oracle's _scan_fences collects
-        # the same lines, so change this loop only together with that one.
-        if _HTML_COMMENT_START_RE.match(line):
+        # A comment block is never merged into a paragraph, whatever is around it.
+        if isinstance(block, Comment):
             _flush_open_blocks()
-            comment_lines = [line]
-            while not _HTML_COMMENT_END_RE.search(comment_lines[-1]) and index + 1 < total:
-                index += 1
-                comment_lines.append(lines[index])
-            output.extend(_render_comment_block("\n".join(comment_lines)))
+            output.extend(_render_comment_block("\n".join(block.lines)))
             index += 1
             continue
 
-        if line.strip() == "":
+        if isinstance(block, Fence):
             _flush_open_blocks()
-            index += 1
-            continue
-
-        heading_match = _ATX_HEADING_RE.match(line)
-        if heading_match:
-            _flush_open_blocks()
-            level = len(heading_match.group(1))
-            text = heading_match.group(2)
-            slug = slugify(text)
-            output.append(f'<h{level} id="{slug}">{render_inline(text)}</h{level}>')
-            index += 1
-            continue
-
-        fence_open_match = _FENCE_OPEN_RE.match(line)
-        if fence_open_match:
-            _flush_open_blocks()
-            language = fence_open_match.group(1)
-            fence_lines: list[str] = []
-            index += 1
-            while index < total and not _FENCE_CLOSE_RE.match(lines[index]):
-                fence_lines.append(lines[index])
-                index += 1
-            # Consume the closing fence line, if present (an unterminated
-            # fence at EOF still renders everything collected so far).
-            if index < total:
-                index += 1
-            content = _escape_code_block("\n".join(fence_lines))
-            if language == "mermaid":
+            content = _escape_code_block(block.body)
+            if block.info == "mermaid":
                 output.append(f'<pre class="mermaid">{content}</pre>')
             else:
                 output.append(f"<pre><code>{content}</code></pre>")
+            index += 1
+            continue
+
+        if isinstance(block, Heading):
+            _flush_open_blocks()
+            slug = slugify(block.text)
+            output.append(f'<h{block.level} id="{slug}">{render_inline(block.text)}</h{block.level}>')
+            index += 1
+            continue
+
+        line = block.line
+        if line.strip() == "":
+            _flush_open_blocks()
+            index += 1
             continue
 
         if _THEMATIC_BREAK_RE.match(line):
@@ -418,15 +350,16 @@ def render_markdown(md: str) -> str:
             index += 1
             continue
 
-        if _TABLE_ROW_RE.match(line) and index + 1 < total and _is_table_separator_row(lines[index + 1]):
+        next_line = _line_at(blocks, index + 1)
+        if _TABLE_ROW_RE.match(line) and next_line is not None and _is_table_separator_row(next_line):
             _flush_open_blocks()
             header_cells = _split_table_row(line)
             row_html = ["<table>"]
             header_html = "".join(f"<th>{render_inline(cell)}</th>" for cell in header_cells)
             row_html.append(f"<tr>{header_html}</tr>")
             index += 2  # skip header row + separator row
-            while index < total and _TABLE_ROW_RE.match(lines[index]):
-                data_cells = _split_table_row(lines[index])
+            while (row := _line_at(blocks, index)) is not None and _TABLE_ROW_RE.match(row):
+                data_cells = _split_table_row(row)
                 data_html = "".join(f"<td>{render_inline(cell)}</td>" for cell in data_cells)
                 row_html.append(f"<tr>{data_html}</tr>")
                 index += 1
@@ -450,7 +383,7 @@ def render_markdown(md: str) -> str:
         # handled; a comment with prose after it stays inline and escaped,
         # since splitting a line into three blocks would reorder the
         # author's sentence.
-        trailing_comment = _split_trailing_comment(line)
+        trailing_comment = split_trailing_comment(line)
         if trailing_comment:
             _flush_list()
             paragraph_buffer.append(trailing_comment[0])
