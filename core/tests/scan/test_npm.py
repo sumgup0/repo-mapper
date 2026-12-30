@@ -11,7 +11,7 @@ def test_nested_json_does_not_end_the_scan(tmp_path):
     (tmp_path / "package.json").write_text("[" * 100_000, encoding="utf-8")
     (tmp_path / "a.py").write_text("import os\n", encoding="utf-8")
     detail = build_detail(tmp_path, "HEAD", plain_dir=True)
-    assert detail["manifests"][0]["warnings"] == ["package.json could not be parsed as JSON"]
+    assert detail["manifests"][0]["warnings"] == ["package.json: could not be parsed as JSON"]
     assert [edge["raw_specifier"] for edge in detail["import_edges"]] == ["os"]
 
 

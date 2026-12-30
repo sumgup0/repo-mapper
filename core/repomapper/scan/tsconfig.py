@@ -15,9 +15,10 @@ import re
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .fsutil import is_binary
+from .fsutil import read_whole_text
 from .npm import load_json
 from .ts_resolve import AliasTable, _join
+from .warning import ScanWarning
 
 # Real configs stay far below these. Past them a hostile one could make the scan
 # slow or hold a lot of memory. The last counts rules and targets over the whole
@@ -90,7 +91,7 @@ class _ChainError(Exception):
     """A config extends itself, or more configs than are followed."""
 
 
-def load_alias_tables(root: Path, files: list[str]) -> tuple[dict[str, AliasTable], list[str]]:
+def load_alias_tables(root: Path, files: list[str]) -> tuple[dict[str, AliasTable], list[ScanWarning]]:
     """Read the alias rules and build directories of every scanned
     ``tsconfig.json``.
 
@@ -106,11 +107,11 @@ def load_alias_tables(root: Path, files: list[str]) -> tuple[dict[str, AliasTabl
         try:
             found = reader.effective(path)
         except _ChainError:
-            reader.warnings.append(f"{path}: {_BAD_CHAIN}")
+            reader.warnings.append(ScanWarning(_BAD_CHAIN, path))
             found = _Effective()
         if found.base_url is not None and not found.base_url.followed:
             # The targets depend on it, so any other directory would be a guess.
-            reader.warnings.append(f"{path}: {_BAD_BASE_URL}")
+            reader.warnings.append(ScanWarning(_BAD_BASE_URL, path))
             found = _Effective()
         tables[posixpath.dirname(path)] = reader.table(found)
     # Only now, because this may read configs that no alias depends on. They must
@@ -143,7 +144,7 @@ class _Reader:
     def __init__(self, root: Path, files: frozenset[str]):
         self.root = root
         self.files = files
-        self.warnings: list[str] = []
+        self.warnings: list[ScanWarning] = []
         self.rules_kept = 0
         self.configs: dict[str, _Config] = {}
         # Shared by every config that inherits them, so that many small configs
@@ -215,7 +216,7 @@ class _Reader:
     def _read(self, path: str) -> _Config:
         data = _load_object(self.root / path)
         if data is None:
-            self.warnings.append(f"{path}: {_UNREAD}")
+            self.warnings.append(ScanWarning(_UNREAD, path))
             return _Config()
         directory = posixpath.dirname(path)
         extends = data.get("extends")
@@ -231,7 +232,7 @@ class _Reader:
             rules = _index_paths(options["paths"] if isinstance(options["paths"], dict) else {})
             size = 0 if rules is None else _size(rules)
             if rules is None or self.rules_kept + size > _MAX_RULES_PER_SCAN:
-                self.warnings.append(f"{path}: {_OVER_LIMIT}")
+                self.warnings.append(ScanWarning(_OVER_LIMIT, path))
                 rules = _Rules({}, ())
             else:
                 self.rules_kept += size
@@ -269,13 +270,12 @@ def _read_directory(directory: str, value: Any) -> str | None:
 
 
 def _load_object(path: Path) -> dict[str, Any] | None:
-    if is_binary(path):
+    text = read_whole_text(path, _MAX_CONFIG_BYTES)
+    if text is None:
         return None
     try:
-        with open(path, "rb") as handle:
-            raw = handle.read(_MAX_CONFIG_BYTES + 1)
-        data = parse_jsonc(raw.decode("utf-8", "replace")) if len(raw) <= _MAX_CONFIG_BYTES else None
-    except (OSError, ValueError):
+        data = parse_jsonc(text)
+    except ValueError:
         return None
     return data if isinstance(data, dict) else None
 

@@ -141,7 +141,7 @@ def test_a_go_file_keeps_at_most_the_per_file_limit_of_edges(tmp_path):
     specs = "".join(f'"example.com/p{index}"\n' for index in range(MAX_EDGES_PER_FILE + 2))
     detail = _detail(tmp_path, {"go.mod": _MOD, "a.go": f"package a\n\nimport (\n{specs})\n"})
     assert len(_go(detail)) == MAX_EDGES_PER_FILE
-    assert edges_left_out_warning("a.go", 2) in detail["warnings"]
+    assert str(edges_left_out_warning("a.go", 2)) in detail["warnings"]
     # The kept edges are the first in source order, not the first after sorting.
     kept = {edge["raw_specifier"] for edge in _go(detail)}
     assert "example.com/p0" in kept

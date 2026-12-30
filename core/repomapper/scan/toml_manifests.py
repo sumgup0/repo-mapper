@@ -13,7 +13,7 @@ import tomllib
 from typing import Any
 
 from .fsutil import MAX_READ_BYTES
-from .manifests import strip_dependency_name
+from .manifests import ManifestUnparsable, strip_dependency_name
 
 # Most parts a dotted key or table header may have. tomllib needs memory in
 # proportion to the square of this: an 8 KB key took 65 MB, and a 400 KB one
@@ -77,15 +77,6 @@ def parse_toml(text: str) -> dict[str, Any] | None:
     return data
 
 
-def _empty_toml_result(relpath: str, ecosystem: str) -> dict[str, Any]:
-    return {
-        "path": relpath,
-        "ecosystem": ecosystem,
-        "declared_dependencies": [],
-        "scripts": {},
-    }
-
-
 def _names_from_table(table: Any) -> list[str]:
     """Return dependency names from a TOML table mapping name -> version/spec.
 
@@ -137,9 +128,7 @@ def _names_from_grouped_arrays(groups: Any) -> list[str]:
 def _parse_pyproject_with_tomllib(text: str, relpath: str) -> dict[str, Any]:
     data = parse_toml(text)
     if data is None:
-        result = _empty_toml_result(relpath, "pypi")
-        result["warnings"] = ["pyproject.toml could not be parsed as TOML"]
-        return result
+        raise ManifestUnparsable("could not be parsed as TOML")
 
     names = set()
     project = data.get("project")
@@ -178,9 +167,7 @@ def _parse_pyproject_with_tomllib(text: str, relpath: str) -> dict[str, Any]:
 def _parse_cargo_with_tomllib(text: str, relpath: str) -> dict[str, Any]:
     data = parse_toml(text)
     if data is None:
-        result = _empty_toml_result(relpath, "cargo")
-        result["warnings"] = ["Cargo.toml could not be parsed as TOML"]
-        return result
+        raise ManifestUnparsable("could not be parsed as TOML")
 
     names = set(_names_from_table(data.get("dependencies")))
     return {

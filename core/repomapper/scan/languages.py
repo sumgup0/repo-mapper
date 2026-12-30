@@ -84,12 +84,23 @@ def language_stats(root: StrPath, files: Iterable[str]) -> dict[str, dict[str, i
     language name for deterministic output.
     """
     root_path = Path(root)
+    return language_totals((rel, file_loc(root_path.joinpath(rel))) for rel in files)
+
+
+def file_loc(path: StrPath) -> int:
+    """The line count of a text file, ``0`` for a binary or unreadable one."""
+    return 0 if is_binary(path) else count_lines(path)
+
+
+def language_totals(files: Iterable[tuple[str, int]]) -> dict[str, dict[str, int]]:
+    """Per-language ``{files, loc}`` over ``(path, loc)`` pairs, sorted by language.
+
+    Apart from ``language_stats`` so a caller that already holds each file's
+    line count does not read every file a second time to get the totals.
+    """
     stats: dict[str, dict[str, int]] = {}
-    for rel in files:
-        lang = detect_language(rel)
-        abs_path = root_path.joinpath(rel)
-        entry = stats.setdefault(lang, {"files": 0, "loc": 0})
+    for rel, loc in files:
+        entry = stats.setdefault(detect_language(rel), {"files": 0, "loc": 0})
         entry["files"] += 1
-        if not is_binary(abs_path):
-            entry["loc"] += count_lines(abs_path)
+        entry["loc"] += loc
     return {lang: stats[lang] for lang in sorted(stats)}

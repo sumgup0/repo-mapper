@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 from typing import NamedTuple
 
-from .fsutil import MAX_READ_BYTES, is_binary
+from .fsutil import MAX_READ_BYTES, read_whole_text
 from .plain_text import is_plain_specifier
 
 
@@ -80,12 +80,5 @@ def parse_go_mod(text: str) -> GoMod:
 def read_go_mod(root: Path, relpath: str) -> GoMod | None:
     """Read and parse one scanned file. ``None`` covers a file that is
     missing, binary or over the read limit."""
-    path = root / relpath
-    if is_binary(path):
-        return None
-    try:
-        with open(path, "rb") as handle:
-            raw = handle.read(MAX_READ_BYTES + 1)
-    except OSError:
-        return None
-    return parse_go_mod(raw.decode("utf-8", "replace")) if len(raw) <= MAX_READ_BYTES else None
+    text = read_whole_text(root / relpath, MAX_READ_BYTES)
+    return None if text is None else parse_go_mod(text)

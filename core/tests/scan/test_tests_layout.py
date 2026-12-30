@@ -25,8 +25,8 @@ def test_detect_test_layout_full_fixture(tmp_path):
             _write(tmp_path, relpath, "// placeholder\n")
 
     manifests = [
-        parse_manifest(tmp_path, "package.json"),
-        parse_manifest(tmp_path, "requirements.txt"),
+        parse_manifest(tmp_path, "package.json")[0],
+        parse_manifest(tmp_path, "requirements.txt")[0],
     ]
 
     result = detect_test_layout(tmp_path, files, manifests)
@@ -96,7 +96,7 @@ def test_python_test_files_without_manifest_evidence_infer_unittest(tmp_path):
 
 def test_pytest_inferred_from_pyproject_manifest(tmp_path):
     _write(tmp_path, "pyproject.toml", '[project]\ndependencies = ["pytest"]\n')
-    manifest = parse_manifest(tmp_path, "pyproject.toml")
+    manifest, _ = parse_manifest(tmp_path, "pyproject.toml")
     result = detect_test_layout(tmp_path, [], [manifest])
     assert "pytest" in result["frameworks"]
 
@@ -108,7 +108,7 @@ def test_frameworks_deduplicated(tmp_path):
     files = ["tests/test_a.py", "tests/test_b.py", "requirements.txt"]
     _write(tmp_path, "tests/test_a.py", "content\n")
     _write(tmp_path, "tests/test_b.py", "content\n")
-    manifest = parse_manifest(tmp_path, "requirements.txt")
+    manifest, _ = parse_manifest(tmp_path, "requirements.txt")
     result = detect_test_layout(tmp_path, files, [manifest])
     assert result["frameworks"].count("pytest") == 1
 

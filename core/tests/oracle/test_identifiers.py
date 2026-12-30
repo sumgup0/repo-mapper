@@ -15,7 +15,8 @@ import re
 import time
 
 import pytest
-from repomapper.oracle.identifiers import Claims, _citation_matches, _split_trailing_comment, extract_claims
+from repomapper.markdown_blocks import split_trailing_comment
+from repomapper.oracle.claims import Claims, _citation_matches, extract_claims
 from repomapper.render.blocks import render_markdown
 
 
@@ -364,7 +365,7 @@ def test_scan_citations_are_a_channel_of_their_own():
 
 
 def test_every_extension_the_scanner_calls_code_looks_like_a_file():
-    from repomapper.oracle.identifiers import _CODE_EXTENSIONS
+    from repomapper.oracle.mermaid import _CODE_EXTENSIONS
     from repomapper.scan.languages import EXT_LANG
 
     assert set(EXT_LANG) == _CODE_EXTENSIONS
@@ -562,13 +563,13 @@ def test_trailing_comment_split_equals_the_old_trailing_comment_pattern_on_singl
             continue
         match = OLD_TRAILING_HTML_COMMENT_RE.match(text)
         expected = None if match is None else (match.group("text"), match.group("comment"))
-        assert _split_trailing_comment(text) == expected, repr(text)
+        assert split_trailing_comment(text) == expected, repr(text)
 
 
 def test_trailing_comment_split_falls_back_to_an_earlier_opener_as_the_old_pattern_did():
     # The last "<!--" here cannot open a comment ("<!-->" is a whole empty
     # comment), so the comment starts at the first one.
-    assert _split_trailing_comment("a <!-- b <!-->") == ("a", "<!-- b <!-->")
+    assert split_trailing_comment("a <!-- b <!-->") == ("a", "<!-- b <!-->")
 
 
 @pytest.mark.parametrize("md", ["<!-- src: " * 200_000, "<!-- src: a.py\n" * 150_000], ids=["one-line", "one-per-line"])

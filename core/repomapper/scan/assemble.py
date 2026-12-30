@@ -10,14 +10,11 @@ cheap, deterministic size estimate. Two reconciliation jobs for the detail
 tier are called out explicitly in the implementation plan's M5 integration
 notes and are handled here, not upstream:
 
-1. **Warnings-shape normalization.** ``manifests.py`` embeds a
-   ``warnings: List[str]`` key *inside* each per-manifest result dict;
-   ``entrypoints.py`` has no warnings channel at all; ``imports_py.py``'s
-   ``extract_edges`` returns a call-scoped ``(edges, warnings)`` tuple
-   covering the whole invocation. ``build_detail`` collects all of these
-   into one flat, deduplicated, sorted top-level ``warnings: List[str]``.
-   Each shape was locally sensible for its own module; this is where they
-   converge, not a bug in any of the upstream modules.
+1. **Warnings.** Every scanner returns its degradation notes as
+   ``ScanWarning`` records beside its result. ``build_detail`` gathers them
+   into the one flat, deduplicated, sorted top-level ``warnings: List[str]``,
+   shortening notes that many files share (``_collapse_repeated_warnings``),
+   and writes a manifest's own notes into its ``manifests[]`` entry as well.
 
 2. **``config_files`` shape reconciliation.**
    ``secrets.scan_and_redact_repo_text`` returns
@@ -26,9 +23,9 @@ notes and are handled here, not upstream:
    The schema (§6) wants ``config_files: List[{path, kind}]`` -- a list of
    objects where ``kind`` is a file-*type* classification (``"env"``,
    ``"pem"``, ...), not key names. These are two independent deltas
-   (dict -> list, key-names -> kind), not a rename. Nothing upstream
-   produces a ``kind`` string at all, so it is derived here from *which*
-   sensitive-filename pattern matched (see ``_CONFIG_FILE_KIND_PATTERNS``).
+   (dict -> list, key-names -> kind), not a rename. The kind comes from
+   ``secrets.sensitive_file_kind``, the same table that decided the file
+   was sensitive.
    The original per-file key-name list is not dropped: since nothing in the
    schema forbids an additional field and the key names are useful context
    for a reader deciding whether a config file needs a closer look, each
@@ -49,23 +46,24 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Union
 
 from .cargo import find_cargo_packages, read_manifests
 from .entrypoints import find_entrypoints
-from .fsutil import count_lines, is_binary
 from .imports_go import scan_go
 from .imports_py import build_module_map, extract_edges
 from .imports_ts import scan_typescript
 from .inventory import DEFAULT_IGNORES, list_files_checked
-from .languages import detect_language, language_stats
+from .languages import detect_language, file_loc, language_totals
 from .manifests import find_manifests, parse_manifest
 from .plain_text import is_plain_label
-from .secrets import scan_and_redact_repo_text
+from .secrets import scan_and_redact_repo_text, sensitive_file_kind
 from .stubs import find_stubs_with_warnings, stub_coverage_warnings
 from .tests_layout import detect_test_layout, is_test_file
 from .ts_accelerator import TsAccelerator
+from .warning import ScanWarning
 
 StrPath = Union[str, "os.PathLike[str]"]
 
@@ -73,47 +71,6 @@ StrPath = Union[str, "os.PathLike[str]"]
 # was skipped, sourced directly from inventory.DEFAULT_IGNORES -- the same
 # set inventory.list_files uses to filter, imported above rather than
 # redefined here so the two can never drift apart.
-
-# --- config_files kind classification ---------------------------------------
-#
-# secrets.py's own sensitive-filename patterns are private
-# (_SENSITIVE_FILENAME_PATTERNS / _is_sensitive_filename): this module does
-# not reach into those underscore-prefixed names, since scan_and_redact_repo_text
-# already tells us definitively *which* paths were treated as sensitive (the
-# keys of its returned config_files dict) -- what's missing is only the
-# *kind* label for each, which nothing upstream computes at all (per
-# integration note 3). This mapping mirrors secrets.py's own pattern set
-# (order matters: first match wins, most specific first) purely for
-# classification, not for deciding sensitivity -- that decision was already
-# made upstream.
-_CONFIG_FILE_KIND_PATTERNS: list[tuple] = [
-    ("env", lambda name: name == ".env" or name.startswith(".env.")),
-    ("pem", lambda name: name.lower().endswith(".pem")),
-    ("ssh_key", lambda name: name == "id_rsa" or name.startswith("id_rsa.")),
-    ("key", lambda name: name.lower().endswith(".key")),
-    ("keystore", lambda name: name.lower().endswith(".keystore")),
-    ("keystore", lambda name: name.lower().endswith(".p12")),
-    ("keystore", lambda name: name.lower().endswith(".pfx")),
-]
-
-
-def _config_file_kind(relpath: str) -> str:
-    """Classify a sensitive config file's *kind* from its filename.
-
-    Mirrors the pattern set ``secrets.py`` uses to decide sensitivity in the
-    first place (``.env``/``.env.*`` -> ``"env"``, ``*.pem`` -> ``"pem"``,
-    ``id_rsa*`` -> ``"ssh_key"``, ``*.key`` -> ``"key"``,
-    ``*.keystore``/``*.p12``/``*.pfx`` -> ``"keystore"``). Falls back to
-    ``"unknown"`` for a path that reached here via ``config_files`` without
-    matching any of these -- defensive only, since every key in
-    ``scan_and_redact_repo_text``'s ``config_files`` result already passed
-    ``secrets.py``'s own sensitivity check.
-    """
-    name = Path(relpath).name
-    for kind, predicate in _CONFIG_FILE_KIND_PATTERNS:
-        if predicate(name):
-            return kind
-    return "unknown"
 
 
 def _reshape_config_files(config_files_by_path: dict[str, list[str]]) -> list[dict[str, Any]]:
@@ -125,13 +82,13 @@ def _reshape_config_files(config_files_by_path: dict[str, list[str]]) -> list[di
     chosen by the scanned repository, so only plain labels are kept.
     """
     return [
-        {"path": path, "kind": _config_file_kind(path), "keys": sorted(key for key in keys if is_plain_label(key))}
+        {
+            "path": path,
+            "kind": sensitive_file_kind(path) or "unknown",
+            "keys": sorted(key for key in keys if is_plain_label(key)),
+        }
         for path, keys in sorted(config_files_by_path.items())
     ]
-
-
-def _dedupe_sorted(items: list[str]) -> list[str]:
-    return sorted(set(items))
 
 
 # Per-file warnings shared by many files are shortened (2026-12-17): a broken or
@@ -139,100 +96,37 @@ def _dedupe_sorted(items: list[str]) -> list[str]:
 # shared by at most _COLLAPSE_ABOVE files keeps a line per file, as before.
 _COLLAPSE_ABOVE = 20
 _COLLAPSE_EXAMPLES = 3
-# The scanner's own messages contain at most one ": ", so a per-file warning's
-# path is found within two lookups from the right. Searching further would cost
-# time growing with the square of a hostile path's length: from the left, 10,000
-# paths of 4 KB made of ": " took 8.9 seconds (2026-12-17).
-_SPLIT_TRIES = 4
-# A leading number longer than this is not read as a count: int() refuses more
-# than 4300 digits, and no count the scanner writes comes near this many.
-_COUNT_DIGITS = 18
 
 
-def _split_path(warning: str, paths: set[str]) -> tuple[str, str] | None:
-    """``(path, message)`` for the longest scanned path ``warning`` starts with.
+def _collapse_repeated_warnings(warnings: Iterable[ScanWarning]) -> list[str]:
+    """Render ``warnings``, shortening per-file ones that more than ``_COLLAPSE_ABOVE`` files share.
 
-    The path must be followed by ``": "``. It is looked up rather than cut at
-    a ``": "``, because a scanned repository chooses its own file names, and
-    the search runs from the right, because the message after the path is the
-    scanner's own text. Gives up after ``_SPLIT_TRIES`` lookups.
+    Files are grouped by message, a count in front of it
+    (``"3 typescript import(s) left out ..."``) being variable. A group past
+    the limit keeps the lines of its first ``_COLLAPSE_EXAMPLES`` paths in
+    sorted order, and one line counts the rest: ``"<n> more files: <message>"``,
+    its leading count, if any, being the sum over those files. Every other
+    warning is kept as it is. Returns a sorted, deduplicated list.
     """
-    end = len(warning)
-    for _ in range(_SPLIT_TRIES):
-        index = warning.rfind(": ", 0, end)
-        if index == -1:
-            return None
-        if warning[:index] in paths:
-            return warning[:index], warning[index + 2 :]
-        end = index
-    return None
-
-
-def _collapse_repeated_warnings(warnings: list[str], files: list[str]) -> list[str]:
-    """Shorten per-file warnings that more than ``_COLLAPSE_ABOVE`` files share.
-
-    A per-file warning is ``"<scanned path>: <message>"``. Files are grouped by
-    message, with a leading count (``"3 typescript import(s) left out ..."``)
-    treated as variable. A group past the limit keeps the lines of its first
-    ``_COLLAPSE_EXAMPLES`` paths in sorted order, and one line counts the rest:
-    ``"<n> more files: <message>"``, its leading count, if any, being the sum
-    over those files. Every other warning is kept as it is. Returns a sorted,
-    deduplicated list.
-    """
-    paths = set(files)
     kept: list[str] = []
-    groups: dict[tuple[bool, str], list[tuple[str, int, str]]] = {}
-    for warning in warnings:
-        split = _split_path(warning, paths)
-        if split is None:
-            kept.append(warning)
-            continue
-        path, message = split
-        head, _, rest = message.partition(" ")
-        counted = head.isascii() and head.isdigit() and len(head) <= _COUNT_DIGITS and bool(rest)
-        key = (True, rest) if counted else (False, message)
-        groups.setdefault(key, []).append((path, int(head) if counted else 0, warning))
+    groups: dict[tuple[bool, str], list[tuple[str, int, ScanWarning]]] = {}
+    for warning in set(warnings):
+        if warning.path is None:
+            kept.append(str(warning))
+        else:
+            key = (warning.count is not None, warning.message)
+            groups.setdefault(key, []).append((warning.path, warning.count or 0, warning))
 
-    for (counted, text), members in groups.items():
+    for (counted, message), members in groups.items():
         if len(members) <= _COLLAPSE_ABOVE:
-            kept.extend(warning for _, _, warning in members)
+            kept.extend(str(warning) for _, _, warning in members)
             continue
-        members.sort()
+        members.sort(key=lambda member: member[:2])
         shown, hidden = members[:_COLLAPSE_EXAMPLES], members[_COLLAPSE_EXAMPLES:]
-        kept.extend(warning for _, _, warning in shown)
-        message = f"{sum(count for _, count, _ in hidden)} {text}" if counted else text
-        kept.append(f"{len(hidden)} more files: {message}")
-    return _dedupe_sorted(kept)
-
-
-def _collect_warnings(
-    manifests: list[dict[str, Any]], edge_warnings: list[str], package_warnings: list[str], files: list[str]
-) -> list[str]:
-    """Fold every M1-M4 warnings shape into one flat, deduped, sorted list.
-
-    Sources (see the module docstring's integration-note-1 section):
-
-    - ``manifests[].warnings``: a ``List[str]`` embedded per-manifest by
-      ``manifests.parse_manifest`` (present only on manifests that hit a
-      degraded/fallback path; absent otherwise).
-    - ``edge_warnings``: the whole-invocation ``List[str]`` returned
-      alongside the edges of ``extract_edges``, ``scan_typescript`` and
-      ``scan_go`` (syntax errors on individual files, the once-per-call
-      cross-language scope note).
-    - ``package_warnings``: the same shape from ``find_cargo_packages``, for
-      dependencies that could not be confirmed as edges.
-    - ``entrypoints.py`` has no warnings channel at all, so there is
-      nothing to fold in from it -- not an omission, just nothing to collect.
-
-    Identical strings across sources (or repeated within one) are
-    deduplicated; the result is sorted for deterministic output. Per-file
-    warnings that many of ``files`` share are shortened by
-    ``_collapse_repeated_warnings``.
-    """
-    collected: list[str] = [*edge_warnings, *package_warnings]
-    for manifest in manifests:
-        collected.extend(manifest.get("warnings", []))
-    return _collapse_repeated_warnings(_dedupe_sorted(collected), files)
+        kept.extend(str(warning) for _, _, warning in shown)
+        rest = ScanWarning(message, count=sum(count for _, count, _ in hidden) if counted else None)
+        kept.append(f"{len(hidden)} more files: {rest}")
+    return sorted(set(kept))
 
 
 def _module_name_for(relpath: str) -> str:
@@ -302,14 +196,14 @@ def build_detail(
     """Assemble the full "detail" tier of ``repo-map.json`` for ``root`` at ``ref``.
 
     Orchestrates every M1-M4 scanner module in one deterministic pass:
-    ``list_files`` -> ``language_stats`` -> ``find_manifests`` +
+    ``list_files`` -> ``find_manifests`` +
     ``parse_manifest`` per manifest -> ``find_entrypoints`` ->
     ``detect_test_layout`` -> ``build_module_map`` + ``extract_edges`` ->
     ``scan_typescript`` -> ``scan_go`` ->
     ``find_cargo_packages`` -> ``find_stubs`` ->
     ``scan_and_redact_repo_text``. See the module
     docstring for the two shape-reconciliation jobs this function performs
-    (warnings folding, ``config_files`` reshaping) and ``_module_name_for``
+    (warnings, ``config_files`` reshaping) and ``_module_name_for``
     for the ``modules[]`` grouping rule.
 
     Args:
@@ -359,10 +253,15 @@ def build_detail(
     # left out as not being a regular file inside the root.
     files, inventory_warnings = list_files_checked(root_path, plain_dir=plain_dir)
 
-    languages = language_stats(root_path, files)
-
-    manifest_paths = find_manifests(files)
-    manifests = [parse_manifest(root_path, path) for path in manifest_paths]
+    manifests: list[dict[str, Any]] = []
+    manifest_warnings: list[ScanWarning] = []
+    for path in find_manifests(files):
+        manifest, notes = parse_manifest(root_path, path)
+        if notes:
+            # The entry keeps its own notes too, as the schema has it.
+            manifest["warnings"] = [str(note) for note in notes]
+            manifest_warnings.extend(notes)
+        manifests.append(manifest)
 
     entrypoints = find_entrypoints(root_path, files)
     entrypoint_paths = {e["path"] for e in entrypoints}
@@ -399,34 +298,33 @@ def build_detail(
             size_bytes = abs_path.stat().st_size
         except OSError:
             size_bytes = 0
-        # language_stats only returns aggregated per-language totals, not a
-        # per-file breakdown, so per-file lang/loc are computed directly here
-        # via the same classifier and fsutil guards every other reader in
-        # the scanner uses (binary files contribute loc=0, matching
-        # language_stats's own treatment of binaries).
-        binary = is_binary(abs_path)
         file_records.append(
             {
                 "path": relpath,
                 "lang": detect_language(relpath),
                 "size_bytes": size_bytes,
-                "loc": 0 if binary else count_lines(abs_path),
+                "loc": file_loc(abs_path),
                 "is_test": is_test_file(relpath),
                 "is_config": _is_config_path(relpath, config_file_paths),
                 "is_entrypoint": relpath in entrypoint_paths,
             }
         )
 
-    warnings = _collect_warnings(
-        manifests,
-        [*inventory_warnings, *edge_warnings, *ts_warnings, *go_warnings, *stub_warnings],
-        package_warnings,
-        files,
+    warnings = _collapse_repeated_warnings(
+        [
+            *inventory_warnings,
+            *manifest_warnings,
+            *edge_warnings,
+            *ts_warnings,
+            *go_warnings,
+            *package_warnings,
+            *stub_warnings,
+        ]
     )
 
     return {
         "files": sorted(file_records, key=lambda f: f["path"]),
-        "languages": languages,
+        "languages": language_totals((record["path"], record["loc"]) for record in file_records),
         "entrypoints": sorted(entrypoints, key=lambda e: e["path"]),
         "manifests": sorted(manifests, key=lambda m: m["path"]),
         "config_files": config_files,
@@ -492,7 +390,7 @@ def _edge_counts_by_resolution(import_edges: list[dict[str, Any]]) -> dict[str, 
 def _language_loc_summary(languages: dict[str, dict[str, int]]) -> dict[str, dict[str, int]]:
     """Pass through ``languages{}`` as-is for the summary tier.
 
-    ``languages{}`` (from ``language_stats``) is already a compact
+    ``languages{}`` (from ``language_totals``) is already a compact
     per-language ``{files, loc}`` aggregate -- there is nothing further to
     compress here, so the summary carries the same dict rather than
     reconstructing an equivalent one. Kept as its own function (rather than

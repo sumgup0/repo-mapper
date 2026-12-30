@@ -176,7 +176,7 @@ def test_unreadable_files_are_named_and_the_rest_is_kept(tmp_path):
     (tmp_path / "bin.ts").write_bytes(b"\x00\x01")
     edges, warnings = extract_ts_edges(tmp_path, ["a.ts", "b.ts", "bin.ts", "gone.ts"], _FAKE, "")
     assert [edge["to_path"] for edge in edges] == ["b.ts"]
-    assert warnings == [
+    assert [str(w) for w in warnings] == [
         "bin.ts: could not be read, typescript imports not extracted",
         "gone.ts: could not be read, typescript imports not extracted",
     ]
@@ -191,7 +191,7 @@ def test_file_the_parser_fails_on_is_stated_and_the_rest_is_kept(tmp_path):
     _write(tmp_path, {"a.ts": "BAD", "b.ts": 'import "./c";', "c.ts": ""})
     edges, warnings = extract_ts_edges(tmp_path, ["a.ts", "b.ts", "c.ts"], TsAccelerator({}, extract), "")
     assert [edge["to_path"] for edge in edges] == ["c.ts"]
-    assert warnings == ["a.ts: the typescript parser failed, imports not extracted"]
+    assert [str(w) for w in warnings] == ["a.ts: the typescript parser failed, imports not extracted"]
 
 
 def test_file_cut_off_at_the_read_limit_is_stated(tmp_path, monkeypatch):
@@ -199,7 +199,7 @@ def test_file_cut_off_at_the_read_limit_is_stated(tmp_path, monkeypatch):
     _write(tmp_path, {"a.ts": 'import "./b";\nimport "./c";', "b.ts": ""})
     edges, warnings = extract_ts_edges(tmp_path, ["a.ts", "b.ts"], _FAKE, "")
     assert [edge["raw_specifier"] for edge in edges] == ["./b"]
-    assert warnings == ["a.ts: typescript parse errors, imports after the first one were left out"]
+    assert [str(w) for w in warnings] == ["a.ts: typescript parse errors, imports after the first one were left out"]
 
 
 def test_only_tsx_and_javascript_files_use_the_tsx_grammar(tmp_path):

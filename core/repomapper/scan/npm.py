@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .fsutil import MAX_READ_BYTES, is_binary
+from .fsutil import MAX_READ_BYTES, read_whole_text
 
 
 def load_json(text: str) -> Any:
@@ -36,12 +36,5 @@ def parse_package_json(text: str) -> dict[str, Any] | None:
 def read_package_json(root: Path, relpath: str) -> dict[str, Any] | None:
     """Read and parse one scanned file. ``None`` also covers a file that is
     missing, binary or over the read limit."""
-    path = root / relpath
-    if is_binary(path):
-        return None
-    try:
-        with open(path, "rb") as handle:
-            raw = handle.read(MAX_READ_BYTES + 1)
-    except OSError:
-        return None
-    return parse_package_json(raw.decode("utf-8", "replace")) if len(raw) <= MAX_READ_BYTES else None
+    text = read_whole_text(root / relpath, MAX_READ_BYTES)
+    return None if text is None else parse_package_json(text)

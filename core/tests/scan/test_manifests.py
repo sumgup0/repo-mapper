@@ -14,7 +14,7 @@ def test_package_json(tmp_path):
         '{"dependencies":{"react":"^18"},"devDependencies":{"jest":"^29"},"scripts":{"build":"vite"}}',
         encoding="utf-8",
     )
-    m = parse_manifest(tmp_path, "package.json")
+    m, _ = parse_manifest(tmp_path, "package.json")
     assert m["ecosystem"] == "npm"
     assert "react" in m["declared_dependencies"]
     assert "jest" in m["declared_dependencies"]
@@ -24,7 +24,7 @@ def test_package_json(tmp_path):
 
 def test_package_json_no_scripts(tmp_path):
     (tmp_path / "package.json").write_text('{"dependencies":{"react":"^18"}}', encoding="utf-8")
-    m = parse_manifest(tmp_path, "package.json")
+    m, _ = parse_manifest(tmp_path, "package.json")
     assert m["scripts"] == {}
 
 
@@ -44,7 +44,7 @@ def test_requirements_txt(tmp_path):
         ),
         encoding="utf-8",
     )
-    m = parse_manifest(tmp_path, "requirements.txt")
+    m, _ = parse_manifest(tmp_path, "requirements.txt")
     assert m["ecosystem"] == "pip"
     assert m["declared_dependencies"] == ["click", "flask", "requests"]
 
@@ -67,7 +67,7 @@ def test_go_mod_require_block_and_single_line(tmp_path):
         ),
         encoding="utf-8",
     )
-    m = parse_manifest(tmp_path, "go.mod")
+    m, _ = parse_manifest(tmp_path, "go.mod")
     assert m["ecosystem"] == "go"
     assert m["declared_dependencies"] == [
         "github.com/baz/qux",
@@ -91,7 +91,7 @@ def test_pom_xml_single_dependency(tmp_path):
 """,
         encoding="utf-8",
     )
-    m = parse_manifest(tmp_path, "pom.xml")
+    m, _ = parse_manifest(tmp_path, "pom.xml")
     assert m["ecosystem"] == "maven"
     assert m["declared_dependencies"] == ["org.springframework:spring-core"]
 
@@ -114,7 +114,7 @@ def test_pom_xml_multiple_dependencies_with_namespace(tmp_path):
 """,
         encoding="utf-8",
     )
-    m = parse_manifest(tmp_path, "pom.xml")
+    m, _ = parse_manifest(tmp_path, "pom.xml")
     assert m["ecosystem"] == "maven"
     assert m["declared_dependencies"] == ["junit:junit", "org.springframework:spring-core"]
 
@@ -145,7 +145,7 @@ def test_pom_xml_many_dependencies_parses_correctly_and_quickly(tmp_path):
     (tmp_path / "pom.xml").write_text(pom_text, encoding="utf-8")
 
     start = time.time()
-    m = parse_manifest(tmp_path, "pom.xml")
+    m, warnings = parse_manifest(tmp_path, "pom.xml")
     elapsed = time.time() - start
 
     assert m["ecosystem"] == "maven"
@@ -153,7 +153,7 @@ def test_pom_xml_many_dependencies_parses_correctly_and_quickly(tmp_path):
     assert "com.example.group0:artifact-0" in m["declared_dependencies"]
     assert f"com.example.group{n - 1}:artifact-{n - 1}" in m["declared_dependencies"]
     assert m["declared_dependencies"] == sorted(m["declared_dependencies"])
-    assert "warnings" not in m
+    assert warnings == []
     # Generous ceiling: this should take single-digit milliseconds. A few
     # seconds would indicate a real performance regression, not test flakes.
     assert elapsed < 2.0, f"pom.xml with {n} dependencies took {elapsed:.3f}s (expected << 1s)"
@@ -222,9 +222,9 @@ def test_pom_xml_billion_laughs_in_groupid_does_not_hang(tmp_path):
         f"import sys; sys.path.insert(0, {str(core_dir)!r}); "
         "from repomapper.scan.manifests import parse_manifest; "
         "from pathlib import Path; import time; start = time.perf_counter(); "
-        f"r = parse_manifest(Path({str(tmp_path)!r}), 'pom.xml'); "
+        f"r, w = parse_manifest(Path({str(tmp_path)!r}), 'pom.xml'); "
         "elapsed = time.perf_counter() - start; "
-        "print('OK', r.get('declared_dependencies'), r.get('warnings')); print(elapsed)"
+        "print('OK', r.get('declared_dependencies'), [str(x) for x in w]); print(elapsed)"
     )
 
     result = subprocess.run(
@@ -240,7 +240,7 @@ def test_pom_xml_billion_laughs_in_groupid_does_not_hang(tmp_path):
     # abort via _XmlExpansionLimitExceeded and degrade to the standard
     # empty-plus-warning shape, same as any other unparsable pom.xml.
     assert "[]" in result.stdout, f"expected no declared_dependencies, got: {result.stdout!r}"
-    assert "pom.xml could not be parsed as XML" in result.stdout
+    assert "pom.xml: could not be parsed as XML" in result.stdout
     # The real regression guard: fixed code finishes in ~0.01-0.06s, pre-fix
     # code takes ~1.7-1.9s on this payload. Timed inside the subprocess, so a
     # slow interpreter start is not mistaken for a slow parse.
@@ -254,21 +254,22 @@ def test_pom_xml_billion_laughs_in_groupid_does_not_hang(tmp_path):
 
 def test_unknown_manifest_does_not_raise(tmp_path):
     (tmp_path / "weird.manifest").write_text("nonsense", encoding="utf-8")
-    m = parse_manifest(tmp_path, "weird.manifest")
+    m, warnings = parse_manifest(tmp_path, "weird.manifest")
     assert m == {
         "path": "weird.manifest",
         "ecosystem": "unknown",
         "declared_dependencies": [],
         "scripts": {},
     }
+    assert warnings == []
 
 
 def test_malformed_package_json_does_not_raise(tmp_path):
     (tmp_path / "package.json").write_text("{not valid json", encoding="utf-8")
-    m = parse_manifest(tmp_path, "package.json")
+    m, warnings = parse_manifest(tmp_path, "package.json")
     assert m["ecosystem"] == "npm"
     assert m["declared_dependencies"] == []
-    assert "warnings" in m
+    assert warnings
 
 
 # Joined at run time so secret scanners watching this repository do not report it.
@@ -281,23 +282,25 @@ def _package_json(tmp_path, data):
 
 
 def test_a_package_json_script_holding_a_recognized_credential_is_written_redacted(tmp_path):
-    m = _package_json(tmp_path, {"scripts": {"deploy": f"curl -H 'X-Token: {_FAKE_TOKEN}' https://x.example"}})
+    m, warnings = _package_json(
+        tmp_path, {"scripts": {"deploy": f"curl -H 'X-Token: {_FAKE_TOKEN}' https://x.example"}}
+    )
 
     assert "deploy" in m["scripts"]
     assert _FAKE_TOKEN not in m["scripts"]["deploy"]
     assert secrets._REDACTED_TOKEN.split("{", 1)[0] in m["scripts"]["deploy"]
-    assert "warnings" not in m
+    assert warnings == []
 
 
 def test_a_clean_package_json_script_and_its_name_are_kept_unchanged(tmp_path):
-    m = _package_json(tmp_path, {"scripts": {"test:unit:watch": "vitest --watch", "build": "tsc -b"}})
+    m, warnings = _package_json(tmp_path, {"scripts": {"test:unit:watch": "vitest --watch", "build": "tsc -b"}})
 
     assert m["scripts"] == {"test:unit:watch": "vitest --watch", "build": "tsc -b"}
-    assert "warnings" not in m
+    assert warnings == []
 
 
 def test_package_json_script_values_that_are_not_one_line_of_text_are_left_out_and_counted(tmp_path):
-    m = _package_json(
+    m, warnings = _package_json(
         tmp_path,
         {
             "scripts": {
@@ -311,14 +314,14 @@ def test_package_json_script_values_that_are_not_one_line_of_text_are_left_out_a
     )
 
     assert m["scripts"] == {"build": "vite"}
-    assert m["warnings"] == ["package.json: 4 script(s) left out (not plain text)"]
+    assert [str(w) for w in warnings] == ["package.json: 4 script(s) left out (not plain text)"]
 
 
 def test_package_json_script_names_that_are_not_plain_are_left_out_and_counted(tmp_path):
-    m = _package_json(tmp_path, {"scripts": {"has space": "vite", "build": "vite"}})
+    m, warnings = _package_json(tmp_path, {"scripts": {"has space": "vite", "build": "vite"}})
 
     assert m["scripts"] == {"build": "vite"}
-    assert m["warnings"] == ["package.json: 1 script(s) left out (not plain text)"]
+    assert [str(w) for w in warnings] == ["package.json: 1 script(s) left out (not plain text)"]
 
 
 def _package_json_with_a_nested_script(tmp_path, depth):
@@ -331,24 +334,24 @@ def test_a_script_nested_too_deep_for_the_map_writer_is_left_out(tmp_path):
     # 1500 levels: every supported interpreter parses it (Python 3.12 on
     # Windows stops near 3000), and it is deeper than json.dumps(indent=2)
     # could write, which is how such a value used to end the scan.
-    m = _package_json_with_a_nested_script(tmp_path, 1500)
+    m, warnings = _package_json_with_a_nested_script(tmp_path, 1500)
 
     assert m["scripts"] == {"build": "vite"}
-    assert m["warnings"] == ["package.json: 1 script(s) left out (not plain text)"]
+    assert [str(w) for w in warnings] == ["package.json: 1 script(s) left out (not plain text)"]
 
 
 def test_a_script_nested_too_deep_for_the_parser_never_raises_and_never_enters_the_map(tmp_path):
     # Where the parser's own limit is reached the whole manifest is refused
     # with a warning, and where it is not the value is left out. Which one
     # depends on the interpreter, so only what both must guarantee is pinned.
-    m = _package_json_with_a_nested_script(tmp_path, 100_000)
+    m, warnings = _package_json_with_a_nested_script(tmp_path, 100_000)
 
     assert "deep" not in m["scripts"]
-    assert m["warnings"]
+    assert warnings
 
 
 def test_package_json_dependency_names_that_are_not_plain_are_left_out_and_counted(tmp_path):
-    m = _package_json(
+    m, warnings = _package_json(
         tmp_path,
         {
             "dependencies": {"react": "^18", "has space": "1", "bell\u0007": "1"},
@@ -357,16 +360,16 @@ def test_package_json_dependency_names_that_are_not_plain_are_left_out_and_count
     )
 
     assert m["declared_dependencies"] == ["@types/node", "react"]
-    assert m["warnings"] == ["package.json: 4 dependency name(s) left out (not plain names)"]
+    assert [str(w) for w in warnings] == ["package.json: 4 dependency name(s) left out (not plain names)"]
 
 
 def test_the_dependency_gate_also_applies_to_requirements_txt(tmp_path):
     (tmp_path / "requirements.txt").write_text(f"flask\n{_FAKE_TOKEN}==1.0\n", encoding="utf-8")
 
-    m = parse_manifest(tmp_path, "requirements.txt")
+    m, warnings = parse_manifest(tmp_path, "requirements.txt")
 
     assert m["declared_dependencies"] == ["flask"]
-    assert m["warnings"] == ["requirements.txt: 1 dependency name(s) left out (not plain names)"]
+    assert [str(w) for w in warnings] == ["requirements.txt: 1 dependency name(s) left out (not plain names)"]
 
 
 def test_the_dependency_gate_also_applies_to_pom_xml(tmp_path):
@@ -378,10 +381,10 @@ def test_the_dependency_gate_also_applies_to_pom_xml(tmp_path):
         encoding="utf-8",
     )
 
-    m = parse_manifest(tmp_path, "pom.xml")
+    m, warnings = parse_manifest(tmp_path, "pom.xml")
 
     assert m["declared_dependencies"] == ["junit:junit"]
-    assert m["warnings"] == ["pom.xml: 1 dependency name(s) left out (not plain names)"]
+    assert [str(w) for w in warnings] == ["pom.xml: 1 dependency name(s) left out (not plain names)"]
 
 
 def test_the_dependency_gate_also_applies_to_pyproject_toml(tmp_path):
@@ -389,28 +392,28 @@ def test_the_dependency_gate_also_applies_to_pyproject_toml(tmp_path):
         f'[project]\nname = "x"\ndependencies = ["requests", "{"a" * 201}"]\n', encoding="utf-8"
     )
 
-    m = parse_manifest(tmp_path, "pyproject.toml")
+    m, warnings = parse_manifest(tmp_path, "pyproject.toml")
 
     assert m["declared_dependencies"] == ["requests"]
-    assert m["warnings"] == ["pyproject.toml: 1 dependency name(s) left out (not plain names)"]
+    assert [str(w) for w in warnings] == ["pyproject.toml: 1 dependency name(s) left out (not plain names)"]
 
 
 def test_the_dependency_gate_also_applies_to_cargo_toml(tmp_path):
     (tmp_path / "Cargo.toml").write_text('[dependencies]\nserde = "1"\n"has space" = "1"\n', encoding="utf-8")
 
-    m = parse_manifest(tmp_path, "Cargo.toml")
+    m, warnings = parse_manifest(tmp_path, "Cargo.toml")
 
     assert m["declared_dependencies"] == ["serde"]
-    assert m["warnings"] == ["Cargo.toml: 1 dependency name(s) left out (not plain names)"]
+    assert [str(w) for w in warnings] == ["Cargo.toml: 1 dependency name(s) left out (not plain names)"]
 
 
 def test_the_gate_warning_names_the_manifest_by_its_scanned_path(tmp_path):
     (tmp_path / "web").mkdir()
     (tmp_path / "web" / "package.json").write_text('{"dependencies": {"has space": "1"}}', encoding="utf-8")
 
-    m = parse_manifest(tmp_path, "web/package.json")
+    _, warnings = parse_manifest(tmp_path, "web/package.json")
 
-    assert m["warnings"] == ["web/package.json: 1 dependency name(s) left out (not plain names)"]
+    assert [str(w) for w in warnings] == ["web/package.json: 1 dependency name(s) left out (not plain names)"]
 
 
 def _go_mod(tmp_path, lines):
@@ -419,7 +422,7 @@ def _go_mod(tmp_path, lines):
 
 
 def test_go_mod_with_two_require_blocks_lists_every_module_from_both(tmp_path):
-    m = _go_mod(
+    m, _ = _go_mod(
         tmp_path,
         [
             "module example.com/app",
@@ -447,13 +450,13 @@ def test_go_mod_with_two_require_blocks_lists_every_module_from_both(tmp_path):
 
 
 def test_go_mod_single_line_require_is_recorded(tmp_path):
-    m = _go_mod(tmp_path, ["module example.com/app", "require github.com/only/dep v1.0.0 // note"])
+    m, _ = _go_mod(tmp_path, ["module example.com/app", "require github.com/only/dep v1.0.0 // note"])
 
     assert m["declared_dependencies"] == ["github.com/only/dep"]
 
 
 def test_go_mod_replace_and_exclude_blocks_contribute_no_dependencies(tmp_path):
-    m = _go_mod(
+    m, _ = _go_mod(
         tmp_path,
         [
             "module example.com/app",
@@ -476,7 +479,7 @@ def test_go_mod_replace_and_exclude_blocks_contribute_no_dependencies(tmp_path):
 
 
 def test_go_mod_require_block_opened_without_a_space_is_read(tmp_path):
-    m = _go_mod(tmp_path, ["module example.com/app", "require(", "\tgithub.com/a/b v1.0.0", ")"])
+    m, _ = _go_mod(tmp_path, ["module example.com/app", "require(", "\tgithub.com/a/b v1.0.0", ")"])
 
     assert m["declared_dependencies"] == ["github.com/a/b"]
 
@@ -485,7 +488,7 @@ def test_go_mod_made_of_two_megabytes_of_require_openers_parses_quickly(tmp_path
     (tmp_path / "go.mod").write_text("require(" * 250_000, encoding="utf-8")
 
     start = time.perf_counter()
-    m = parse_manifest(tmp_path, "go.mod")
+    m, _ = parse_manifest(tmp_path, "go.mod")
     elapsed = time.perf_counter() - start
 
     assert "(" not in m["declared_dependencies"]
@@ -541,9 +544,9 @@ def test_requirements_go_mod_and_pom_one_byte_over_the_read_limit_are_not_read_a
     monkeypatch.setattr(manifests, "MAX_READ_BYTES", 200)
     for name, body in _over_and_at_limit_text().items():
         (tmp_path / name).write_bytes(body(201).encode("ascii"))
-        m = parse_manifest(tmp_path, name)
+        m, warnings = parse_manifest(tmp_path, name)
         assert m["declared_dependencies"] == [], name
-        assert m["warnings"] == [f"{name}: larger than the read limit, not read"], name
+        assert [str(w) for w in warnings] == [f"{name}: larger than the read limit, not read"], name
 
 
 def test_requirements_go_mod_and_pom_of_exactly_the_read_limit_are_still_parsed(tmp_path, monkeypatch):
@@ -555,16 +558,16 @@ def test_requirements_go_mod_and_pom_of_exactly_the_read_limit_are_still_parsed(
         data = body(200).encode("ascii")
         assert len(data) == 200
         (tmp_path / name).write_bytes(data)
-        m = parse_manifest(tmp_path, name)
+        m, warnings = parse_manifest(tmp_path, name)
         assert m["declared_dependencies"] == expected[name], name
-        assert "warnings" not in m, name
+        assert warnings == [], name
 
 
 def test_a_manifest_holding_a_nul_byte_is_not_read_as_text_and_says_so(tmp_path):
     (tmp_path / "requirements.txt").write_bytes(b"flask\n\x00django\n")
-    m = parse_manifest(tmp_path, "requirements.txt")
+    m, warnings = parse_manifest(tmp_path, "requirements.txt")
     assert m["declared_dependencies"] == []
-    assert m["warnings"] == ["requirements.txt: not a text file, not read"]
+    assert [str(w) for w in warnings] == ["requirements.txt: not a text file, not read"]
 
 
 def test_a_manifest_that_cannot_be_opened_keeps_the_could_not_read_message(tmp_path, monkeypatch):
@@ -572,14 +575,14 @@ def test_a_manifest_that_cannot_be_opened_keeps_the_could_not_read_message(tmp_p
 
     # The binary sniff already reports a missing file, so it is bypassed to reach the read itself.
     monkeypatch.setattr(manifests, "is_binary", lambda _path: False)
-    m = parse_manifest(tmp_path, "requirements.txt")
+    m, warnings = parse_manifest(tmp_path, "requirements.txt")
     assert m == {
         "path": "requirements.txt",
         "ecosystem": "pip",
         "declared_dependencies": [],
         "scripts": {},
-        "warnings": ["could not read manifest file"],
     }
+    assert [str(w) for w in warnings] == ["requirements.txt: could not read manifest file"]
 
 
 class _RecordingFile:
@@ -608,9 +611,9 @@ def test_the_manifest_read_never_asks_for_more_than_the_limit_plus_one_byte(tmp_
     sizes: list[int] = []
     # A fake ``open`` on the manifests module only; the binary sniff in fsutil keeps the real one.
     monkeypatch.setattr(manifests, "open", lambda *_args, **_kw: _RecordingFile(b"flask\n" * 100, sizes), raising=False)
-    m = parse_manifest(tmp_path, "requirements.txt")
+    _, warnings = parse_manifest(tmp_path, "requirements.txt")
     assert sizes == [_TINY_LIMIT + 1]
-    assert m["warnings"] == ["requirements.txt: larger than the read limit, not read"]
+    assert [str(w) for w in warnings] == ["requirements.txt: larger than the read limit, not read"]
 
 
 def _pom_with_internal_dtd(body_attr: str) -> str:
@@ -638,10 +641,10 @@ def _pom_with_internal_dtd(body_attr: str) -> str:
 def test_a_pom_whose_dtd_entity_is_expanded_in_an_attribute_value_is_refused_quickly(tmp_path):
     (tmp_path / "pom.xml").write_text(_pom_with_internal_dtd("&a3;"), encoding="utf-8")
     start = time.perf_counter()
-    m = parse_manifest(tmp_path, "pom.xml")
+    m, warnings = parse_manifest(tmp_path, "pom.xml")
     elapsed = time.perf_counter() - start
     assert m["declared_dependencies"] == []
-    assert m["warnings"] == ["pom.xml could not be parsed as XML"]
+    assert [str(w) for w in warnings] == ["pom.xml: could not be parsed as XML"]
     assert elapsed < 1.0
 
 
@@ -652,9 +655,9 @@ def test_a_pom_with_a_bare_doctype_line_is_refused(tmp_path):
         "</dependency></dependencies></project>\n",
         encoding="utf-8",
     )
-    m = parse_manifest(tmp_path, "pom.xml")
+    m, warnings = parse_manifest(tmp_path, "pom.xml")
     assert m["declared_dependencies"] == []
-    assert m["warnings"] == ["pom.xml could not be parsed as XML"]
+    assert [str(w) for w in warnings] == ["pom.xml: could not be parsed as XML"]
 
 
 def _requirements(tmp_path, text):
@@ -665,33 +668,33 @@ def _requirements(tmp_path, text):
 def test_requirements_lines_that_are_urls_declare_no_dependency_named_after_their_scheme(tmp_path):
     # A VCS or archive URL is not a name: reading "git" or "https" out of it would
     # make an unrelated "import git" look declared.
-    m = _requirements(tmp_path, "git+https://github.com/x/y.git#egg=y\nhttps://example.com/pkg-1.0.whl\nflask\n")
+    m, _ = _requirements(tmp_path, "git+https://github.com/x/y.git#egg=y\nhttps://example.com/pkg-1.0.whl\nflask\n")
     assert m["declared_dependencies"] == ["flask"]
 
 
 def test_requirements_local_paths_and_other_url_schemes_contribute_nothing(tmp_path):
     lines = ["./local-pkg", "../sibling", "/abs/path/pkg", "file:///tmp/x.whl", "svn+ssh://host/repo"]
-    m = _requirements(tmp_path, "\n".join(lines) + "\n")
+    m, _ = _requirements(tmp_path, "\n".join(lines) + "\n")
     assert m["declared_dependencies"] == []
 
 
 def test_requirements_pep508_direct_reference_still_yields_its_name(tmp_path):
-    m = _requirements(tmp_path, "requests @ https://example.com/requests.whl\n")
+    m, _ = _requirements(tmp_path, "requests @ https://example.com/requests.whl\n")
     assert m["declared_dependencies"] == ["requests"]
 
 
 def test_requirements_ordinary_lines_keep_their_names(tmp_path):
-    m = _requirements(tmp_path, 'flask==2.0\nDjango>=4 ; python_version > "3.8"\nuvicorn[standard]\n')
+    m, _ = _requirements(tmp_path, 'flask==2.0\nDjango>=4 ; python_version > "3.8"\nuvicorn[standard]\n')
     assert m["declared_dependencies"] == ["Django", "flask", "uvicorn"]
 
 
 def test_requirements_starting_with_a_byte_order_mark_keeps_its_first_dependency(tmp_path):
     (tmp_path / "requirements.txt").write_bytes("\ufeffflask==2.0\nrequests\n".encode())
-    m = parse_manifest(tmp_path, "requirements.txt")
+    m, _ = parse_manifest(tmp_path, "requirements.txt")
     assert m["declared_dependencies"] == ["flask", "requests"]
 
 
 def test_go_mod_starting_with_a_byte_order_mark_keeps_its_first_dependency(tmp_path):
     (tmp_path / "go.mod").write_bytes("\ufeffrequire github.com/a/b v1.0.0\n".encode())
-    m = parse_manifest(tmp_path, "go.mod")
+    m, _ = parse_manifest(tmp_path, "go.mod")
     assert m["declared_dependencies"] == ["github.com/a/b"]

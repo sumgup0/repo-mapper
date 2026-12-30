@@ -67,7 +67,8 @@ def _load(tmp_path, files):
         target = tmp_path / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
-    return load_alias_tables(tmp_path, list(files))
+    tables, warnings = load_alias_tables(tmp_path, list(files))
+    return tables, [str(w) for w in warnings]
 
 
 def _config(extends=None, **options):
@@ -227,7 +228,8 @@ def test_an_unreadable_config_is_stated_and_has_no_aliases(tmp_path, content):
 
 
 def test_a_listed_config_that_is_missing_is_stated(tmp_path):
-    assert load_alias_tables(tmp_path, ["tsconfig.json"]) == ({"": _EMPTY}, [_unread("tsconfig.json")])
+    tables, warnings = load_alias_tables(tmp_path, ["tsconfig.json"])
+    assert (tables, [str(w) for w in warnings]) == ({"": _EMPTY}, [_unread("tsconfig.json")])
 
 
 def test_an_unreadable_base_is_stated_once_and_own_rules_are_kept(tmp_path):

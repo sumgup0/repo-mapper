@@ -9,7 +9,7 @@ def test_pyproject_toml_pep621_dependencies(tmp_path):
         '[project]\nname = "demo"\ndependencies = ["click>=8", "requests"]\n',
         encoding="utf-8",
     )
-    m = parse_manifest(tmp_path, "pyproject.toml")
+    m, _ = parse_manifest(tmp_path, "pyproject.toml")
     assert m["ecosystem"] == "pypi"
     assert "click" in m["declared_dependencies"]
     assert "requests" in m["declared_dependencies"]
@@ -28,7 +28,7 @@ def test_pyproject_toml_optional_dependency_extras_are_declared(tmp_path):
         'docs = ["sphinx"]\n',
         encoding="utf-8",
     )
-    m = parse_manifest(tmp_path, "pyproject.toml")
+    m, _ = parse_manifest(tmp_path, "pyproject.toml")
     assert set(m["declared_dependencies"]) == {"click", "pytest", "ruff", "sphinx"}
 
 
@@ -38,7 +38,7 @@ def test_pyproject_toml_pep735_dependency_groups_are_declared(tmp_path):
         '[project]\nname = "demo"\ndependencies = ["click"]\n\n[dependency-groups]\ntest = ["pytest", "coverage"]\n',
         encoding="utf-8",
     )
-    m = parse_manifest(tmp_path, "pyproject.toml")
+    m, _ = parse_manifest(tmp_path, "pyproject.toml")
     assert set(m["declared_dependencies"]) == {"click", "coverage", "pytest"}
 
 
@@ -49,7 +49,7 @@ def test_pyproject_toml_poetry_dev_group_dependencies_are_declared(tmp_path):
         "[tool.poetry.group.dev.dependencies]\npytest = '^8.0'\n",
         encoding="utf-8",
     )
-    m = parse_manifest(tmp_path, "pyproject.toml")
+    m, _ = parse_manifest(tmp_path, "pyproject.toml")
     assert set(m["declared_dependencies"]) == {"click", "pytest"}
 
 
@@ -60,7 +60,7 @@ def test_optional_dependency_groups_tolerate_junk_shapes(tmp_path):
         '[project]\nname = "demo"\ndependencies = ["click"]\n\n[project.optional-dependencies]\nweird = "not-a-list"\n',
         encoding="utf-8",
     )
-    m = parse_manifest(tmp_path, "pyproject.toml")
+    m, _ = parse_manifest(tmp_path, "pyproject.toml")
     assert m["declared_dependencies"] == ["click"]
 
 
@@ -79,7 +79,7 @@ def test_pyproject_toml_poetry_dependencies(tmp_path):
         ),
         encoding="utf-8",
     )
-    m = parse_manifest(tmp_path, "pyproject.toml")
+    m, _ = parse_manifest(tmp_path, "pyproject.toml")
     assert m["ecosystem"] == "pypi"
     assert "click" in m["declared_dependencies"]
     assert "requests" in m["declared_dependencies"]
@@ -100,7 +100,7 @@ def test_cargo_toml_dependencies(tmp_path):
         ),
         encoding="utf-8",
     )
-    m = parse_manifest(tmp_path, "Cargo.toml")
+    m, _ = parse_manifest(tmp_path, "Cargo.toml")
     assert m["ecosystem"] == "cargo"
     assert m["declared_dependencies"] == ["serde", "tokio"]
 
@@ -114,10 +114,10 @@ def test_find_manifests_still_includes_toml():
 
 def test_malformed_pyproject_toml_does_not_raise(tmp_path):
     (tmp_path / "pyproject.toml").write_text("this is [not valid toml", encoding="utf-8")
-    m = parse_manifest(tmp_path, "pyproject.toml")
+    m, warnings = parse_manifest(tmp_path, "pyproject.toml")
     assert m["ecosystem"] == "pypi"
     assert m["declared_dependencies"] == []
-    assert "warnings" in m
+    assert warnings
 
 
 # --- Hostile manifests ---------------------------------------------------------
@@ -139,12 +139,12 @@ def _parse_both(tmp_path, extra, *, first=False):
     results = {}
     for name, text in _DEPENDENCIES.items():
         (tmp_path / name).write_text(extra + text if first else text + extra, encoding="utf-8")
-        manifest = parse_manifest(tmp_path, name)
-        results[name] = (manifest["declared_dependencies"], manifest.get("warnings", []))
+        manifest, warnings = parse_manifest(tmp_path, name)
+        results[name] = (manifest["declared_dependencies"], [str(w) for w in warnings])
     return results
 
 
-_REFUSED = {name: ([], [f"{name} could not be parsed as TOML"]) for name in _DEPENDENCIES}
+_REFUSED = {name: ([], [f"{name}: could not be parsed as TOML"]) for name in _DEPENDENCIES}
 _ACCEPTED = {name: (["serde"], []) for name in _DEPENDENCIES}
 
 

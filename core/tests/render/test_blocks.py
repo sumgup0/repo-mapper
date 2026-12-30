@@ -21,7 +21,8 @@ import random
 import re
 import time
 
-from repomapper.render.blocks import _closed_comment_spans, _split_trailing_comment, render_markdown
+from repomapper.markdown_blocks import closed_comment_spans, split_trailing_comment
+from repomapper.render.blocks import render_markdown
 
 
 def test_h1_heading():
@@ -463,7 +464,7 @@ def _generated_comment_strings() -> list[str]:
 def test_closed_comment_scanner_finds_exactly_the_comments_the_reference_pattern_finds():
     for text in _generated_comment_strings():
         expected = [match.span() for match in _REFERENCE_CLOSED_COMMENT_RE.finditer(text)]
-        assert _closed_comment_spans(text) == expected, repr(text)
+        assert closed_comment_spans(text) == expected, repr(text)
 
 
 def test_trailing_comment_split_equals_the_reference_pattern_on_single_lines():
@@ -472,7 +473,7 @@ def test_trailing_comment_split_equals_the_reference_pattern_on_single_lines():
     for line in lines:
         match = _REFERENCE_TRAILING_COMMENT_RE.match(line)
         expected = None if match is None else (match.group("text"), match.group("comment"))
-        assert _split_trailing_comment(line) == expected, repr(line)
+        assert split_trailing_comment(line) == expected, repr(line)
 
 
 def test_many_comment_openers_with_no_closer_render_in_linear_time():
@@ -490,5 +491,5 @@ def test_many_comment_openers_after_text_with_no_closer_render_in_linear_time():
 def test_opener_overlapping_a_bang_terminator_can_still_be_closed_later():
     # "--!>" ends the first comment, but the "<!--" that ends right inside it
     # starts its content after it, so a browser closes that one at "-->".
-    assert _closed_comment_spans("<!-- a<!---!> b -->") == [(6, 19)]
-    assert _closed_comment_spans("<!-- a<!--!> b -->") == [(6, 18)]
+    assert closed_comment_spans("<!-- a<!---!> b -->") == [(6, 19)]
+    assert closed_comment_spans("<!-- a<!--!> b -->") == [(6, 18)]

@@ -65,7 +65,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Union
 
-from .fsutil import MAX_READ_BYTES, is_binary
+from .fsutil import MAX_READ_BYTES, read_text
 
 StrPath = Union[str, "os.PathLike[str]"]
 
@@ -590,20 +590,24 @@ SENSITIVE_FILE = "sensitive_file"
 # are safe to keep" is a defensible default; the safe default is "no values
 # from this file ever appear in an artifact, full stop."
 
-_SENSITIVE_FILENAME_PATTERNS: list[re.Pattern[str]] = [
-    re.compile(r"^\.env(\..*)?$", re.IGNORECASE),  # .env, .env.local, .env.production, ...
-    re.compile(r".*\.pem$", re.IGNORECASE),
-    re.compile(r".*\.key$", re.IGNORECASE),
-    re.compile(r"^id_rsa(\..*)?$", re.IGNORECASE),  # id_rsa, id_rsa.pub
-    re.compile(r".*\.keystore$", re.IGNORECASE),
-    re.compile(r".*\.p12$", re.IGNORECASE),
-    re.compile(r".*\.pfx$", re.IGNORECASE),
+# Each pattern carries the kind that ``config_files[].kind`` reports for it, so
+# what counts as a sensitive file and what it is called are one table. The
+# first match names the kind: ``id_rsa.key`` is an ssh key, not a ``*.key``.
+_SENSITIVE_FILE_KINDS: list[tuple[str, re.Pattern[str]]] = [
+    ("env", re.compile(r"^\.env(\..*)?$", re.IGNORECASE)),  # .env, .env.local, .env.production, ...
+    ("pem", re.compile(r".*\.pem$", re.IGNORECASE)),
+    ("ssh_key", re.compile(r"^id_rsa(\..*)?$", re.IGNORECASE)),  # id_rsa, id_rsa.pub
+    ("key", re.compile(r".*\.key$", re.IGNORECASE)),
+    ("keystore", re.compile(r".*\.keystore$", re.IGNORECASE)),
+    ("keystore", re.compile(r".*\.p12$", re.IGNORECASE)),
+    ("keystore", re.compile(r".*\.pfx$", re.IGNORECASE)),
 ]
 
 
-def _is_sensitive_filename(relpath: str) -> bool:
+def sensitive_file_kind(relpath: str) -> str | None:
+    """The kind of sensitive file ``relpath`` is named as, or ``None`` if it is not one."""
     name = Path(relpath).name
-    return any(pattern.match(name) for pattern in _SENSITIVE_FILENAME_PATTERNS)
+    return next((kind for kind, pattern in _SENSITIVE_FILE_KINDS if pattern.match(name)), None)
 
 
 def config_keys_only(relpath: str, text: str) -> list[str]:
@@ -629,7 +633,7 @@ def config_keys_only(relpath: str, text: str) -> list[str]:
     matching how a human would skim a ``.env`` file's shape; determinism
     still holds because the input file's line order is itself fixed.
     """
-    if not _is_sensitive_filename(relpath):
+    if sensitive_file_kind(relpath) is None:
         return []
     keys: list[str] = []
     # The quote character of a value that opened on an earlier line and has
@@ -733,26 +737,6 @@ def _is_config_like_filename(relpath: str) -> bool:
     return bool(suffix) and suffix[1:].lower() in _CONFIG_LIKE_EXTENSIONS
 
 
-def _read_text_guarded(root: Path, relpath: str) -> str | None:
-    """Read ``relpath``'s text via the shared binary/size guards.
-
-    Mirrors ``imports_py._read_source_guarded`` / ``stubs._read_text_guarded``:
-    returns ``None`` (never raises) for binary, missing, or otherwise
-    unreadable files. One leading byte order mark is dropped: Windows editors
-    write it, and left in place it glues itself to the first line, so a
-    ``.env``'s first key went unreported.
-    """
-    abs_path = root / relpath
-    if is_binary(abs_path):
-        return None
-    try:
-        with open(abs_path, "rb") as handle:
-            raw = handle.read(MAX_READ_BYTES)
-    except OSError:
-        return None
-    return raw.decode("utf-8", "replace").removeprefix("\ufeff")
-
-
 def _merge_counts(total: dict[str, int], addition: dict[str, int]) -> None:
     for type_name, n in addition.items():
         total[type_name] = total.get(type_name, 0) + n
@@ -804,11 +788,15 @@ def scan_and_redact_repo_text(root: StrPath, files: list[str]) -> dict[str, Any]
     config_files: dict[str, list[str]] = {}
 
     for relpath in files:
-        text = _read_text_guarded(root_path, relpath)
+        text = read_text(root_path / relpath, MAX_READ_BYTES)
         if text is None:
             continue
+        # One leading byte order mark is dropped: Windows editors write it, and
+        # left in place it glues itself to the first line, so a ``.env``'s first
+        # key went unreported.
+        text = text.removeprefix("\ufeff")
 
-        if _is_sensitive_filename(relpath):
+        if sensitive_file_kind(relpath) is not None:
             keys = config_keys_only(relpath, text)
             if keys:
                 config_files[relpath] = keys

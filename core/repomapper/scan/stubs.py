@@ -22,9 +22,10 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Union
 
-from .fsutil import MAX_READ_BYTES, is_binary
+from .fsutil import MAX_READ_BYTES, is_binary, read_text
 from .languages import OTHER, detect_language
 from .tests_layout import is_test_dir_path, is_test_file
+from .warning import ScanWarning
 
 StrPath = Union[str, "os.PathLike[str]"]
 
@@ -159,25 +160,6 @@ def _mock_fake_finding(relpath: str) -> list[dict[str, Any]]:
     return []
 
 
-def _read_text_guarded(root: Path, relpath: str) -> str | None:
-    """Read ``relpath``'s text via the shared binary/size guards.
-
-    Mirrors ``imports_py._read_source_guarded``: returns ``None`` (never
-    raises) for binary, missing, or otherwise unreadable files so a single
-    bad path degrades to "no findings for this file" instead of aborting the
-    whole scan.
-    """
-    abs_path = root / relpath
-    if is_binary(abs_path):
-        return None
-    try:
-        with open(abs_path, "rb") as handle:
-            raw = handle.read(MAX_READ_BYTES)
-    except OSError:
-        return None
-    return raw.decode("utf-8", "replace")
-
-
 def find_stubs(root: StrPath, files: list[str]) -> list[dict[str, Any]]:
     """Scan ``files`` for stub/placeholder markers.
 
@@ -189,7 +171,7 @@ def find_stubs(root: StrPath, files: list[str]) -> list[dict[str, Any]]:
     Returns:
         A list of ``{"path": relpath, "line": int, "marker": str}`` findings,
         sorted by ``(path, line)``. Each non-binary, size-guarded file
-        (``fsutil`` guards -- see ``_read_text_guarded``) is scanned
+        (``fsutil.read_text``) is scanned
         line-by-line for:
 
         - ``raise NotImplementedError`` -> marker ``"NotImplementedError"``
@@ -217,7 +199,7 @@ def find_stubs(root: StrPath, files: list[str]) -> list[dict[str, Any]]:
     return find_stubs_with_warnings(root, files)[0]
 
 
-def find_stubs_with_warnings(root: StrPath, files: list[str]) -> tuple[list[dict[str, Any]], list[str]]:
+def find_stubs_with_warnings(root: StrPath, files: list[str]) -> tuple[list[dict[str, Any]], list[ScanWarning]]:
     """``find_stubs`` plus a warning for each file over the per-file cap.
 
     At most ``_MAX_FINDINGS_PER_FILE`` findings are kept for one file, the
@@ -226,11 +208,11 @@ def find_stubs_with_warnings(root: StrPath, files: list[str]) -> tuple[list[dict
     """
     root_path = Path(root)
     findings: list[dict[str, Any]] = []
-    warnings: list[str] = []
+    warnings: list[ScanWarning] = []
     for relpath in files:
         file_findings = _mock_fake_finding(relpath)
         matched = len(file_findings)
-        text = _read_text_guarded(root_path, relpath)
+        text = read_text(root_path / relpath, MAX_READ_BYTES)
         if text is not None:
             line_findings, line_matched = _line_findings(
                 relpath, text.splitlines(), _MAX_FINDINGS_PER_FILE - len(file_findings)
@@ -240,14 +222,16 @@ def find_stubs_with_warnings(root: StrPath, files: list[str]) -> tuple[list[dict
         left_out = matched - len(file_findings)
         if left_out > 0:
             warnings.append(
-                f"{relpath}: {left_out} stub marker(s) left out (more than {_MAX_FINDINGS_PER_FILE} in one file)"
+                ScanWarning(
+                    f"stub marker(s) left out (more than {_MAX_FINDINGS_PER_FILE} in one file)", relpath, count=left_out
+                )
             )
         findings.extend(file_findings)
     findings.sort(key=lambda finding: (finding["path"], finding["line"]))
     return findings, warnings
 
 
-def stub_coverage_warnings(root: StrPath, files: list[str]) -> list[str]:
+def stub_coverage_warnings(root: StrPath, files: list[str]) -> list[ScanWarning]:
     """Name the file types whose comment style the scan does not know, so a
     count of 0 is not read as "nothing unfinished there".
 
@@ -274,6 +258,8 @@ def stub_coverage_warnings(root: StrPath, files: list[str]) -> list[str]:
     if len(named) < len(unread):
         named.append(f"and {len(unread) - len(named)} more type(s)")
     return [
-        f"TODO and FIXME looked for only after # in {sum(unread.values())} file(s) "
-        f"of unrecognized types: {', '.join(named)}"
+        ScanWarning(
+            f"TODO and FIXME looked for only after # in {sum(unread.values())} file(s) "
+            f"of unrecognized types: {', '.join(named)}"
+        )
     ]

@@ -21,9 +21,10 @@ import sys
 from pathlib import Path, PurePosixPath
 from typing import Any, Union
 
-from .fsutil import MAX_EDGES_PER_FILE, MAX_READ_BYTES, edges_left_out_warning, is_binary
+from .fsutil import MAX_EDGES_PER_FILE, MAX_READ_BYTES, edges_left_out_warning, read_text
 from .languages import detect_language
 from .plain_text import _MAX_SPECIFIER_LENGTH, is_plain_specifier
+from .warning import ScanWarning
 
 StrPath = Union[str, "os.PathLike[str]"]
 
@@ -572,33 +573,12 @@ class _EdgeCollector:
             self._emit(specifier, to_path, resolution, confidence)
 
 
-def _read_source_guarded(root: Path, relpath: str) -> str | None:
-    """Read a ``.py`` file's text via the shared binary/size guards.
-
-    Returns ``None`` (never raises) for binary or unreadable files, so the
-    caller can skip them the same way ``fsutil`` guards are used elsewhere in
-    the scanner (e.g. ``entrypoints.py``).
-    """
-    abs_path = root / relpath
-    if is_binary(abs_path):
-        return None
-    try:
-        with open(abs_path, "rb") as handle:
-            raw = handle.read(MAX_READ_BYTES)
-    except OSError:
-        return None
-    # A UTF-8 byte order mark is valid Python source (the interpreter skips it),
-    # but ast.parse given a str that still starts with U+FEFF calls it a syntax
-    # error. npm.py and toml_manifests.py strip it the same way.
-    return raw.decode("utf-8", "replace").removeprefix("\ufeff")
-
-
 def extract_edges(
     root: StrPath,
     files: list[str],
     module_map: dict[str, str],
     manifests: list[dict[str, Any]] | None = None,
-) -> tuple[list[dict[str, Any]], list[str]]:
+) -> tuple[list[dict[str, Any]], list[ScanWarning]]:
     """Extract Python import edges from ``files``, resolved via ``ast``.
 
     Only files where :func:`~repomapper.scan.languages.detect_language`
@@ -645,37 +625,44 @@ def extract_edges(
     # relative import from a root file can name; without one it stays unresolved.
     root_is_package = "__init__.py" in files
     edges: list[dict[str, Any]] = []
-    warnings: list[str] = []
+    warnings: list[ScanWarning] = []
 
     if any(detect_language(f) in _NON_PYTHON_SOURCE_LANGUAGES for f in files):
         # Once per call, not once per file: this is a scope statement about
         # the run as a whole, not a per-file diagnostic.
-        warnings.append(_CROSS_LANGUAGE_SCOPE_WARNING)
+        warnings.append(ScanWarning(_CROSS_LANGUAGE_SCOPE_WARNING))
 
     for relpath in files:
         if detect_language(relpath) != "python":
             continue  # non-Python files (source or otherwise) are never
             # processed for edges at all in v1 -- see the scope warning above.
-        source = _read_source_guarded(root_path, relpath)
+        source = read_text(root_path / relpath, MAX_READ_BYTES)
         if source is None:
             continue  # binary or unreadable; nothing to parse
+        # A UTF-8 byte order mark is valid Python source (the interpreter skips it),
+        # but ast.parse given a str that still starts with U+FEFF calls it a syntax
+        # error. npm.py and toml_manifests.py strip it the same way.
+        source = source.removeprefix("\ufeff")
         try:
             tree = _parse_python(source, filename=relpath)
         except SyntaxError:
-            warnings.append(f"{relpath}: syntax error, imports not extracted")
+            warnings.append(ScanWarning("syntax error, imports not extracted", relpath))
             continue
         except (ValueError, RecursionError, MemoryError):
             # The parser's own depth limits (see "Hostile source" above). ValueError
             # is kept because it is what ast.parse documents for bad input.
-            warnings.append(f"{relpath}: could not be parsed, imports not extracted")
+            warnings.append(ScanWarning("could not be parsed, imports not extracted", relpath))
             continue
         collector = _EdgeCollector(relpath, module_map, stdlib_names, third_party_names, root_is_package)
         collector.collect(tree)
         edges.extend(collector.edges)
         if collector.not_plain:
             warnings.append(
-                f"{relpath}: {collector.not_plain} python import(s) left out because the specifier "
-                "is not a plain path or name"
+                ScanWarning(
+                    "python import(s) left out because the specifier is not a plain path or name",
+                    relpath,
+                    count=collector.not_plain,
+                )
             )
         if collector.left_out:
             warnings.append(edges_left_out_warning(relpath, collector.left_out))

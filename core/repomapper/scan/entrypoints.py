@@ -29,8 +29,7 @@ from pathlib import Path
 from typing import Any, Union
 
 from .cargo import find_cargo_binaries, read_manifests
-from .fsutil import MAX_READ_BYTES, is_binary
-from .manifests import parse_manifest
+from .fsutil import MAX_READ_BYTES, read_text
 from .npm import read_package_json
 
 StrPath = Union[str, "os.PathLike[str]"]
@@ -81,16 +80,8 @@ _FILENAME_KIND: dict[str, str] = {
 
 
 def _read_text_guarded(root: Path, relpath: str) -> str:
-    """Read a file's text via the shared binary/size guards, or "" if skipped."""
-    abs_path = root / relpath
-    if is_binary(abs_path):
-        return ""
-    try:
-        with open(abs_path, "rb") as handle:
-            raw = handle.read(MAX_READ_BYTES)
-    except OSError:
-        return ""
-    return raw.decode("utf-8", "replace")
+    """A file's text via the shared binary/size guards, or "" if it is skipped."""
+    return read_text(root / relpath, MAX_READ_BYTES) or ""
 
 
 _parse_python = ast.parse  # module-level, so tests can replace it
@@ -144,12 +135,6 @@ def _detect_python_main_guard(root: Path, relpath: str) -> dict[str, Any]:
 def _detect_package_json(root: Path, relpath: str) -> dict[str, Any]:
     if Path(relpath).name != "package.json":
         return {}
-    manifest = parse_manifest(root, relpath)
-    if manifest.get("ecosystem") != "npm":
-        return {}
-    # Re-read the raw fields parse_manifest doesn't surface (bin, scripts.start)
-    # directly from the manifest text, since parse_manifest's declared shape
-    # only exposes dependencies/scripts-as-a-whole, not individual script names.
     data = read_package_json(root, relpath)
     if data is None:
         return {}
