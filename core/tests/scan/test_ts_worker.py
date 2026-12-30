@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from repomapper.scan import ts_accelerator
+from repomapper.scan import process_memory, ts_accelerator
 from repomapper.scan.ts_accelerator import Extraction, ExtractionFailed, WorkerExtractor
 
 # Speaks the worker protocol. The first bytes of each source pick its behavior.
@@ -212,8 +212,8 @@ def test_plain_check_is_applied_to_the_exported_names_the_worker_returns(worker)
 def test_worker_is_inside_the_memory_limit_from_its_first_instruction(worker, tmp_path):
     """L6: a venv's python.exe is a launcher that starts the real interpreter as a
     child, so the job has to be in place before the launcher runs at all."""
-    limit = ts_accelerator._ProcessMemoryLimit(200 * 1024 * 1024)
-    assert limit.popen_arguments()["creationflags"] & ts_accelerator._CREATE_SUSPENDED
+    limit = process_memory.ProcessMemoryLimit(200 * 1024 * 1024)
+    assert limit.popen_arguments()["creationflags"] & process_memory._CREATE_SUSPENDED
     extract = worker(memory_bytes=200 * 1024 * 1024)
     with pytest.raises(ExtractionFailed):
         extract(b"ALLOCATE", False)
