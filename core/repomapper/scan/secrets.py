@@ -590,20 +590,24 @@ SENSITIVE_FILE = "sensitive_file"
 # are safe to keep" is a defensible default; the safe default is "no values
 # from this file ever appear in an artifact, full stop."
 
-_SENSITIVE_FILENAME_PATTERNS: list[re.Pattern[str]] = [
-    re.compile(r"^\.env(\..*)?$", re.IGNORECASE),  # .env, .env.local, .env.production, ...
-    re.compile(r".*\.pem$", re.IGNORECASE),
-    re.compile(r".*\.key$", re.IGNORECASE),
-    re.compile(r"^id_rsa(\..*)?$", re.IGNORECASE),  # id_rsa, id_rsa.pub
-    re.compile(r".*\.keystore$", re.IGNORECASE),
-    re.compile(r".*\.p12$", re.IGNORECASE),
-    re.compile(r".*\.pfx$", re.IGNORECASE),
+# Each pattern carries the kind that ``config_files[].kind`` reports for it, so
+# what counts as a sensitive file and what it is called are one table. The
+# first match names the kind: ``id_rsa.key`` is an ssh key, not a ``*.key``.
+_SENSITIVE_FILE_KINDS: list[tuple[str, re.Pattern[str]]] = [
+    ("env", re.compile(r"^\.env(\..*)?$", re.IGNORECASE)),  # .env, .env.local, .env.production, ...
+    ("pem", re.compile(r".*\.pem$", re.IGNORECASE)),
+    ("ssh_key", re.compile(r"^id_rsa(\..*)?$", re.IGNORECASE)),  # id_rsa, id_rsa.pub
+    ("key", re.compile(r".*\.key$", re.IGNORECASE)),
+    ("keystore", re.compile(r".*\.keystore$", re.IGNORECASE)),
+    ("keystore", re.compile(r".*\.p12$", re.IGNORECASE)),
+    ("keystore", re.compile(r".*\.pfx$", re.IGNORECASE)),
 ]
 
 
-def _is_sensitive_filename(relpath: str) -> bool:
+def sensitive_file_kind(relpath: str) -> str | None:
+    """The kind of sensitive file ``relpath`` is named as, or ``None`` if it is not one."""
     name = Path(relpath).name
-    return any(pattern.match(name) for pattern in _SENSITIVE_FILENAME_PATTERNS)
+    return next((kind for kind, pattern in _SENSITIVE_FILE_KINDS if pattern.match(name)), None)
 
 
 def config_keys_only(relpath: str, text: str) -> list[str]:
@@ -629,7 +633,7 @@ def config_keys_only(relpath: str, text: str) -> list[str]:
     matching how a human would skim a ``.env`` file's shape; determinism
     still holds because the input file's line order is itself fixed.
     """
-    if not _is_sensitive_filename(relpath):
+    if sensitive_file_kind(relpath) is None:
         return []
     keys: list[str] = []
     # The quote character of a value that opened on an earlier line and has
@@ -808,7 +812,7 @@ def scan_and_redact_repo_text(root: StrPath, files: list[str]) -> dict[str, Any]
         if text is None:
             continue
 
-        if _is_sensitive_filename(relpath):
+        if sensitive_file_kind(relpath) is not None:
             keys = config_keys_only(relpath, text)
             if keys:
                 config_files[relpath] = keys

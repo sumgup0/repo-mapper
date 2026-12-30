@@ -340,3 +340,20 @@ def test_stub_markers_past_the_per_file_limit_are_counted_in_the_map_warnings(tm
 
     assert len(detail["stubs"]) == 3
     assert "todo.py: 7 stub marker(s) left out (more than 3 in one file)" in detail["warnings"]
+
+
+def test_a_sensitive_file_gets_its_kind_whatever_the_case_of_its_name(tmp_path):
+    # The redaction step matches these names without regard to case, so the
+    # kind must too: each of these used to be listed with kind "unknown".
+    for name in (".ENV", "ID_RSA", "conf/.Env.local", "certs/Server.PEM"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text("A=1\n", encoding="utf-8")
+
+    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+
+    assert {entry["path"]: entry["kind"] for entry in detail["config_files"]} == {
+        ".ENV": "env",
+        "ID_RSA": "ssh_key",
+        "certs/Server.PEM": "pem",
+        "conf/.Env.local": "env",
+    }

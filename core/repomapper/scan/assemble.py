@@ -26,9 +26,9 @@ notes and are handled here, not upstream:
    The schema (§6) wants ``config_files: List[{path, kind}]`` -- a list of
    objects where ``kind`` is a file-*type* classification (``"env"``,
    ``"pem"``, ...), not key names. These are two independent deltas
-   (dict -> list, key-names -> kind), not a rename. Nothing upstream
-   produces a ``kind`` string at all, so it is derived here from *which*
-   sensitive-filename pattern matched (see ``_CONFIG_FILE_KIND_PATTERNS``).
+   (dict -> list, key-names -> kind), not a rename. The kind comes from
+   ``secrets.sensitive_file_kind``, the same table that decided the file
+   was sensitive.
    The original per-file key-name list is not dropped: since nothing in the
    schema forbids an additional field and the key names are useful context
    for a reader deciding whether a config file needs a closer look, each
@@ -62,7 +62,7 @@ from .inventory import DEFAULT_IGNORES, list_files_checked
 from .languages import detect_language, language_stats
 from .manifests import find_manifests, parse_manifest
 from .plain_text import is_plain_label
-from .secrets import scan_and_redact_repo_text
+from .secrets import scan_and_redact_repo_text, sensitive_file_kind
 from .stubs import find_stubs_with_warnings, stub_coverage_warnings
 from .tests_layout import detect_test_layout, is_test_file
 from .ts_accelerator import TsAccelerator
@@ -74,47 +74,6 @@ StrPath = Union[str, "os.PathLike[str]"]
 # set inventory.list_files uses to filter, imported above rather than
 # redefined here so the two can never drift apart.
 
-# --- config_files kind classification ---------------------------------------
-#
-# secrets.py's own sensitive-filename patterns are private
-# (_SENSITIVE_FILENAME_PATTERNS / _is_sensitive_filename): this module does
-# not reach into those underscore-prefixed names, since scan_and_redact_repo_text
-# already tells us definitively *which* paths were treated as sensitive (the
-# keys of its returned config_files dict) -- what's missing is only the
-# *kind* label for each, which nothing upstream computes at all (per
-# integration note 3). This mapping mirrors secrets.py's own pattern set
-# (order matters: first match wins, most specific first) purely for
-# classification, not for deciding sensitivity -- that decision was already
-# made upstream.
-_CONFIG_FILE_KIND_PATTERNS: list[tuple] = [
-    ("env", lambda name: name == ".env" or name.startswith(".env.")),
-    ("pem", lambda name: name.lower().endswith(".pem")),
-    ("ssh_key", lambda name: name == "id_rsa" or name.startswith("id_rsa.")),
-    ("key", lambda name: name.lower().endswith(".key")),
-    ("keystore", lambda name: name.lower().endswith(".keystore")),
-    ("keystore", lambda name: name.lower().endswith(".p12")),
-    ("keystore", lambda name: name.lower().endswith(".pfx")),
-]
-
-
-def _config_file_kind(relpath: str) -> str:
-    """Classify a sensitive config file's *kind* from its filename.
-
-    Mirrors the pattern set ``secrets.py`` uses to decide sensitivity in the
-    first place (``.env``/``.env.*`` -> ``"env"``, ``*.pem`` -> ``"pem"``,
-    ``id_rsa*`` -> ``"ssh_key"``, ``*.key`` -> ``"key"``,
-    ``*.keystore``/``*.p12``/``*.pfx`` -> ``"keystore"``). Falls back to
-    ``"unknown"`` for a path that reached here via ``config_files`` without
-    matching any of these -- defensive only, since every key in
-    ``scan_and_redact_repo_text``'s ``config_files`` result already passed
-    ``secrets.py``'s own sensitivity check.
-    """
-    name = Path(relpath).name
-    for kind, predicate in _CONFIG_FILE_KIND_PATTERNS:
-        if predicate(name):
-            return kind
-    return "unknown"
-
 
 def _reshape_config_files(config_files_by_path: dict[str, list[str]]) -> list[dict[str, Any]]:
     """Reshape secrets.py's ``{path: [keys]}`` into the schema's ``[{path, kind, keys}]``.
@@ -125,7 +84,11 @@ def _reshape_config_files(config_files_by_path: dict[str, list[str]]) -> list[di
     chosen by the scanned repository, so only plain labels are kept.
     """
     return [
-        {"path": path, "kind": _config_file_kind(path), "keys": sorted(key for key in keys if is_plain_label(key))}
+        {
+            "path": path,
+            "kind": sensitive_file_kind(path) or "unknown",
+            "keys": sorted(key for key in keys if is_plain_label(key)),
+        }
         for path, keys in sorted(config_files_by_path.items())
     ]
 
