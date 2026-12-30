@@ -91,8 +91,9 @@ _DETAIL_DICT_KEYS = ("languages", "tests", "secrets_redacted")
 # entrypoints[].kind: "build" was explicitly descoped from v1 (design doc
 # §6 -- sketched originally, but no detector produces it and nothing
 # downstream consumes it), so a stray "build" value is a real structural
-# violation to catch, not a value to silently allow through.
-_VALID_ENTRYPOINT_KINDS = frozenset({"cli", "server", "main"})
+# violation to catch, not a value to silently allow through. A tuple, so an
+# unhashable junk value (a list or an object) compares unequal instead of raising.
+_VALID_ENTRYPOINT_KINDS = ("cli", "server", "main")
 
 # packages[].ecosystem and packages[].depends_on[].kind. Tuples, so an
 # unhashable junk value compares unequal instead of raising.

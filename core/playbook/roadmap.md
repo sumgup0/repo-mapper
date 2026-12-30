@@ -96,14 +96,13 @@ Two `##`/`###` headings with identical text produce colliding `id` and
 `href="#..."` slugs: invalid HTML, and the second instance is unreachable by its
 own nav anchor.
 
-Confirmed real, and **not** a cheap fix. The renderer's heading-id assignment and
-its nav builder are two independent traversals of the same document, recognizing
-different heading levels by different mechanisms. A naive per-module "count how
-many times I have seen this slug" counter would compute *different* disambiguated
-slugs in each traversal, silently reintroducing the same nav/id mismatch in a
-subtler form that looks fixed but is not. A correct fix needs either a shared
-document-scoped slug registry threaded through both call sites, or one unified
-heading traversal both consume.
+Confirmed real. The renderer and the nav builder now read their headings from one
+traversal (`repomapper.markdown_blocks.split_blocks`, since 2026-12-30), which
+removes the larger obstacle: they can no longer disagree about what a heading is.
+Each still turns a heading's text into a slug on its own, though, so a "count how
+many times I have seen this slug" counter added to one of them would give ids and
+links that differ. A correct fix assigns the disambiguated slugs once, over the
+heading blocks, and has both the renderer and the nav use that result.
 
 **Status:** deliberately addressed at the authoring level in v1 instead. Every
 archetype requires section titles to be unique document-wide, and qualifies the
