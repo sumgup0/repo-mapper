@@ -30,7 +30,7 @@ def _write(root, files):
 
 def _detail(root, files):
     _write(root, files)
-    return build_detail(root, "HEAD", plain_dir=True)
+    return build_detail(root, plain_dir=True)
 
 
 def _go(detail):
@@ -152,7 +152,7 @@ def test_a_go_file_keeps_at_most_the_per_file_limit_of_edges(tmp_path):
 def test_a_binary_go_file_gives_no_edge_and_is_reported_as_unreadable(tmp_path):
     _write(tmp_path, {"go.mod": _MOD})
     (tmp_path / "a.go").write_bytes(b'package a\n\nimport "fmt"\n\x00\n')
-    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    detail = build_detail(tmp_path, plain_dir=True)
     assert _go(detail) == []
     assert "a.go: could not be read, go imports not extracted" in _warnings(detail)
 
@@ -160,7 +160,7 @@ def test_a_binary_go_file_gives_no_edge_and_is_reported_as_unreadable(tmp_path):
 def test_a_binary_go_mod_is_unusable_and_its_imports_are_classified_but_not_resolved(tmp_path):
     _write(tmp_path, {"a.go": 'package a\n\nimport (\n"fmt"\n"example.com/m/x"\n)\n'})
     (tmp_path / "go.mod").write_bytes(b"module example.com/m\n\x00\n")
-    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    detail = build_detail(tmp_path, plain_dir=True)
     assert [(edge["raw_specifier"], edge["resolution"], edge["confidence"]) for edge in _go(detail)] == [
         ("example.com/m/x", "unresolved", "high"),
         ("fmt", "external", "high"),
@@ -282,7 +282,7 @@ def test_a_pruned_map_buckets_a_go_directory_target_by_its_first_segment(tmp_pat
             "doc.go": "package m\n",
         },
     )
-    built = build_map(tmp_path, "HEAD", max_tokens=1, plain_dir=True)
+    built = build_map(tmp_path, max_tokens=1, plain_dir=True)
     edges = built["detail"]["import_edges"]
     assert {"from_module": "cmd", "to_module": "store", "count": 1} in edges
     assert {"from_module": "cmd", "to_module": ".", "count": 1} in edges

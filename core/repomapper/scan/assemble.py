@@ -56,12 +56,12 @@ from .entrypoints import find_entrypoints
 from .imports_go import scan_go
 from .imports_py import build_module_map, extract_edges
 from .imports_ts import scan_typescript
-from .inventory import DEFAULT_IGNORES, list_files_checked
+from .inventory import DEFAULT_IGNORES, list_files
 from .languages import detect_language, file_loc, language_totals
 from .manifests import find_manifests, parse_manifest
 from .plain_text import is_plain_label
 from .secrets import scan_and_redact_repo_text, sensitive_file_kind
-from .stubs import find_stubs_with_warnings, stub_coverage_warnings
+from .stubs import find_stubs, stub_coverage_warnings
 from .tests_layout import detect_test_layout, is_test_file
 from .ts_accelerator import TsAccelerator
 from .warning import ScanWarning
@@ -186,28 +186,14 @@ def _build_modules(files: list[str]) -> list[dict[str, Any]]:
     return [{"name": name, "file_count": counts[name]} for name in sorted(counts)]
 
 
-def _is_config_path(relpath: str, config_file_paths: Any) -> bool:
-    """Return ``True`` if ``relpath`` should be flagged ``files[].is_config``.
-
-    A file counts as config if it was already classified as a sensitive
-    config file by the redaction pipeline (``config_files[]``, which is the
-    authoritative "this is a secrets-bearing config file" signal already
-    computed upstream) -- there is no separate, independent notion of
-    "config" computed here; reusing that set avoids a second, possibly
-    inconsistent definition of "config file" living in this module.
-    """
-    return relpath in config_file_paths
-
-
 def build_detail(
     root: StrPath,
-    ref: str,
     *,
     plain_dir: bool = False,
     ts_accelerator: TsAccelerator | None = None,
     ts_unavailable: str = "not requested",
 ) -> dict[str, Any]:
-    """Assemble the full "detail" tier of ``repo-map.json`` for ``root`` at ``ref``.
+    """Assemble the full "detail" tier of ``repo-map.json`` for the files on disk under ``root``.
 
     Orchestrates every M1-M4 scanner module in one deterministic pass:
     ``list_files`` -> ``find_manifests`` +
@@ -222,13 +208,6 @@ def build_detail(
 
     Args:
         root: Repository root to scan.
-        ref: The git ref this scan represents. Not currently used to check
-            out or diff anything (the scan always reads the working tree at
-            ``root`` as it stands) -- accepted here so the detail dict's
-            caller (the CLI, Task 24) has a single place to thread it
-            through if a future revision needs it, and because ``ref``
-            travels alongside ``root`` conceptually even though today's
-            scan is ref-agnostic (it inspects whatever is on disk).
         plain_dir: Forwarded to ``inventory.list_files`` unchanged. When
             ``True``, the file inventory is built by walking the
             filesystem and makes **no** git calls at all (for a directory
@@ -260,12 +239,10 @@ def build_detail(
             into an actionable, non-crashing CLI message is Task 24's job
             (the CLI), not this orchestration function's.
     """
-    del ref  # accepted for interface symmetry with the CLI; scan is ref-agnostic today
-
     root_path = Path(root)
     # GitInventoryError propagates (git mode only). The warnings say what was
     # left out as not being a regular file inside the root.
-    files, inventory_warnings = list_files_checked(root_path, plain_dir=plain_dir)
+    files, inventory_warnings = list_files(root_path, plain_dir=plain_dir)
 
     manifests: list[dict[str, Any]] = []
     manifest_warnings: list[ScanWarning] = []
@@ -296,7 +273,7 @@ def build_detail(
 
     packages, package_warnings = find_cargo_packages(read_manifests(root_path, files))
 
-    stubs, stub_limit_warnings = find_stubs_with_warnings(root_path, files)
+    stubs, stub_limit_warnings = find_stubs(root_path, files)
     stub_warnings = [*stub_limit_warnings, *stub_coverage_warnings(root_path, files)]
 
     redaction = scan_and_redact_repo_text(root_path, files)
@@ -319,7 +296,8 @@ def build_detail(
                 "size_bytes": size_bytes,
                 "loc": file_loc(abs_path),
                 "is_test": is_test_file(relpath),
-                "is_config": _is_config_path(relpath, config_file_paths),
+                # config_files[] is the one definition of a config file in the map.
+                "is_config": relpath in config_file_paths,
                 "is_entrypoint": relpath in entrypoint_paths,
             }
         )
@@ -402,19 +380,6 @@ def _edge_counts_by_resolution(import_edges: list[dict[str, Any]]) -> dict[str, 
     return {resolution: counts[resolution] for resolution in sorted(counts)}
 
 
-def _language_loc_summary(languages: dict[str, dict[str, int]]) -> dict[str, dict[str, int]]:
-    """Pass through ``languages{}`` as-is for the summary tier.
-
-    ``languages{}`` (from ``language_totals``) is already a compact
-    per-language ``{files, loc}`` aggregate -- there is nothing further to
-    compress here, so the summary carries the same dict rather than
-    reconstructing an equivalent one. Kept as its own function (rather than
-    inlined in ``summarize``) so each summary field has one clearly-named
-    place to look, matching the rest of this module's style.
-    """
-    return languages
-
-
 def summarize(detail: dict[str, Any]) -> dict[str, Any]:
     """Produce the compact "summary" tier of ``repo-map.json`` from ``detail``.
 
@@ -452,7 +417,7 @@ def summarize(detail: dict[str, Any]) -> dict[str, Any]:
     return {
         "modules": detail["modules"],
         "entrypoints": detail["entrypoints"],
-        "languages": _language_loc_summary(detail["languages"]),
+        "languages": detail["languages"],
         "edge_counts": _edge_counts_by_resolution(detail["import_edges"]),
         "stub_count": len(detail["stubs"]),
     }
@@ -648,7 +613,6 @@ def prune(detail: dict[str, Any], summary: dict[str, Any], max_tokens: int) -> t
 
 def build_map(
     root: StrPath,
-    ref: str,
     *,
     max_tokens: int,
     plain_dir: bool = False,
@@ -667,7 +631,6 @@ def build_map(
 
     Args:
         root: Repository root to scan.
-        ref: The git ref this scan represents (see ``build_detail``).
         max_tokens: Token ceiling passed to ``prune``.
         plain_dir: Forwarded unchanged to ``build_detail`` (and, in turn,
             ``inventory.list_files``) -- see ``build_detail``'s docstring.
@@ -683,7 +646,7 @@ def build_map(
             in turn, ``list_files``) when ``plain_dir`` is ``False`` and
             ``root`` is not a git repository.
     """
-    detail = build_detail(root, ref, plain_dir=plain_dir, ts_accelerator=ts_accelerator, ts_unavailable=ts_unavailable)
+    detail = build_detail(root, plain_dir=plain_dir, ts_accelerator=ts_accelerator, ts_unavailable=ts_unavailable)
     summary = summarize(detail)
     pruned_detail, truncation_applied, pruning_notes = prune(detail, summary, max_tokens)
     return {

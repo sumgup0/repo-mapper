@@ -45,7 +45,7 @@ def _mkrepo_via_subprocess(tmp_path):
 
 def test_summarize_contains_required_fields(tmp_path):
     root = _mkrepo_via_subprocess(tmp_path)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     summary = summarize(detail)
 
     assert "modules" in summary
@@ -63,7 +63,7 @@ def test_summarize_contains_required_fields(tmp_path):
 
 def test_summarize_edge_counts_breakdown(tmp_path):
     root = _mkrepo_via_subprocess(tmp_path)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     summary = summarize(detail)
     # edge_counts should break down by resolution so an agent can see
     # resolved/unresolved/external counts without loading import_edges[].
@@ -77,14 +77,14 @@ def test_summarize_edge_counts_breakdown(tmp_path):
 
 def test_summarize_stub_count_matches_detail(tmp_path):
     root = _mkrepo_via_subprocess(tmp_path)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     summary = summarize(detail)
     assert summary["stub_count"] == len(detail["stubs"])
 
 
 def test_summarize_is_much_smaller_than_detail(tmp_path):
     root = _mkrepo_via_subprocess(tmp_path)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     summary = summarize(detail)
 
     detail_size = len(json.dumps(detail))
@@ -94,7 +94,7 @@ def test_summarize_is_much_smaller_than_detail(tmp_path):
 
 def test_summarize_deterministic(tmp_path):
     root = _mkrepo_via_subprocess(tmp_path)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     first = summarize(detail)
     second = summarize(detail)
     assert first == second

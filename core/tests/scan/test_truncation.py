@@ -1,6 +1,6 @@
 """Tests for deterministic truncation under a token ceiling (Task 23).
 
-``build_map(root, ref, max_tokens=...)`` is the map-building entry point
+``build_map(root, max_tokens=...)`` is the map-building entry point
 this task's brief refers to: it composes build_detail + summarize + the
 pruning step into one call so a tiny ``max_tokens`` on a multi-file fixture
 can be exercised end to end, exactly as the task brief describes ("call the
@@ -42,7 +42,7 @@ def _mkrepo(tmp_path, n_files=8):
 
 def test_tiny_max_tokens_triggers_truncation(tmp_path):
     root = _mkrepo(tmp_path)
-    result = build_map(root, "HEAD", max_tokens=50)
+    result = build_map(root, max_tokens=50)
 
     assert result["truncation_applied"] is True
     assert isinstance(result["pruning_notes"], list)
@@ -53,7 +53,7 @@ def test_tiny_max_tokens_triggers_truncation(tmp_path):
 
 def test_tiny_max_tokens_drops_per_file_minutiae(tmp_path):
     root = _mkrepo(tmp_path)
-    result = build_map(root, "HEAD", max_tokens=50)
+    result = build_map(root, max_tokens=50)
 
     for file_record in result["detail"]["files"]:
         assert "loc" not in file_record
@@ -69,16 +69,16 @@ def test_tiny_max_tokens_keeps_summary_fully_intact(tmp_path):
     # Build the unpruned summary independently for comparison.
     from repomapper.scan.assemble import build_detail, summarize
 
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     expected_summary = summarize(detail)
 
-    result = build_map(root, "HEAD", max_tokens=50)
+    result = build_map(root, max_tokens=50)
     assert result["summary"] == expected_summary
 
 
 def test_large_max_tokens_no_truncation(tmp_path):
     root = _mkrepo(tmp_path)
-    result = build_map(root, "HEAD", max_tokens=10_000_000)
+    result = build_map(root, max_tokens=10_000_000)
 
     assert result["truncation_applied"] is False
     assert result["pruning_notes"] == []
@@ -90,8 +90,8 @@ def test_large_max_tokens_no_truncation(tmp_path):
 
 def test_pruning_is_deterministic(tmp_path):
     root = _mkrepo(tmp_path)
-    first = build_map(root, "HEAD", max_tokens=50)
-    second = build_map(root, "HEAD", max_tokens=50)
+    first = build_map(root, max_tokens=50)
+    second = build_map(root, max_tokens=50)
     assert first == second
 
 
@@ -104,7 +104,7 @@ def test_slightly_oversized_map_loses_only_edge_and_manifest_detail(tmp_path):
     (root / "package.json").write_text(f'{{"dependencies": {{{dependencies}}}}}', encoding="utf-8")
     (root / "pkg" / "todo.py").write_text("# TODO: finish this\n", encoding="utf-8")
     _run_git(["add", "package.json", "pkg/todo.py"], root)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     summary = summarize(detail)
     full_size = estimate_tokens({"summary": summary, "detail": detail})
 
@@ -125,7 +125,7 @@ def test_loc_and_size_bytes_are_dropped_before_stubs(tmp_path):
     root = _mkrepo(tmp_path)
     (root / "pkg" / "todo.py").write_text("# TODO: finish this\n", encoding="utf-8")
     _run_git(["add", "pkg/todo.py"], root)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     summary = summarize(detail)
 
     # Each ceiling sits just under the previous result, forcing one more step.
@@ -155,7 +155,7 @@ def test_pruning_notes_list_only_what_was_actually_pruned(tmp_path, extra_files,
     empty all along would put a false statement in the trust contract."""
     for name, content in {"a.c": "int a;\n", "b.c": "int b;\n", **extra_files}.items():
         (tmp_path / name).write_text(content, encoding="utf-8")
-    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    detail = build_detail(tmp_path, plain_dir=True)
     summary = summarize(detail)
     full_size = estimate_tokens({"summary": summary, "detail": detail})
 

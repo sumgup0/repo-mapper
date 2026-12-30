@@ -71,7 +71,7 @@ def _mkrepo(tmp_path):
 
 def test_build_detail_has_all_schema_keys_with_correct_types(tmp_path):
     root = _mkrepo(tmp_path)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
 
     expected_list_keys = [
         "files",
@@ -96,7 +96,7 @@ def test_build_detail_has_all_schema_keys_with_correct_types(tmp_path):
 
 def test_build_detail_files_nonempty_and_populated(tmp_path):
     root = _mkrepo(tmp_path)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     paths = {f["path"] for f in detail["files"]}
     assert paths == {
         "pkg/__init__.py",
@@ -109,14 +109,14 @@ def test_build_detail_files_nonempty_and_populated(tmp_path):
 
 def test_build_detail_import_edges_resolved(tmp_path):
     root = _mkrepo(tmp_path)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     resolved = [e for e in detail["import_edges"] if e["resolution"] == "resolved"]
     assert any(e["from_path"] == "pkg/__init__.py" and e["to_path"] == "pkg/a.py" for e in resolved)
 
 
 def test_build_detail_manifests_populated(tmp_path):
     root = _mkrepo(tmp_path)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     assert len(detail["manifests"]) == 1
     assert detail["manifests"][0]["path"] == "package.json"
     assert detail["manifests"][0]["ecosystem"] == "npm"
@@ -124,20 +124,20 @@ def test_build_detail_manifests_populated(tmp_path):
 
 def test_build_detail_stubs_found(tmp_path):
     root = _mkrepo(tmp_path)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     assert any(s["path"] == "pkg/a.py" and s["marker"] == "NotImplementedError" for s in detail["stubs"])
 
 
 def test_build_detail_secrets_redacted_populated(tmp_path):
     root = _mkrepo(tmp_path)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     assert detail["secrets_redacted"]["count"] >= 1
     assert isinstance(detail["secrets_redacted"]["by_type"], dict)
 
 
 def test_build_detail_config_files_is_list_of_path_kind_dicts(tmp_path):
     root = _mkrepo(tmp_path)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     assert isinstance(detail["config_files"], list)
     assert len(detail["config_files"]) == 1
     entry = detail["config_files"][0]
@@ -150,21 +150,21 @@ def test_build_detail_config_files_no_secret_values_leak(tmp_path):
     import json
 
     root = _mkrepo(tmp_path)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     serialized = json.dumps(detail)
     assert "hunter2" not in serialized
 
 
 def test_build_detail_tests_layout_populated(tmp_path):
     root = _mkrepo(tmp_path)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     assert "tests/test_a.py" in detail["tests"]["test_files"]
     assert "tests" in detail["tests"]["test_dirs"]
 
 
 def test_build_detail_warnings_is_flat_list_of_strings(tmp_path):
     root = _mkrepo(tmp_path)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     assert isinstance(detail["warnings"], list)
     for item in detail["warnings"]:
         assert isinstance(item, str), f"warnings entry is not a flat string: {item!r}"
@@ -172,7 +172,7 @@ def test_build_detail_warnings_is_flat_list_of_strings(tmp_path):
 
 def test_build_detail_modules_grouped_and_nonempty(tmp_path):
     root = _mkrepo(tmp_path)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     assert len(detail["modules"]) > 0
     for module in detail["modules"]:
         assert set(module) == {"name", "file_count"}
@@ -184,7 +184,7 @@ def test_build_detail_modules_count_files_without_repeating_their_paths(tmp_path
     modules[] repeated files[] in both tiers, about 101k tokens each, so the
     summary tier alone used most of the default budget."""
     root = _mkrepo(tmp_path)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     by_name = {module["name"]: module["file_count"] for module in detail["modules"]}
     assert sum(by_name.values()) == len(detail["files"])
     assert by_name["pkg"] == sum(1 for f in detail["files"] if f["path"].startswith("pkg/"))
@@ -193,8 +193,8 @@ def test_build_detail_modules_count_files_without_repeating_their_paths(tmp_path
 
 def test_build_detail_lists_are_sorted_deterministically(tmp_path):
     root = _mkrepo(tmp_path)
-    first = build_detail(root, "HEAD")
-    second = build_detail(root, "HEAD")
+    first = build_detail(root)
+    second = build_detail(root)
     assert first == second
     assert [f["path"] for f in first["files"]] == sorted(f["path"] for f in first["files"])
     assert [m["path"] for m in first["manifests"]] == sorted(m["path"] for m in first["manifests"])
@@ -208,7 +208,7 @@ def test_build_detail_git_inventory_error_propagates(tmp_path):
     from repomapper.scan.inventory import GitInventoryError
 
     with pytest.raises(GitInventoryError):
-        build_detail(tmp_path, "HEAD")
+        build_detail(tmp_path)
 
 
 def test_build_detail_plain_dir_true_succeeds_on_non_git_directory(tmp_path):
@@ -216,7 +216,7 @@ def test_build_detail_plain_dir_true_succeeds_on_non_git_directory(tmp_path):
     calls, so a directory that is not a git repo at all still scans
     successfully (this is the seam Task 24's --plain-dir flag needs)."""
     (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
-    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    detail = build_detail(tmp_path, plain_dir=True)
     assert any(f["path"] == "a.py" for f in detail["files"])
 
 
@@ -229,7 +229,7 @@ def test_build_detail_plain_dir_false_is_the_default(tmp_path):
 
     (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
     with pytest.raises(GitInventoryError):
-        build_detail(tmp_path, "HEAD")
+        build_detail(tmp_path)
 
 
 def test_config_keys_that_are_not_plain_labels_never_reach_config_files(tmp_path):
@@ -238,7 +238,7 @@ def test_config_keys_that_are_not_plain_labels_never_reach_config_files(tmp_path
     long_key = "K" * 201
     (tmp_path / ".env").write_text(f"DB_HOST=localhost\n{long_key}=1\n{fake_token}=1\n", encoding="utf-8")
 
-    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    detail = build_detail(tmp_path, plain_dir=True)
 
     assert detail["config_files"] == [{"path": ".env", "kind": "env", "keys": ["DB_HOST"]}]
 
@@ -246,7 +246,7 @@ def test_config_keys_that_are_not_plain_labels_never_reach_config_files(tmp_path
 def test_a_config_file_whose_keys_are_all_refused_keeps_an_empty_key_list(tmp_path):
     (tmp_path / ".env").write_text(f"{'K' * 201}=1\n", encoding="utf-8")
 
-    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    detail = build_detail(tmp_path, plain_dir=True)
 
     assert detail["config_files"] == [{"path": ".env", "kind": "env", "keys": []}]
 
@@ -258,14 +258,14 @@ def _broken_python_files(root, count):
 
 def test_up_to_twenty_files_with_the_same_warning_are_each_named(tmp_path):
     _broken_python_files(tmp_path, 20)
-    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    detail = build_detail(tmp_path, plain_dir=True)
     assert detail["warnings"] == [f"broken{index:02}.py: syntax error, imports not extracted" for index in range(20)]
 
 
 def test_past_twenty_files_with_the_same_warning_three_are_named_and_the_rest_counted(tmp_path):
     _broken_python_files(tmp_path, 25)
     (tmp_path / "other.py").write_text("x = (\n", encoding="utf-8")
-    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    detail = build_detail(tmp_path, plain_dir=True)
     assert detail["warnings"] == [
         "23 more files: syntax error, imports not extracted",
         "broken00.py: syntax error, imports not extracted",
@@ -315,11 +315,9 @@ def test_a_message_that_starts_with_a_huge_number_is_not_read_as_a_count():
 def test_what_the_inventory_left_out_is_reported_in_the_map_warnings(tmp_path, monkeypatch):
     (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
     left_out = "2 path(s) left out of the scan: not a regular file inside the scanned directory"
-    monkeypatch.setattr(
-        assemble, "list_files_checked", lambda root, plain_dir=False: (["a.py"], [ScanWarning(left_out)])
-    )
+    monkeypatch.setattr(assemble, "list_files", lambda root, plain_dir=False: (["a.py"], [ScanWarning(left_out)]))
 
-    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    detail = build_detail(tmp_path, plain_dir=True)
 
     assert left_out in detail["warnings"]
     assert [f["path"] for f in detail["files"]] == ["a.py"]
@@ -329,7 +327,7 @@ def test_a_git_repository_with_nothing_tracked_says_so_in_the_map_warnings(tmp_p
     _run_git(["init", "-q"], tmp_path)
     (tmp_path / "not_added_yet.py").write_text("x = 1\n", encoding="utf-8")
 
-    detail = build_detail(tmp_path, "HEAD")
+    detail = build_detail(tmp_path)
 
     assert detail["files"] == []
     assert NO_TRACKED_WARNING in detail["warnings"]
@@ -339,7 +337,7 @@ def test_stub_markers_past_the_per_file_limit_are_counted_in_the_map_warnings(tm
     monkeypatch.setattr(stubs, "_MAX_FINDINGS_PER_FILE", 3)
     (tmp_path / "todo.py").write_text("# TODO\n" * 10, encoding="utf-8")
 
-    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    detail = build_detail(tmp_path, plain_dir=True)
 
     assert len(detail["stubs"]) == 3
     assert "todo.py: 7 stub marker(s) left out (more than 3 in one file)" in detail["warnings"]
@@ -352,7 +350,7 @@ def test_a_sensitive_file_gets_its_kind_whatever_the_case_of_its_name(tmp_path):
         (tmp_path / name).parent.mkdir(exist_ok=True)
         (tmp_path / name).write_text("A=1\n", encoding="utf-8")
 
-    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    detail = build_detail(tmp_path, plain_dir=True)
 
     assert {entry["path"]: entry["kind"] for entry in detail["config_files"]} == {
         ".ENV": "env",
@@ -370,7 +368,7 @@ def test_a_manifest_warning_names_the_manifest_it_is_about(tmp_path):
         (tmp_path / directory / "package.json").write_text("{", encoding="utf-8")
     (tmp_path / "requirements.txt").write_bytes(b"flask\n\x00")
 
-    warnings = build_detail(tmp_path, "HEAD", plain_dir=True)["warnings"]
+    warnings = build_detail(tmp_path, plain_dir=True)["warnings"]
 
     assert [warning for warning in warnings if "package.json" in warning or "requirements.txt" in warning] == [
         "a/package.json: could not be parsed as JSON",

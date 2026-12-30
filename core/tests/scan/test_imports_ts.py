@@ -53,7 +53,7 @@ def _write(root, files):
 
 def _detail(root, files, accelerator=_FAKE, unavailable=""):
     _write(root, files)
-    return build_detail(root, "HEAD", plain_dir=True, ts_accelerator=accelerator, ts_unavailable=unavailable)
+    return build_detail(root, plain_dir=True, ts_accelerator=accelerator, ts_unavailable=unavailable)
 
 
 def _typescript(detail):
@@ -105,7 +105,7 @@ def test_no_typescript_means_nothing_to_say(tmp_path):
 
 def test_callers_that_do_not_ask_for_typescript_are_told_so(tmp_path):
     _write(tmp_path, {"a.ts": ""})
-    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    detail = build_detail(tmp_path, plain_dir=True)
     assert detail["warnings"] == ["typescript imports not extracted (tree-sitter accelerator not requested)"]
 
 
@@ -222,7 +222,7 @@ def test_generic_warning_stays_for_other_languages_only(tmp_path):
 
 def test_build_map_passes_the_accelerator_on(tmp_path):
     _write(tmp_path, {"a.ts": 'import "./b";', "b.ts": ""})
-    result = build_map(tmp_path, "HEAD", max_tokens=10_000_000, plain_dir=True, ts_accelerator=_FAKE)
+    result = build_map(tmp_path, max_tokens=10_000_000, plain_dir=True, ts_accelerator=_FAKE)
     assert result["summary"]["edge_counts"] == {"resolved": 1}
 
 
@@ -545,7 +545,7 @@ def test_the_character_limit_counts_names_as_the_map_writes_them(tmp_path, lette
 
 def test_exported_names_are_never_pruned(tmp_path):
     _write(tmp_path, {"a.ts": "export const kept"})
-    built = build_map(tmp_path, "HEAD", plain_dir=True, max_tokens=1, ts_accelerator=_EXPORTS)
+    built = build_map(tmp_path, plain_dir=True, max_tokens=1, ts_accelerator=_EXPORTS)
     assert built["truncation_applied"] is True
     assert built["detail"]["exports"] == ["kept"]
 

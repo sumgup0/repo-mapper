@@ -30,7 +30,7 @@ def _detail(tmp_path, manifests):
     for directory, text in manifests.items():
         (tmp_path / directory).mkdir(parents=True, exist_ok=True)
         (tmp_path / directory / "Cargo.toml").write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
-    return build_detail(tmp_path, "HEAD", plain_dir=True)
+    return build_detail(tmp_path, plain_dir=True)
 
 
 def _package(name, rest=""):
@@ -160,7 +160,7 @@ def test_unsettled_workspace_inheritance_is_stated(tmp_path, root):
 
 def test_repository_without_cargo_has_no_packages_and_no_warning(tmp_path):
     (tmp_path / "a.py").write_text("", encoding="utf-8")
-    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    detail = build_detail(tmp_path, plain_dir=True)
     assert detail["packages"] == []
     assert not any("Cargo" in warning for warning in detail["warnings"])
 

@@ -160,7 +160,7 @@ def _mock_fake_finding(relpath: str) -> list[dict[str, Any]]:
     return []
 
 
-def find_stubs(root: StrPath, files: list[str]) -> list[dict[str, Any]]:
+def find_stubs(root: StrPath, files: list[str]) -> tuple[list[dict[str, Any]], list[ScanWarning]]:
     """Scan ``files`` for stub/placeholder markers.
 
     Args:
@@ -169,7 +169,8 @@ def find_stubs(root: StrPath, files: list[str]) -> list[dict[str, Any]]:
             :func:`repomapper.scan.inventory.list_files`).
 
     Returns:
-        A list of ``{"path": relpath, "line": int, "marker": str}`` findings,
+        ``(findings, warnings)``. The findings are a list of
+        ``{"path": relpath, "line": int, "marker": str}``,
         sorted by ``(path, line)``. Each non-binary, size-guarded file
         (``fsutil.read_text``) is scanned
         line-by-line for:
@@ -195,16 +196,10 @@ def find_stubs(root: StrPath, files: list[str]) -> list[dict[str, Any]]:
         Missing/unreadable/binary files contribute no findings (skip, don't
         crash) -- this is expected messiness, matching every other content
         reader in the scanner.
-    """
-    return find_stubs_with_warnings(root, files)[0]
 
-
-def find_stubs_with_warnings(root: StrPath, files: list[str]) -> tuple[list[dict[str, Any]], list[ScanWarning]]:
-    """``find_stubs`` plus a warning for each file over the per-file cap.
-
-    At most ``_MAX_FINDINGS_PER_FILE`` findings are kept for one file, the
-    first in line order (the filename-based mock/fake finding counts as one);
-    the rest are counted in that file's warning.
+        At most ``_MAX_FINDINGS_PER_FILE`` findings are kept for one file, the
+        first in line order (the filename-based mock/fake finding counts as
+        one); the rest are counted in that file's warning.
     """
     root_path = Path(root)
     findings: list[dict[str, Any]] = []

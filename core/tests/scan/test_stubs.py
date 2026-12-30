@@ -15,7 +15,7 @@ def test_not_implemented_error(tmp_path):
         "src/handler.py",
         "def handle():\n    raise NotImplementedError\n",
     )
-    findings = find_stubs(tmp_path, ["src/handler.py"])
+    findings = find_stubs(tmp_path, ["src/handler.py"])[0]
     assert findings == [{"path": "src/handler.py", "line": 2, "marker": "NotImplementedError"}]
 
 
@@ -26,7 +26,7 @@ def test_not_implemented_error_with_message(tmp_path):
         "src/handler.py",
         "def handle():\n    raise NotImplementedError('later')\n",
     )
-    findings = find_stubs(tmp_path, ["src/handler.py"])
+    findings = find_stubs(tmp_path, ["src/handler.py"])[0]
     assert findings == [{"path": "src/handler.py", "line": 2, "marker": "NotImplementedError"}]
 
 
@@ -36,7 +36,7 @@ def test_todo_and_fixme_are_separate_findings(tmp_path):
         "src/foo.py",
         "# TODO: fix this\nx = 1\n# FIXME: broken\n",
     )
-    findings = find_stubs(tmp_path, ["src/foo.py"])
+    findings = find_stubs(tmp_path, ["src/foo.py"])[0]
     assert findings == [
         {"path": "src/foo.py", "line": 1, "marker": "TODO"},
         {"path": "src/foo.py", "line": 3, "marker": "FIXME"},
@@ -49,7 +49,7 @@ def test_todo_fixme_case_insensitive(tmp_path):
         "src/foo.py",
         "# todo: lowercase\n# Fixme: mixed case\n",
     )
-    findings = find_stubs(tmp_path, ["src/foo.py"])
+    findings = find_stubs(tmp_path, ["src/foo.py"])[0]
     assert findings == [
         {"path": "src/foo.py", "line": 1, "marker": "TODO"},
         {"path": "src/foo.py", "line": 2, "marker": "FIXME"},
@@ -62,7 +62,7 @@ def test_pass_stub(tmp_path):
         "src/thing.py",
         "def thing():\n    pass  # stub\n",
     )
-    findings = find_stubs(tmp_path, ["src/thing.py"])
+    findings = find_stubs(tmp_path, ["src/thing.py"])[0]
     assert findings == [{"path": "src/thing.py", "line": 2, "marker": "pass-stub"}]
 
 
@@ -74,7 +74,7 @@ def test_bare_pass_after_def_flagged(tmp_path):
         "src/thing.py",
         "class Foo:\n    pass\n",
     )
-    findings = find_stubs(tmp_path, ["src/thing.py"])
+    findings = find_stubs(tmp_path, ["src/thing.py"])[0]
     assert findings == [{"path": "src/thing.py", "line": 2, "marker": "pass-stub"}]
 
 
@@ -88,13 +88,13 @@ def test_pass_not_after_def_is_not_flagged(tmp_path):
         "src/thing.py",
         "def thing():\n    if True:\n        pass\n    return 1\n",
     )
-    findings = find_stubs(tmp_path, ["src/thing.py"])
+    findings = find_stubs(tmp_path, ["src/thing.py"])[0]
     assert findings == []
 
 
 def test_mock_fake_in_non_test_path_flagged(tmp_path):
     _write(tmp_path, "src/mock_payment_gateway.py", "class MockPaymentGateway:\n    pass\n")
-    findings = find_stubs(tmp_path, ["src/mock_payment_gateway.py"])
+    findings = find_stubs(tmp_path, ["src/mock_payment_gateway.py"])[0]
     markers = [f["marker"] for f in findings if f["path"] == "src/mock_payment_gateway.py"]
     assert "mock-or-fake-in-non-test-path" in markers
 
@@ -103,7 +103,7 @@ def test_mock_fake_in_test_dir_not_flagged(tmp_path):
     """The identical filename pattern under a recognized test directory is
     expected (mocks/fakes are normal test fixtures) and must not be flagged."""
     _write(tmp_path, "tests/mock_helpers.py", "def make_mock():\n    return object()\n")
-    findings = find_stubs(tmp_path, ["tests/mock_helpers.py"])
+    findings = find_stubs(tmp_path, ["tests/mock_helpers.py"])[0]
     markers = [f["marker"] for f in findings]
     assert "mock-or-fake-in-non-test-path" not in markers
 
@@ -114,14 +114,14 @@ def test_mock_fake_in_test_file_pattern_not_flagged(tmp_path):
     directory, reusing tests_layout.is_test_file rather than only checking
     directory segments."""
     _write(tmp_path, "src/test_fake_client.py", "def make_fake():\n    return object()\n")
-    findings = find_stubs(tmp_path, ["src/test_fake_client.py"])
+    findings = find_stubs(tmp_path, ["src/test_fake_client.py"])[0]
     markers = [f["marker"] for f in findings]
     assert "mock-or-fake-in-non-test-path" not in markers
 
 
 def test_fake_substring_case_insensitive(tmp_path):
     _write(tmp_path, "src/FakeClient.py", "class FakeClient:\n    pass\n")
-    findings = find_stubs(tmp_path, ["src/FakeClient.py"])
+    findings = find_stubs(tmp_path, ["src/FakeClient.py"])[0]
     markers = [f["marker"] for f in findings if f["path"] == "src/FakeClient.py"]
     assert "mock-or-fake-in-non-test-path" in markers
 
@@ -129,7 +129,7 @@ def test_fake_substring_case_insensitive(tmp_path):
 def test_sorted_by_path_then_line(tmp_path):
     _write(tmp_path, "b.py", "# TODO: b\n")
     _write(tmp_path, "a.py", "raise NotImplementedError\n# FIXME: also a\n")
-    findings = find_stubs(tmp_path, ["b.py", "a.py"])
+    findings = find_stubs(tmp_path, ["b.py", "a.py"])[0]
     assert [f["path"] for f in findings] == ["a.py", "a.py", "b.py"]
     assert findings[0]["line"] < findings[1]["line"]
 
@@ -137,30 +137,30 @@ def test_sorted_by_path_then_line(tmp_path):
 def test_binary_file_skipped(tmp_path):
     path = tmp_path / "blob.bin"
     path.write_bytes(b"\x00\x01raise NotImplementedError\x00")
-    findings = find_stubs(tmp_path, ["blob.bin"])
+    findings = find_stubs(tmp_path, ["blob.bin"])[0]
     assert findings == []
 
 
 def test_missing_file_skipped(tmp_path):
     """A file listed but absent on disk (e.g. a race with the inventory
     snapshot) must degrade to no findings, never raise."""
-    findings = find_stubs(tmp_path, ["does/not/exist.py"])
+    findings = find_stubs(tmp_path, ["does/not/exist.py"])[0]
     assert findings == []
 
 
 def test_empty_input_yields_empty_result(tmp_path):
-    assert find_stubs(tmp_path, []) == []
+    assert find_stubs(tmp_path, [])[0] == []
 
 
 def test_no_stubs_in_clean_file(tmp_path):
     _write(tmp_path, "clean.py", "def add(a, b):\n    return a + b\n")
-    assert find_stubs(tmp_path, ["clean.py"]) == []
+    assert find_stubs(tmp_path, ["clean.py"])[0] == []
 
 
 def test_multiple_files_combined_and_sorted(tmp_path):
     _write(tmp_path, "src/a.py", "raise NotImplementedError\n")
     _write(tmp_path, "src/mock_thing.py", "pass\n")
-    findings = find_stubs(tmp_path, ["src/a.py", "src/mock_thing.py"])
+    findings = find_stubs(tmp_path, ["src/a.py", "src/mock_thing.py"])[0]
     paths = sorted({f["path"] for f in findings})
     assert paths == ["src/a.py", "src/mock_thing.py"]
 
@@ -170,7 +170,7 @@ def test_multiple_files_combined_and_sorted(tmp_path):
 
 def _markers(tmp_path, relpath, content):
     _write(tmp_path, relpath, content)
-    return [(finding["line"], finding["marker"]) for finding in find_stubs(tmp_path, [relpath])]
+    return [(finding["line"], finding["marker"]) for finding in find_stubs(tmp_path, [relpath])[0]]
 
 
 _SLASH_COMMENT_EXTENSIONS = [
@@ -283,7 +283,7 @@ def test_an_extension_that_is_not_plain_text_is_counted_but_not_named(tmp_path):
 def test_the_scan_records_slash_comment_stubs_and_the_coverage_warning(tmp_path):
     _write(tmp_path, "a.go", "// TODO\n")
     _write(tmp_path, "b.sql", "-- TODO\n")
-    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    detail = build_detail(tmp_path, plain_dir=True)
     assert detail["stubs"] == [{"path": "a.go", "line": 1, "marker": "TODO"}]
     expected = "TODO and FIXME looked for only after # in 1 file(s) of unrecognized types: .sql (1)"
     assert expected in detail["warnings"]
@@ -295,7 +295,7 @@ def test_a_file_over_the_per_file_cap_keeps_the_first_findings_and_counts_the_re
     # The cap is patched down to 5 so the test writes 255 lines, not 5,250.
     monkeypatch.setattr(stubs, "_MAX_FINDINGS_PER_FILE", 5)
     _write(tmp_path, "big.py", "# TODO\n" * (5 + 250))
-    findings, warnings = stubs.find_stubs_with_warnings(tmp_path, ["big.py"])
+    findings, warnings = stubs.find_stubs(tmp_path, ["big.py"])
     assert [f["line"] for f in findings] == [1, 2, 3, 4, 5]
     assert [str(w) for w in warnings] == ["big.py: 250 stub marker(s) left out (more than 5 in one file)"]
 
@@ -306,7 +306,7 @@ def test_the_filename_mock_finding_counts_toward_the_per_file_cap(tmp_path, monk
     # Cap patched down to 5, as above.
     monkeypatch.setattr(stubs, "_MAX_FINDINGS_PER_FILE", 5)
     _write(tmp_path, "src/fake_db.py", "# TODO\n" * 5)
-    findings, warnings = stubs.find_stubs_with_warnings(tmp_path, ["src/fake_db.py"])
+    findings, warnings = stubs.find_stubs(tmp_path, ["src/fake_db.py"])
     assert len(findings) == 5
     assert findings[0]["marker"] == "mock-or-fake-in-non-test-path"
     assert [str(w) for w in warnings] == ["src/fake_db.py: 1 stub marker(s) left out (more than 5 in one file)"]
@@ -317,19 +317,9 @@ def test_a_file_under_the_per_file_cap_gives_no_warning(tmp_path, monkeypatch):
 
     monkeypatch.setattr(stubs, "_MAX_FINDINGS_PER_FILE", 5)
     _write(tmp_path, "small.py", "# TODO\n" * 5)
-    findings, warnings = stubs.find_stubs_with_warnings(tmp_path, ["small.py"])
+    findings, warnings = stubs.find_stubs(tmp_path, ["small.py"])
     assert len(findings) == 5
     assert warnings == []
-
-
-def test_find_stubs_returns_the_findings_of_find_stubs_with_warnings(tmp_path, monkeypatch):
-    from repomapper.scan import stubs
-
-    monkeypatch.setattr(stubs, "_MAX_FINDINGS_PER_FILE", 5)
-    _write(tmp_path, "big.py", "# TODO\n" * 20)
-    _write(tmp_path, "a.py", "raise NotImplementedError\n")
-    files = ["big.py", "a.py"]
-    assert find_stubs(tmp_path, files) == stubs.find_stubs_with_warnings(tmp_path, files)[0]
 
 
 def test_two_files_over_the_per_file_cap_give_one_warning_each(tmp_path, monkeypatch):
@@ -339,7 +329,7 @@ def test_two_files_over_the_per_file_cap_give_one_warning_each(tmp_path, monkeyp
     monkeypatch.setattr(stubs, "_MAX_FINDINGS_PER_FILE", 5)
     _write(tmp_path, "one.py", "# TODO\n" * 8)
     _write(tmp_path, "two.py", "# FIXME\n" * 12)
-    findings, warnings = stubs.find_stubs_with_warnings(tmp_path, ["one.py", "two.py"])
+    findings, warnings = stubs.find_stubs(tmp_path, ["one.py", "two.py"])
     assert len(findings) == 10
     assert [str(w) for w in warnings] == [
         "one.py: 3 stub marker(s) left out (more than 5 in one file)",

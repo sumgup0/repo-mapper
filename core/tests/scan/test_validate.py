@@ -89,7 +89,7 @@ def _full_map(tmp_path, *, max_tokens):
     real, complete top-level shape (schema_version/repo_root/... + summary +
     detail) rather than only the inner build_map() dict."""
     root = _mkrepo(tmp_path)
-    result = build_map(root, "HEAD", max_tokens=max_tokens)
+    result = build_map(root, max_tokens=max_tokens)
     return {
         "schema_version": "1.0",
         "repo_root": str(root),

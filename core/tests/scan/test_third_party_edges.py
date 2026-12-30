@@ -142,7 +142,7 @@ def test_build_detail_passes_its_own_manifests_as_evidence(tmp_path):
         '[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = ["sqlalchemy>=2.0", "fastapi"]\n',
     )
     _write(tmp_path, "app.py", "import sqlalchemy\nimport mysterylib\nimport os\n")
-    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    detail = build_detail(tmp_path, plain_dir=True)
     by_specifier = {e["raw_specifier"]: e["resolution"] for e in detail["import_edges"]}
     assert by_specifier["sqlalchemy"] == "third_party"
     assert by_specifier["mysterylib"] == "unresolved"
@@ -159,7 +159,7 @@ def test_summary_edge_counts_break_out_third_party(tmp_path):
         '[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = ["sqlalchemy"]\n',
     )
     _write(tmp_path, "app.py", "import sqlalchemy\nimport mysterylib\nimport os\n")
-    summary = summarize(build_detail(tmp_path, "HEAD", plain_dir=True))
+    summary = summarize(build_detail(tmp_path, plain_dir=True))
     assert summary["edge_counts"]["third_party"] == 1
     assert summary["edge_counts"]["unresolved"] == 1
     assert summary["edge_counts"]["external"] == 1
