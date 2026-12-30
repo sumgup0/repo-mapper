@@ -54,12 +54,11 @@ from typing import Any, Union
 
 from .cargo import find_cargo_packages, read_manifests
 from .entrypoints import find_entrypoints
-from .fsutil import count_lines, is_binary
 from .imports_go import scan_go
 from .imports_py import build_module_map, extract_edges
 from .imports_ts import scan_typescript
 from .inventory import DEFAULT_IGNORES, list_files_checked
-from .languages import detect_language, language_stats
+from .languages import detect_language, file_loc, language_totals
 from .manifests import find_manifests, parse_manifest
 from .plain_text import is_plain_label
 from .secrets import scan_and_redact_repo_text, sensitive_file_kind
@@ -265,7 +264,7 @@ def build_detail(
     """Assemble the full "detail" tier of ``repo-map.json`` for ``root`` at ``ref``.
 
     Orchestrates every M1-M4 scanner module in one deterministic pass:
-    ``list_files`` -> ``language_stats`` -> ``find_manifests`` +
+    ``list_files`` -> ``find_manifests`` +
     ``parse_manifest`` per manifest -> ``find_entrypoints`` ->
     ``detect_test_layout`` -> ``build_module_map`` + ``extract_edges`` ->
     ``scan_typescript`` -> ``scan_go`` ->
@@ -322,8 +321,6 @@ def build_detail(
     # left out as not being a regular file inside the root.
     files, inventory_warnings = list_files_checked(root_path, plain_dir=plain_dir)
 
-    languages = language_stats(root_path, files)
-
     manifest_paths = find_manifests(files)
     manifests = [parse_manifest(root_path, path) for path in manifest_paths]
 
@@ -362,18 +359,12 @@ def build_detail(
             size_bytes = abs_path.stat().st_size
         except OSError:
             size_bytes = 0
-        # language_stats only returns aggregated per-language totals, not a
-        # per-file breakdown, so per-file lang/loc are computed directly here
-        # via the same classifier and fsutil guards every other reader in
-        # the scanner uses (binary files contribute loc=0, matching
-        # language_stats's own treatment of binaries).
-        binary = is_binary(abs_path)
         file_records.append(
             {
                 "path": relpath,
                 "lang": detect_language(relpath),
                 "size_bytes": size_bytes,
-                "loc": 0 if binary else count_lines(abs_path),
+                "loc": file_loc(abs_path),
                 "is_test": is_test_file(relpath),
                 "is_config": _is_config_path(relpath, config_file_paths),
                 "is_entrypoint": relpath in entrypoint_paths,
@@ -389,7 +380,7 @@ def build_detail(
 
     return {
         "files": sorted(file_records, key=lambda f: f["path"]),
-        "languages": languages,
+        "languages": language_totals((record["path"], record["loc"]) for record in file_records),
         "entrypoints": sorted(entrypoints, key=lambda e: e["path"]),
         "manifests": sorted(manifests, key=lambda m: m["path"]),
         "config_files": config_files,
@@ -455,7 +446,7 @@ def _edge_counts_by_resolution(import_edges: list[dict[str, Any]]) -> dict[str, 
 def _language_loc_summary(languages: dict[str, dict[str, int]]) -> dict[str, dict[str, int]]:
     """Pass through ``languages{}`` as-is for the summary tier.
 
-    ``languages{}`` (from ``language_stats``) is already a compact
+    ``languages{}`` (from ``language_totals``) is already a compact
     per-language ``{files, loc}`` aggregate -- there is nothing further to
     compress here, so the summary carries the same dict rather than
     reconstructing an equivalent one. Kept as its own function (rather than

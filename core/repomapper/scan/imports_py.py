@@ -21,7 +21,7 @@ import sys
 from pathlib import Path, PurePosixPath
 from typing import Any, Union
 
-from .fsutil import MAX_EDGES_PER_FILE, MAX_READ_BYTES, edges_left_out_warning, is_binary
+from .fsutil import MAX_EDGES_PER_FILE, MAX_READ_BYTES, edges_left_out_warning, read_text
 from .languages import detect_language
 from .plain_text import _MAX_SPECIFIER_LENGTH, is_plain_specifier
 
@@ -572,27 +572,6 @@ class _EdgeCollector:
             self._emit(specifier, to_path, resolution, confidence)
 
 
-def _read_source_guarded(root: Path, relpath: str) -> str | None:
-    """Read a ``.py`` file's text via the shared binary/size guards.
-
-    Returns ``None`` (never raises) for binary or unreadable files, so the
-    caller can skip them the same way ``fsutil`` guards are used elsewhere in
-    the scanner (e.g. ``entrypoints.py``).
-    """
-    abs_path = root / relpath
-    if is_binary(abs_path):
-        return None
-    try:
-        with open(abs_path, "rb") as handle:
-            raw = handle.read(MAX_READ_BYTES)
-    except OSError:
-        return None
-    # A UTF-8 byte order mark is valid Python source (the interpreter skips it),
-    # but ast.parse given a str that still starts with U+FEFF calls it a syntax
-    # error. npm.py and toml_manifests.py strip it the same way.
-    return raw.decode("utf-8", "replace").removeprefix("\ufeff")
-
-
 def extract_edges(
     root: StrPath,
     files: list[str],
@@ -656,9 +635,13 @@ def extract_edges(
         if detect_language(relpath) != "python":
             continue  # non-Python files (source or otherwise) are never
             # processed for edges at all in v1 -- see the scope warning above.
-        source = _read_source_guarded(root_path, relpath)
+        source = read_text(root_path / relpath, MAX_READ_BYTES)
         if source is None:
             continue  # binary or unreadable; nothing to parse
+        # A UTF-8 byte order mark is valid Python source (the interpreter skips it),
+        # but ast.parse given a str that still starts with U+FEFF calls it a syntax
+        # error. npm.py and toml_manifests.py strip it the same way.
+        source = source.removeprefix("\ufeff")
         try:
             tree = _parse_python(source, filename=relpath)
         except SyntaxError:

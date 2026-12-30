@@ -71,6 +71,42 @@ def count_lines(path: StrPath) -> int:
     return total
 
 
+def read_capped(path: StrPath, limit: int) -> bytes | None:
+    """The first ``limit + 1`` bytes of a text file, or ``None`` if it is binary or cannot be read.
+
+    The byte past the limit lets the caller tell a cut-off file
+    (``len(raw) > limit``) from one that fits. ``limit`` is an argument so a
+    module passes its own ``MAX_READ_BYTES``, which tests replace per module.
+    """
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read(max(limit + 1, _BINARY_SNIFF_BYTES))
+    except OSError:
+        return None
+    # The test is_binary makes, on bytes already read: one open, not two.
+    return None if b"\x00" in raw[:_BINARY_SNIFF_BYTES] else raw[: limit + 1]
+
+
+def read_text(path: StrPath, limit: int) -> str | None:
+    """The text of a text file's first ``limit`` bytes; a longer file is cut off there.
+
+    For readers that look for something line by line, where the start of a
+    huge file is still worth reading. ``None`` as for ``read_capped``.
+    """
+    raw = read_capped(path, limit)
+    return None if raw is None else raw[:limit].decode("utf-8", "replace")
+
+
+def read_whole_text(path: StrPath, limit: int) -> str | None:
+    """The text of a text file of at most ``limit`` bytes; ``None`` for a longer one too.
+
+    For files parsed as a whole: a cut-off manifest can still parse, and would
+    then claim only what happened to fit.
+    """
+    raw = read_capped(path, limit)
+    return None if raw is None or len(raw) > limit else raw.decode("utf-8", "replace")
+
+
 def edges_left_out_warning(relpath: str, left_out: int) -> str:
     """The warning for a file that had more import edges than ``MAX_EDGES_PER_FILE``."""
     return f"{relpath}: {left_out} imports left out, over the limit of {MAX_EDGES_PER_FILE} per file"

@@ -18,7 +18,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .fsutil import MAX_EDGES_PER_FILE, MAX_READ_BYTES, StrPath, edges_left_out_warning, is_binary
+from .fsutil import MAX_EDGES_PER_FILE, MAX_READ_BYTES, StrPath, edges_left_out_warning, read_capped
 from .languages import detect_language
 from .npm import read_package_json
 from .ts_accelerator import ExtractionFailed, TsAccelerator
@@ -130,7 +130,7 @@ def scan_typescript(root: StrPath, files: list[str], accelerator: TsAccelerator 
     incomplete_configs: set[str] = set()
     reasons: Counter[str] = Counter()
     for path, language in sources:
-        source = _read(root_path / path)
+        source = read_capped(root_path / path, MAX_READ_BYTES)
         if source is None:
             warnings.append(f"{path}: could not be read, {language} imports not extracted")
             continue
@@ -244,14 +244,3 @@ def _limit_exports(names: list[str], languages: str) -> tuple[list[str], list[st
             f"over the limit of {MAX_EXPORT_CHARACTERS_PER_SCAN} characters per scan"
         )
     return names[:kept], warnings
-
-
-def _read(path: Path) -> bytes | None:
-    """Read one byte past the limit, so the caller can tell a cut-off file."""
-    if is_binary(path):
-        return None
-    try:
-        with open(path, "rb") as handle:
-            return handle.read(MAX_READ_BYTES + 1)
-    except OSError:
-        return None

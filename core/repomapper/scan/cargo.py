@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from . import toml_manifests
-from .fsutil import MAX_READ_BYTES, is_binary
+from .fsutil import MAX_READ_BYTES, read_whole_text
 
 MANIFEST_NAME = "Cargo.toml"
 
@@ -74,19 +74,8 @@ def read_manifests(root: Path, files: list[str]) -> Manifests:
     for relpath in files:
         if posixpath.basename(relpath) != MANIFEST_NAME:
             continue
-        manifests[relpath] = None
-        path = root / relpath
-        if is_binary(path):
-            continue
-        try:
-            with open(path, "rb") as handle:
-                raw = handle.read(MAX_READ_BYTES + 1)
-        except OSError:
-            continue
-        # A cut-off manifest can still parse, and would then claim that the
-        # package has only the dependencies that happened to fit.
-        if len(raw) <= MAX_READ_BYTES:
-            manifests[relpath] = _parse(raw.decode("utf-8", "replace"))
+        text = read_whole_text(root / relpath, MAX_READ_BYTES)
+        manifests[relpath] = None if text is None else _parse(text)
     return manifests
 
 

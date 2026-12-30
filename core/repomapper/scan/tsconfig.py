@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .fsutil import is_binary
+from .fsutil import read_whole_text
 from .npm import load_json
 from .ts_resolve import AliasTable, _join
 
@@ -269,13 +269,12 @@ def _read_directory(directory: str, value: Any) -> str | None:
 
 
 def _load_object(path: Path) -> dict[str, Any] | None:
-    if is_binary(path):
+    text = read_whole_text(path, _MAX_CONFIG_BYTES)
+    if text is None:
         return None
     try:
-        with open(path, "rb") as handle:
-            raw = handle.read(_MAX_CONFIG_BYTES + 1)
-        data = parse_jsonc(raw.decode("utf-8", "replace")) if len(raw) <= _MAX_CONFIG_BYTES else None
-    except (OSError, ValueError):
+        data = parse_jsonc(text)
+    except ValueError:
         return None
     return data if isinstance(data, dict) else None
 

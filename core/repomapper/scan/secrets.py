@@ -65,7 +65,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Union
 
-from .fsutil import MAX_READ_BYTES, is_binary
+from .fsutil import MAX_READ_BYTES, read_text
 
 StrPath = Union[str, "os.PathLike[str]"]
 
@@ -737,26 +737,6 @@ def _is_config_like_filename(relpath: str) -> bool:
     return bool(suffix) and suffix[1:].lower() in _CONFIG_LIKE_EXTENSIONS
 
 
-def _read_text_guarded(root: Path, relpath: str) -> str | None:
-    """Read ``relpath``'s text via the shared binary/size guards.
-
-    Mirrors ``imports_py._read_source_guarded`` / ``stubs._read_text_guarded``:
-    returns ``None`` (never raises) for binary, missing, or otherwise
-    unreadable files. One leading byte order mark is dropped: Windows editors
-    write it, and left in place it glues itself to the first line, so a
-    ``.env``'s first key went unreported.
-    """
-    abs_path = root / relpath
-    if is_binary(abs_path):
-        return None
-    try:
-        with open(abs_path, "rb") as handle:
-            raw = handle.read(MAX_READ_BYTES)
-    except OSError:
-        return None
-    return raw.decode("utf-8", "replace").removeprefix("\ufeff")
-
-
 def _merge_counts(total: dict[str, int], addition: dict[str, int]) -> None:
     for type_name, n in addition.items():
         total[type_name] = total.get(type_name, 0) + n
@@ -808,9 +788,13 @@ def scan_and_redact_repo_text(root: StrPath, files: list[str]) -> dict[str, Any]
     config_files: dict[str, list[str]] = {}
 
     for relpath in files:
-        text = _read_text_guarded(root_path, relpath)
+        text = read_text(root_path / relpath, MAX_READ_BYTES)
         if text is None:
             continue
+        # One leading byte order mark is dropped: Windows editors write it, and
+        # left in place it glues itself to the first line, so a ``.env``'s first
+        # key went unreported.
+        text = text.removeprefix("\ufeff")
 
         if sensitive_file_kind(relpath) is not None:
             keys = config_keys_only(relpath, text)

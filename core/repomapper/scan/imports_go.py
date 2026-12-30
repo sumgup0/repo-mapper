@@ -16,7 +16,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from .fsutil import MAX_EDGES_PER_FILE, MAX_READ_BYTES, StrPath, edges_left_out_warning, is_binary
+from .fsutil import MAX_EDGES_PER_FILE, MAX_READ_BYTES, StrPath, edges_left_out_warning, read_capped
 from .go_header import read_go_header
 from .go_resolve import build_go_context, governing_module, resolve_go_import
 from .gomod import GoMod, read_go_mod
@@ -58,7 +58,7 @@ def scan_go(root: StrPath, files: list[str]) -> tuple[list[dict[str, Any]], list
             # Counted whether or not the file imports anything: the warning is
             # about which files no module covers.
             without_module += 1
-        source = _read(root_path / path)
+        source = read_capped(root_path / path, MAX_READ_BYTES)
         if source is None:
             warnings.append(f"{path}: could not be read, go imports not extracted")
             continue
@@ -125,14 +125,3 @@ def _read_modules(root: Path, files: list[str]) -> tuple[dict[str, GoMod | None]
             requires_kept += size
         modules[posixpath.dirname(path)] = mod
     return modules, warnings
-
-
-def _read(path: Path) -> bytes | None:
-    """Read one byte past the limit, so the caller can tell a cut-off file."""
-    if is_binary(path):
-        return None
-    try:
-        with open(path, "rb") as handle:
-            return handle.read(MAX_READ_BYTES + 1)
-    except OSError:
-        return None
