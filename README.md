@@ -234,8 +234,9 @@ the libraries bundled with it. The template's notice and theirs are in
 [`core/assets/THIRD_PARTY_NOTICES.txt`](core/assets/THIRD_PARTY_NOTICES.txt) and
 in the source of every guide.
 
-Version 1.1.0 and everything else published before this change was released
-under the MIT License, and stays available under it.
+Version 1.2.0 is the first under this license. Version 1.1.0 and earlier, and the
+commits published between 1.1.0 and the change of license, were released under
+the MIT License and stay available under it.
 
 ## Acknowledgments
 
