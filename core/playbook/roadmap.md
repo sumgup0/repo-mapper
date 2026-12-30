@@ -90,18 +90,6 @@ cannot reach (in the reference run, whether its curated domain data is correct).
 Known, real, non-blocking. None of these change behavior a user sees; each is
 recorded so it is not rediscovered as a surprise.
 
-### `validate.py` duplication
-
-`_validate_files` / `_validate_entrypoints` / `_validate_stubs` /
-`_validate_config_files` each hand-roll the same "for each item, check the
-required keys are present" loop, unlike `import_edges[]` / `manifests[]` which
-correctly share `_validate_truncation_conditional_array`. Extracting one shared
-`_validate_required_fields_array` helper would cut roughly 50 duplicated lines to
-one helper plus four one-line callers, behavior-preserving by construction.
-
-**Status:** low priority. Do it opportunistically if `validate.py` is touched
-again; not worth its own pass.
-
 ### Duplicate heading slug disambiguation
 
 Two `##`/`###` headings with identical text produce colliding `id` and
