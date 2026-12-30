@@ -13,7 +13,7 @@ import tomllib
 from typing import Any
 
 from .fsutil import MAX_READ_BYTES
-from .manifests import ManifestUnparsable, strip_dependency_name
+from .pep508 import strip_dependency_name
 
 # Most parts a dotted key or table header may have. tomllib needs memory in
 # proportion to the square of this: an 8 KB key took 65 MB, and a 400 KB one
@@ -125,11 +125,13 @@ def _names_from_grouped_arrays(groups: Any) -> list[str]:
     return names
 
 
-def _parse_pyproject_with_tomllib(text: str, relpath: str) -> dict[str, Any]:
-    data = parse_toml(text)
-    if data is None:
-        raise ManifestUnparsable("could not be parsed as TOML")
+def pyproject_dependencies(data: dict[str, Any]) -> set[str]:
+    """Return the dependency names a parsed ``pyproject.toml`` declares.
 
+    Reads PEP 621 ``[project].dependencies`` and optional dependencies, PEP 735
+    dependency groups, and Poetry's dependency tables. ``python`` is excluded,
+    since it names the interpreter constraint, not a dependency.
+    """
     names = set()
     project = data.get("project")
     if isinstance(project, dict):
@@ -156,43 +158,15 @@ def _parse_pyproject_with_tomllib(text: str, relpath: str) -> dict[str, Any]:
                     if isinstance(group, dict):
                         names.update(_names_from_table(group.get("dependencies")))
 
-    return {
-        "path": relpath,
-        "ecosystem": "pypi",
-        "declared_dependencies": sorted(names),
-        "scripts": {},
-    }
+    return names
 
 
-def _parse_cargo_with_tomllib(text: str, relpath: str) -> dict[str, Any]:
-    data = parse_toml(text)
-    if data is None:
-        raise ManifestUnparsable("could not be parsed as TOML")
-
-    names = set(_names_from_table(data.get("dependencies")))
-    return {
-        "path": relpath,
-        "ecosystem": "cargo",
-        "declared_dependencies": sorted(names),
-        "scripts": {},
-    }
-
-
-def parse_pyproject_toml(text: str, relpath: str) -> dict[str, Any]:
-    """Parse a ``pyproject.toml`` into the standard manifest record shape.
-
-    Reads PEP 621 ``[project].dependencies`` and optional dependencies, PEP 735
-    dependency groups, and Poetry's dependency tables. ``python`` is excluded,
-    since it names the interpreter constraint, not a dependency.
-    """
-    return _parse_pyproject_with_tomllib(text, relpath)
-
-
-def parse_cargo_toml(text: str, relpath: str) -> dict[str, Any]:
-    """Parse a ``Cargo.toml`` into the standard manifest record shape.
+def cargo_dependencies(data: dict[str, Any]) -> set[str]:
+    """Return the dependency names a parsed ``Cargo.toml`` declares.
 
     Reads the ``[dependencies]`` table (keys are bare crate names, whether
     the value is a plain version string or an inline table with
     ``version``/``features``).
     """
-    return _parse_cargo_with_tomllib(text, relpath)
+    names = set(_names_from_table(data.get("dependencies")))
+    return names

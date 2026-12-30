@@ -114,16 +114,16 @@ def _has_main_guard(source: str) -> bool | None:
     return any(_is_main_guard(node) for node in ast.walk(tree))
 
 
-def _detect_python_main_guard(root: Path, relpath: str) -> dict[str, Any]:
+def _detect_python_main_guard(root: Path, relpath: str) -> dict[str, Any] | None:
     if not relpath.endswith(".py"):
-        return {}
+        return None
     # ast.parse calls a leading byte order mark a syntax error; Python does not.
     text = _read_text_guarded(root, relpath).removeprefix("\ufeff")
     if not _MAIN_GUARD_RE.search(text):
-        return {}
+        return None
     confirmed = _has_main_guard(text)
     if confirmed is False:
-        return {}
+        return None
     if confirmed is None:
         # Often a Python 2 script, whose guard is real. Keep it, and say how it was found.
         evidence = "__main__ guard (text match, file could not be parsed)"
@@ -132,12 +132,12 @@ def _detect_python_main_guard(root: Path, relpath: str) -> dict[str, Any]:
     return {"path": relpath, "kind": "main", "evidence": evidence}
 
 
-def _detect_package_json(root: Path, relpath: str) -> dict[str, Any]:
+def _detect_package_json(root: Path, relpath: str) -> dict[str, Any] | None:
     if Path(relpath).name != "package.json":
-        return {}
+        return None
     data = read_package_json(root, relpath)
     if data is None:
-        return {}
+        return None
     has_bin = bool(data.get("bin"))
     scripts = data.get("scripts")
     has_start = isinstance(scripts, dict) and bool(scripts.get("start"))
@@ -152,12 +152,12 @@ def _detect_package_json(root: Path, relpath: str) -> dict[str, Any]:
             "kind": "server",
             "evidence": "package.json scripts.start",
         }
-    return {}
+    return None
 
 
-def _detect_dockerfile(root: Path, relpath: str) -> dict[str, Any]:
+def _detect_dockerfile(root: Path, relpath: str) -> dict[str, Any] | None:
     if Path(relpath).name != "Dockerfile":
-        return {}
+        return None
     text = _read_text_guarded(root, relpath)
     # CMD and ENTRYPOINT are equally valid ways to declare what a container
     # runs; report whichever appears (CMD checked first only for evidence
@@ -168,14 +168,14 @@ def _detect_dockerfile(root: Path, relpath: str) -> dict[str, Any]:
         return {"path": relpath, "kind": "server", "evidence": "Dockerfile ENTRYPOINT"}
     if _DOCKER_CMD_RE.search(text):
         return {"path": relpath, "kind": "server", "evidence": "Dockerfile CMD"}
-    return {}
+    return None
 
 
-def _detect_filename_convention(relpath: str) -> dict[str, Any]:
+def _detect_filename_convention(relpath: str) -> dict[str, Any] | None:
     name = Path(relpath).name
     kind = _FILENAME_KIND.get(name)
     if kind is None:
-        return {}
+        return None
     return {"path": relpath, "kind": kind, "evidence": "filename convention"}
 
 
@@ -201,7 +201,7 @@ def find_entrypoints(root: StrPath, files: list[str]) -> list[dict[str, Any]]:
             or _detect_package_json(root_path, relpath)
             or _detect_dockerfile(root_path, relpath)
         )
-        if entry:
+        if entry is not None:
             by_path[relpath] = entry
 
     # Cargo targets need every manifest at once: a package's workspace is
@@ -213,7 +213,7 @@ def find_entrypoints(root: StrPath, files: list[str]) -> list[dict[str, Any]]:
         if relpath in by_path:
             continue  # content evidence already claimed this path
         entry = _detect_filename_convention(relpath)
-        if entry:
+        if entry is not None:
             by_path[relpath] = entry
 
     return [by_path[path] for path in sorted(by_path)]

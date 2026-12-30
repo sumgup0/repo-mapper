@@ -266,7 +266,7 @@ def build_detail(
     entrypoints = find_entrypoints(root_path, files)
     entrypoint_paths = {e["path"] for e in entrypoints}
 
-    tests = detect_test_layout(root_path, files, manifests)
+    tests = detect_test_layout(files, manifests)
 
     module_map = build_module_map(files)
     # ``manifests`` is passed as declared-dependency evidence: it lets an
