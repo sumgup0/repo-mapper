@@ -609,3 +609,18 @@ def test_malformed_exports_are_reported(exports):
     errors = validate(_map_with_exports(exports))
     assert len(errors) == 1, errors
     assert "exports" in errors[0]
+
+
+@pytest.mark.parametrize("kind", [[], {}, ["cli"], {"cli": 1}])
+def test_an_entrypoint_kind_that_cannot_be_hashed_is_an_error_and_not_a_crash(tmp_path, kind):
+    # validate() promises a message for every problem. A list or an object as
+    # the kind used to raise TypeError, from a membership test against a frozenset.
+    repo_map = _full_map(tmp_path, max_tokens=10_000_000)
+    repo_map["detail"]["entrypoints"].append({"path": "a.py", "kind": kind, "evidence": "x"})
+
+    errors = validate(repo_map)
+
+    assert [error for error in errors if "entrypoints" in error] == [
+        f"detail.entrypoints[{len(repo_map['detail']['entrypoints']) - 1}].kind "
+        f"must be one of ['cli', 'main', 'server'], got {kind!r}"
+    ]
