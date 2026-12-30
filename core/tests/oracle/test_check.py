@@ -6,7 +6,7 @@ and a guide's raw Markdown text, decide which of the guide's claims
 (``extract_claims``, Task 32) are real and which are fabricated.
 
 Three valid-reference sets are reconciled from ``repo_map["detail"]`` (see
-``repomapper/oracle/identifiers.py``'s module docstring and the milestone
+``repomapper/oracle/check.py``'s module docstring and the milestone
 brief for the full reconciliation rationale):
 
 1. literal file paths (``detail["files"][*]["path"]``)
@@ -26,7 +26,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from repomapper.oracle.identifiers import check
+from repomapper.oracle.check import check
 from repomapper.scan.assemble import build_detail
 
 _CORE_DIR = Path(__file__).resolve().parents[2]

@@ -285,7 +285,7 @@ The oracle resolves a reference against three sets, in this order: real file
 paths, the reconstructed Python dotted-module namespace, and coarse
 module/directory bucket names. Prefer them in this order when writing:
 
-1. **File paths - always the first choice.** `core/repomapper/oracle/identifiers.py`
+1. **File paths - always the first choice.** `core/repomapper/oracle/check.py`
    is unambiguous, survives refactors visibly, and is what a reader can open.
 2. **Dotted module names - fine, and now dual-keyed.** Both forms resolve: the
    full-path form (`core.repomapper.scan.inventory`) and the real importable

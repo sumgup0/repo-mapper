@@ -2,7 +2,7 @@
 
 This is the entry point for Milestone 8's identifier oracle: given an
 already-written ``guide.md`` (Markdown source, not rendered HTML -- see
-``repomapper.oracle.identifiers``'s module docstring for why the source is
+``repomapper.oracle.claims``'s module docstring for why the source is
 sufficient) and the ``repo-map.json`` the same repo was scanned into, check
 every explicit citation (``<!-- src: ... -->`` / ``<!-- why: ... -->``) and
 every file/symbol-shaped Mermaid diagram node against what the scanner
@@ -48,7 +48,7 @@ if str(_CORE_DIR) not in sys.path:
     sys.path.insert(0, str(_CORE_DIR))
 
 from repomapper.artifacts import ArtifactError, refuse_link, write_text_artifact  # noqa: E402
-from repomapper.oracle.identifiers import Report, check  # noqa: E402  (see sys.path setup above)
+from repomapper.oracle.check import Report, check  # noqa: E402  (see sys.path setup above)
 from repomapper.scan.validate import validate  # noqa: E402  (see sys.path setup above)
 
 # Exit codes. The 1/2 split matters: "your guide is wrong" and "this tool

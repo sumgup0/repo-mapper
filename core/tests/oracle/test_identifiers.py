@@ -16,7 +16,7 @@ import time
 
 import pytest
 from repomapper.markdown_blocks import split_trailing_comment
-from repomapper.oracle.identifiers import Claims, _citation_matches, extract_claims
+from repomapper.oracle.claims import Claims, _citation_matches, extract_claims
 from repomapper.render.blocks import render_markdown
 
 
@@ -365,7 +365,7 @@ def test_scan_citations_are_a_channel_of_their_own():
 
 
 def test_every_extension_the_scanner_calls_code_looks_like_a_file():
-    from repomapper.oracle.identifiers import _CODE_EXTENSIONS
+    from repomapper.oracle.mermaid import _CODE_EXTENSIONS
     from repomapper.scan.languages import EXT_LANG
 
     assert set(EXT_LANG) == _CODE_EXTENSIONS
