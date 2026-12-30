@@ -214,10 +214,28 @@ More to read:
 
 ## License
 
-MIT; see [LICENSE](LICENSE). Guides embed Mermaid and the libraries bundled with
-it, whose licenses are in
+Copyright (C) 2026 sumgup0
+
+repo-mapper is free software: you can redistribute it and/or modify it under the
+terms of the GNU Affero General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. It is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the full text.
+
+In short: you may use, change and share repo-mapper, and if you pass on a changed
+version, or let others use one over a network, you must make its source available
+under the same license.
+
+**The guides you generate are not covered by it.** The page every guide is built
+from, [`core/assets/shell.html`](core/assets/shell.html), is under the MIT
+License, so a guide holds no code under the AGPL. Guides also embed Mermaid and
+the libraries bundled with it. The template's notice and theirs are in
 [`core/assets/THIRD_PARTY_NOTICES.txt`](core/assets/THIRD_PARTY_NOTICES.txt) and
 in the source of every guide.
+
+Version 1.1.0 and everything else published before this change was released
+under the MIT License, and stays available under it.
 
 ## Acknowledgments
 

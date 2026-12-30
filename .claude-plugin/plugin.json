@@ -4,5 +4,6 @@
   "description": "Generate a self-contained HTML architecture guide for any repository, grounded in a deterministic scan and honest about what is verified vs inferred.",
   "author": {
     "name": "sumgup0"
-  }
+  },
+  "license": "AGPL-3.0-or-later"
 }
