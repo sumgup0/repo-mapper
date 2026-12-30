@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from repomapper.scan.ts_resolve import AliasTable, build_context, resolve_specifier
 
-from .ts_resolve_support import _CORE_BUILD
+from .ts_resolve_support import _CORE_BUILD, summarized_context
 
 # --- R14: a workspace package's own name leads to its entry file -------------
 #
@@ -16,7 +16,7 @@ from .ts_resolve_support import _CORE_BUILD
 
 def _workspace(specifier, manifest, files, *, directory="packages/core", extra=None):
     packages = {directory: {"name": "@acme/core", **manifest}, **(extra or {})}
-    context = build_context(["apps/web/a.ts", *files], packages)
+    context = summarized_context(["apps/web/a.ts", *files], packages)
     return resolve_specifier("apps/web/a.ts", specifier, context)
 
 
@@ -106,7 +106,7 @@ def _built(manifest, files, *, specifier="@acme/core", tables=None):
     scanned = ["apps/web/a.ts", *(f"packages/core/{path}" for path in files)]
     tables = {"packages/core": _CORE_BUILD} if tables is None else tables
     to_path, resolution, confidence, reason = resolve_specifier(
-        "apps/web/a.ts", specifier, build_context(scanned, packages, tables)
+        "apps/web/a.ts", specifier, summarized_context(scanned, packages, tables)
     )
     return to_path and to_path.removeprefix("packages/core/"), resolution, confidence, reason
 
@@ -197,7 +197,7 @@ def test_declarations_inside_the_output_directory_mirror_the_source_from_there()
 
 def test_package_at_the_repository_root_may_build_into_its_own_directory():
     table = AliasTable({}, (), "", None, False, ("",), "src")
-    context = build_context(["a.ts", "src/index.ts"], {"": {"name": "app", "main": "./index.js"}}, {"": table})
+    context = summarized_context(["a.ts", "src/index.ts"], {"": {"name": "app", "main": "./index.js"}}, {"": table})
     assert resolve_specifier("a.ts", "app", context) == ("src/index.ts", "resolved", "low", "")
 
 
@@ -373,12 +373,12 @@ def test_workspace_subpath_that_is_not_certain_stays_unresolved(subpath, manifes
 def test_subpath_that_is_a_package_of_its_own_is_left_alone():
     """TypeScript reads that package.json before any index file."""
     packages = {"core": {"name": "@acme/core"}, "core/sub": {"main": "./lib.ts"}}
-    context = build_context(["a.ts", "core/sub/index.ts", "core/sub/lib.ts"], packages)
+    context = summarized_context(["a.ts", "core/sub/index.ts", "core/sub/lib.ts"], packages)
     assert resolve_specifier("a.ts", "@acme/core/sub", context) == _NOT_FOUND
 
 
 def test_subpath_of_a_name_two_packages_share_is_not_resolved():
-    context = build_context(["a.ts", "x/b.ts", "y/b.ts"], {"x": {"name": "core"}, "y": {"name": "core"}})
+    context = summarized_context(["a.ts", "x/b.ts", "y/b.ts"], {"x": {"name": "core"}, "y": {"name": "core"}})
     assert resolve_specifier("a.ts", "core/b", context) == _NOT_FOUND
 
 
@@ -388,7 +388,7 @@ def test_imports_entry_with_unlike_workspace_targets_is_a_limit_and_not_a_findin
         "ui": {"imports": {"#x": {"node": "@acme/core/n", "default": "@acme/core/b"}}},
         "core": {"name": "@acme/core"},
     }
-    context = build_context(["ui/a.ts", *(f"core/{path}" for path in files)], packages)
+    context = summarized_context(["ui/a.ts", *(f"core/{path}" for path in files)], packages)
     assert resolve_specifier("ui/a.ts", "#x", context) == _NOT_FOUND
 
 

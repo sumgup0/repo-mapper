@@ -74,7 +74,7 @@ def _mk_real_repo(tmp_path):
 
 def test_citation_of_real_file_no_hard_failure_real_scanner(tmp_path):
     root = _mk_real_repo(tmp_path)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     repo_map = {"detail": detail}
 
     md = "<!-- src: core/a.py -->"
@@ -86,7 +86,7 @@ def test_citation_of_real_file_no_hard_failure_real_scanner(tmp_path):
 
 def test_citation_of_fabricated_file_hard_failure_real_scanner(tmp_path):
     root = _mk_real_repo(tmp_path)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     repo_map = {"detail": detail}
 
     md = "<!-- src: core/zzz.py -->"
@@ -99,7 +99,7 @@ def test_citation_of_fabricated_file_hard_failure_real_scanner(tmp_path):
 
 def test_mermaid_dotted_symbol_resolves_via_real_module_map(tmp_path):
     root = _mk_real_repo(tmp_path)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     repo_map = {"detail": detail}
 
     # core/pkg/mod.py's full-path dotted module name is "core.pkg.mod"
@@ -118,7 +118,7 @@ def test_mermaid_dotted_symbol_resolves_via_real_module_map(tmp_path):
 
 def test_mermaid_fabricated_dotted_symbol_hard_failure_real_scanner(tmp_path):
     root = _mk_real_repo(tmp_path)
-    detail = build_detail(root, "HEAD")
+    detail = build_detail(root)
     repo_map = {"detail": detail}
 
     md = "```mermaid\nflowchart TD\n  A[core/a.py] --> B[pkg.nonexistent]\n```\n"

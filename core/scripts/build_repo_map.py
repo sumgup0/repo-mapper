@@ -250,7 +250,6 @@ def main(argv: list[str] | None = None) -> int:
     try:
         result = build_map(
             root,
-            ref,
             max_tokens=args.max_tokens,
             plain_dir=args.plain_dir,
             ts_accelerator=accelerator,

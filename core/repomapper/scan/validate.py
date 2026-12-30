@@ -48,10 +48,11 @@ want the messages already have them.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from .cargo import is_package_name
-from .ts_accelerator import is_plain_name
+from .plain_text import is_plain_name
 
 # --- Envelope shape -----------------------------------------------------
 #
@@ -170,83 +171,62 @@ def _validate_detail_container_types(detail: Any) -> list[str]:
     return errors
 
 
-def _validate_files(files: Any) -> list[str]:
-    """Spot-check ``detail.files[]`` item shape: each item needs at minimum
-    ``path``, ``lang`` (per the task brief -- not every field files[] can
-    carry, just the two structurally load-bearing ones)."""
-    if not isinstance(files, list):
+# Required fields per spot-checked detail array, checked in this order. Each
+# entry is the structurally needed minimum, not every field the array can
+# carry: files[] needs path and lang; entrypoints[] needs path and kind (and
+# kind must be one of cli/server/main, catching a stray descoped "build"
+# value -- see _entrypoint_kind_error); stubs[] needs path, line and marker;
+# config_files[] needs path and kind. Extra fields are explicitly ALLOWED,
+# never flagged -- notably the real, intentional ``keys`` field
+# ``assemble._reshape_config_files`` adds to config_files[] (see that
+# module's docstring). Only the *presence* of required fields is checked,
+# never the *absence* of anything else, so an item is never rejected for
+# carrying more information than the minimum.
+_ITEM_REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
+    "files": ("path", "lang"),
+    "entrypoints": ("path", "kind"),
+    "stubs": ("path", "line", "marker"),
+    "config_files": ("path", "kind"),
+}
+
+
+def _entrypoint_kind_error(item: dict[str, Any], label: str) -> str | None:
+    kind = item.get("kind")
+    if kind is not None and kind not in _VALID_ENTRYPOINT_KINDS:
+        return f"{label}.kind must be one of {sorted(_VALID_ENTRYPOINT_KINDS)}, got {kind!r}"
+    return None
+
+
+# Per-item checks run right after that item's missing-field errors.
+_ITEM_EXTRA_CHECKS: dict[str, Callable[[dict[str, Any], str], str | None]] = {
+    "entrypoints": _entrypoint_kind_error,
+}
+
+
+def _validate_required_fields(
+    items: Any,
+    *,
+    label: str,
+    required: tuple[str, ...],
+    extra_check: Callable[[dict[str, Any], str], str | None] | None = None,
+) -> list[str]:
+    """Spot-check one ``detail`` array's item shape against ``required``
+    (see ``_ITEM_REQUIRED_FIELDS``). ``extra_check``, if given, runs on each
+    object item after its missing-field checks and may return one error."""
+    if not isinstance(items, list):
         return []  # already reported by _validate_detail_container_types
 
     errors: list[str] = []
-    for index, item in enumerate(files):
+    for index, item in enumerate(items):
+        item_label = f"{label}[{index}]"
         if not isinstance(item, dict):
-            errors.append(f"detail.files[{index}] must be an object, got {_type_name(item)}")
+            errors.append(f"{item_label} must be an object, got {_type_name(item)}")
             continue
-        for required in ("path", "lang"):
-            if required not in item:
-                errors.append(f"detail.files[{index}] missing required field: {required!r}")
-    return errors
-
-
-def _validate_entrypoints(entrypoints: Any) -> list[str]:
-    """Spot-check ``detail.entrypoints[]``: each item needs ``path``, ``kind``,
-    and ``kind`` must be one of cli/server/main (catching a stray
-    descoped ``"build"`` value as an error)."""
-    if not isinstance(entrypoints, list):
-        return []
-
-    errors: list[str] = []
-    for index, item in enumerate(entrypoints):
-        if not isinstance(item, dict):
-            errors.append(f"detail.entrypoints[{index}] must be an object, got {_type_name(item)}")
-            continue
-        for required in ("path", "kind"):
-            if required not in item:
-                errors.append(f"detail.entrypoints[{index}] missing required field: {required!r}")
-        kind = item.get("kind")
-        if kind is not None and kind not in _VALID_ENTRYPOINT_KINDS:
-            errors.append(
-                f"detail.entrypoints[{index}].kind must be one of {sorted(_VALID_ENTRYPOINT_KINDS)}, got {kind!r}"
-            )
-    return errors
-
-
-def _validate_stubs(stubs: Any) -> list[str]:
-    """Spot-check ``detail.stubs[]``: each item needs ``path``, ``line``,
-    ``marker``."""
-    if not isinstance(stubs, list):
-        return []
-
-    errors: list[str] = []
-    for index, item in enumerate(stubs):
-        if not isinstance(item, dict):
-            errors.append(f"detail.stubs[{index}] must be an object, got {_type_name(item)}")
-            continue
-        for required in ("path", "line", "marker"):
-            if required not in item:
-                errors.append(f"detail.stubs[{index}] missing required field: {required!r}")
-    return errors
-
-
-def _validate_config_files(config_files: Any) -> list[str]:
-    """Spot-check ``detail.config_files[]``: each item needs at minimum
-    ``path``, ``kind`` -- extra fields (notably the real, intentional
-    ``keys`` field ``assemble._reshape_config_files`` adds -- see that
-    module's docstring) are explicitly ALLOWED, not flagged as unexpected.
-    This function only ever checks for the *presence* of required fields,
-    never for the *absence* of anything else, so it can never reject an
-    item for carrying more information than the minimum."""
-    if not isinstance(config_files, list):
-        return []
-
-    errors: list[str] = []
-    for index, item in enumerate(config_files):
-        if not isinstance(item, dict):
-            errors.append(f"detail.config_files[{index}] must be an object, got {_type_name(item)}")
-            continue
-        for required in ("path", "kind"):
-            if required not in item:
-                errors.append(f"detail.config_files[{index}] missing required field: {required!r}")
+        for field in required:
+            if field not in item:
+                errors.append(f"{item_label} missing required field: {field!r}")
+        if extra_check is not None and (error := extra_check(item, item_label)) is not None:
+            errors.append(error)
     return errors
 
 
@@ -408,30 +388,6 @@ def _validate_truncation_conditional_array(
     return errors
 
 
-def _validate_import_edges(import_edges: Any, *, truncation_applied: Any) -> list[str]:
-    """Spot-check ``detail.import_edges[]``, branching on
-    ``truncation_applied`` per the module docstring's integration note."""
-    return _validate_truncation_conditional_array(
-        import_edges,
-        truncation_applied=truncation_applied,
-        collapsed_keys=_IMPORT_EDGE_COLLAPSED_KEYS,
-        full_keys=_IMPORT_EDGE_FULL_KEYS,
-        array_label="detail.import_edges",
-    )
-
-
-def _validate_manifests(manifests: Any, *, truncation_applied: Any) -> list[str]:
-    """Spot-check ``detail.manifests[]``, branching on ``truncation_applied``
-    per the module docstring's integration note."""
-    return _validate_truncation_conditional_array(
-        manifests,
-        truncation_applied=truncation_applied,
-        collapsed_keys=_MANIFEST_COLLAPSED_KEYS,
-        full_keys=_MANIFEST_FULL_KEYS,
-        array_label="detail.manifests",
-    )
-
-
 def validate(repo_map: Any) -> list[str]:
     """Structurally validate an assembled ``repo-map.json`` map.
 
@@ -475,21 +431,43 @@ def validate(repo_map: Any) -> list[str]:
     errors.extend(_validate_detail_container_types(detail))
 
     if isinstance(detail, dict):
-        errors.extend(_validate_files(detail.get("files")))
-        errors.extend(_validate_entrypoints(detail.get("entrypoints")))
-        errors.extend(_validate_stubs(detail.get("stubs")))
-        errors.extend(_validate_config_files(detail.get("config_files")))
-        if "packages" in detail:
-            errors.extend(_validate_packages(detail["packages"], detail.get("files")))
-        elif isinstance(version := repo_map.get("schema_version"), str) and version not in _VERSIONS_WITHOUT_PACKAGES:
-            errors.append("detail is missing required key: 'packages'")
-        if "exports" in detail:
-            errors.extend(_validate_exports(detail["exports"]))
-        elif isinstance(version := repo_map.get("schema_version"), str) and version not in _VERSIONS_WITHOUT_EXPORTS:
-            errors.append("detail is missing required key: 'exports'")
+        for name, required in _ITEM_REQUIRED_FIELDS.items():
+            errors.extend(
+                _validate_required_fields(
+                    detail.get(name),
+                    label=f"detail.{name}",
+                    required=required,
+                    extra_check=_ITEM_EXTRA_CHECKS.get(name),
+                )
+            )
+        version = repo_map.get("schema_version")
+        for key, check, versions_without in (
+            ("packages", lambda value: _validate_packages(value, detail.get("files")), _VERSIONS_WITHOUT_PACKAGES),
+            ("exports", _validate_exports, _VERSIONS_WITHOUT_EXPORTS),
+        ):
+            if key in detail:
+                errors.extend(check(detail[key]))
+            elif isinstance(version, str) and version not in versions_without:
+                errors.append(f"detail is missing required key: {key!r}")
 
         truncation_applied = repo_map.get("truncation_applied")
-        errors.extend(_validate_import_edges(detail.get("import_edges"), truncation_applied=truncation_applied))
-        errors.extend(_validate_manifests(detail.get("manifests"), truncation_applied=truncation_applied))
+        errors.extend(
+            _validate_truncation_conditional_array(
+                detail.get("import_edges"),
+                truncation_applied=truncation_applied,
+                collapsed_keys=_IMPORT_EDGE_COLLAPSED_KEYS,
+                full_keys=_IMPORT_EDGE_FULL_KEYS,
+                array_label="detail.import_edges",
+            )
+        )
+        errors.extend(
+            _validate_truncation_conditional_array(
+                detail.get("manifests"),
+                truncation_applied=truncation_applied,
+                collapsed_keys=_MANIFEST_COLLAPSED_KEYS,
+                full_keys=_MANIFEST_FULL_KEYS,
+                array_label="detail.manifests",
+            )
+        )
 
     return errors

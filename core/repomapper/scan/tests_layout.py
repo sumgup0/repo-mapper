@@ -15,12 +15,9 @@ test file.
 
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
-from typing import Any, Union
-
-StrPath = Union[str, "os.PathLike[str]"]
+from typing import Any
 
 # Directory *segment* names that mark a path as living under a test
 # directory, matched at any depth (e.g. "tests/test_foo.py",
@@ -94,10 +91,6 @@ def _has_go_test_files(test_files: list[str]) -> bool:
     return any(_GO_TEST_FILE_RE.match(Path(p).name) for p in test_files)
 
 
-def _pypi_manifests(manifests: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [m for m in manifests if m.get("ecosystem") == "pypi" or m.get("ecosystem") == "pip"]
-
-
 def _declared_deps(manifests: list[dict[str, Any]]) -> set:
     deps: set = set()
     for manifest in manifests:
@@ -105,7 +98,7 @@ def _declared_deps(manifests: list[dict[str, Any]]) -> set:
     return deps
 
 
-def _infer_frameworks(files: list[str], test_files: list[str], manifests: list[dict[str, Any]]) -> list[str]:
+def _infer_frameworks(test_files: list[str], manifests: list[dict[str, Any]]) -> list[str]:
     frameworks: set = set()
     all_deps = _declared_deps(manifests)
 
@@ -119,8 +112,7 @@ def _infer_frameworks(files: list[str], test_files: list[str], manifests: list[d
             frameworks.add(framework)
 
     if _has_python_test_files(test_files):
-        pypi_deps = _declared_deps(_pypi_manifests(manifests))
-        if "pytest" in pypi_deps or "pytest" in all_deps:
+        if "pytest" in all_deps:
             frameworks.add("pytest")
         else:
             # No declared pytest dependency, but Python test files exist:
@@ -137,14 +129,10 @@ def _infer_frameworks(files: list[str], test_files: list[str], manifests: list[d
     return sorted(frameworks)
 
 
-def detect_test_layout(root: StrPath, files: list[str], manifests: list[dict[str, Any]]) -> dict[str, Any]:
+def detect_test_layout(files: list[str], manifests: list[dict[str, Any]]) -> dict[str, Any]:
     """Detect test directories, test files, and frameworks across ``files``.
 
     Args:
-        root: Repository root (unused directly today — accepted for
-            interface symmetry with the rest of the scan package, and so a
-            future revision can read file contents without a signature
-            change).
         files: POSIX, root-relative file paths (as from
             :func:`repomapper.scan.inventory.list_files`).
         manifests: Already-parsed manifest records (as from
@@ -155,10 +143,9 @@ def detect_test_layout(root: StrPath, files: list[str], manifests: list[dict[str
         ``{"frameworks": [...], "test_dirs": [...], "test_files": [...]}``,
         each sorted and deduplicated.
     """
-    del root  # not needed for the current heuristics; kept for signature symmetry
     test_files = sorted(p for p in files if is_test_file(p))
     test_dirs = _test_dirs_in(files)
-    frameworks = _infer_frameworks(files, test_files, manifests)
+    frameworks = _infer_frameworks(test_files, manifests)
     return {
         "frameworks": frameworks,
         "test_dirs": test_dirs,

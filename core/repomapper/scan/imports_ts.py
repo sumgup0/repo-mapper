@@ -18,6 +18,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from .edges import MAX_DECLARED_NAMES_PER_MANIFEST, MAX_DECLARED_NAMES_PER_SCAN, import_edge
 from .fsutil import MAX_EDGES_PER_FILE, MAX_READ_BYTES, StrPath, edges_left_out_warning, read_capped
 from .languages import detect_language
 from .npm import read_package_json
@@ -55,13 +56,6 @@ MAX_EXPORTS_PER_SCAN = 5000
 MAX_EXPORT_CHARACTERS_PER_SCAN = 100_000
 _UNNAMED = "without a recorded name (destructuring, export =, export import, or not a plain identifier)"
 
-# Dependency names kept from package.json files. Real manifests declare a few
-# hundred. The last counts over the whole scan, because identical copies of a
-# large manifest cost nothing in git. A manifest past either is not used, as one
-# over the read limit is not.
-_MAX_DECLARED_NAMES = 5000
-_MAX_DECLARED_NAMES_PER_SCAN = 200_000
-
 
 class TsScan(NamedTuple):
     """What the TypeScript and JavaScript files of a scan give the map."""
@@ -69,15 +63,6 @@ class TsScan(NamedTuple):
     edges: list[dict[str, Any]]
     warnings: list[ScanWarning]
     exports: list[str]
-
-
-def extract_ts_edges(
-    root: StrPath, files: list[str], accelerator: TsAccelerator | None, unavailable: str
-) -> tuple[list[dict[str, Any]], list[ScanWarning]]:
-    """Return ``(edges, warnings)`` for every scanned file of ``LANGUAGES``.
-    See ``scan_typescript``, which also returns the exported names."""
-    scan = scan_typescript(root, files, accelerator, unavailable)
-    return scan.edges, scan.warnings
 
 
 def scan_typescript(root: StrPath, files: list[str], accelerator: TsAccelerator | None, unavailable: str) -> TsScan:
@@ -178,16 +163,7 @@ def scan_typescript(root: StrPath, files: list[str], accelerator: TsAccelerator 
                 config = governing_config(path, context)
                 if config is not None and aliases[config].incomplete:
                     incomplete_configs.add(posixpath.join(config, "tsconfig.json"))
-            edges.append(
-                {
-                    "from_path": path,
-                    "to_path": target.to_path,
-                    "raw_specifier": specifier,
-                    "lang": language,
-                    "resolution": target.resolution,
-                    "confidence": target.confidence,
-                }
-            )
+            edges.append(import_edge(path, specifier, language, target))
 
     warnings.extend(
         ScanWarning("extends a config that was not followed, so path aliases may be missing", config)
@@ -217,12 +193,14 @@ def _read_packages(root: Path, files: list[str]) -> tuple[dict[str, PackageSumma
         # Summarized one at a time, so at most one parsed manifest is held at once.
         summary = summarize_package(read_package_json(root, path))
         size = 0 if summary is None else len(summary.declared)
-        if size > _MAX_DECLARED_NAMES:
+        if size > MAX_DECLARED_NAMES_PER_MANIFEST:
             warnings.append(
-                ScanWarning(f"more than {_MAX_DECLARED_NAMES} dependency names, not used to resolve imports", path)
+                ScanWarning(
+                    f"more than {MAX_DECLARED_NAMES_PER_MANIFEST} dependency names, not used to resolve imports", path
+                )
             )
             summary = None
-        elif names_kept + size > _MAX_DECLARED_NAMES_PER_SCAN:
+        elif names_kept + size > MAX_DECLARED_NAMES_PER_SCAN:
             over_scan += 1
             summary = None
         else:
@@ -232,7 +210,7 @@ def _read_packages(root: Path, files: list[str]) -> tuple[dict[str, PackageSumma
         warnings.append(
             ScanWarning(
                 "package.json file(s) not used to resolve imports, "
-                f"over the limit of {_MAX_DECLARED_NAMES_PER_SCAN} dependency names per scan",
+                f"over the limit of {MAX_DECLARED_NAMES_PER_SCAN} dependency names per scan",
                 count=over_scan,
             )
         )

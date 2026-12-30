@@ -29,7 +29,7 @@ def test_detect_test_layout_full_fixture(tmp_path):
         parse_manifest(tmp_path, "requirements.txt")[0],
     ]
 
-    result = detect_test_layout(tmp_path, files, manifests)
+    result = detect_test_layout(files, manifests)
 
     assert result["frameworks"] == sorted(result["frameworks"])
     assert "pytest" in result["frameworks"]
@@ -58,7 +58,7 @@ def test_test_dir_segment_variants(tmp_path):
     ]
     for relpath in files:
         _write(tmp_path, relpath, "content\n")
-    result = detect_test_layout(tmp_path, files, [])
+    result = detect_test_layout(files, [])
     assert "test" in result["test_dirs"]
     assert "__tests__" in result["test_dirs"]
     assert "spec" in result["test_dirs"]
@@ -78,7 +78,7 @@ def test_is_test_file_patterns():
 
 
 def test_empty_input_yields_empty_result(tmp_path):
-    result = detect_test_layout(tmp_path, [], [])
+    result = detect_test_layout([], [])
     assert result == {"frameworks": [], "test_dirs": [], "test_files": []}
 
 
@@ -88,7 +88,7 @@ def test_python_test_files_without_manifest_evidence_infer_unittest(tmp_path):
     unittest rather than guessing pytest without evidence."""
     files = ["tests/test_foo.py"]
     _write(tmp_path, "tests/test_foo.py", "content\n")
-    result = detect_test_layout(tmp_path, files, [])
+    result = detect_test_layout(files, [])
     assert "go-test" not in result["frameworks"]
     assert "unittest" in result["frameworks"]
     assert "pytest" not in result["frameworks"]
@@ -97,7 +97,7 @@ def test_python_test_files_without_manifest_evidence_infer_unittest(tmp_path):
 def test_pytest_inferred_from_pyproject_manifest(tmp_path):
     _write(tmp_path, "pyproject.toml", '[project]\ndependencies = ["pytest"]\n')
     manifest, _ = parse_manifest(tmp_path, "pyproject.toml")
-    result = detect_test_layout(tmp_path, [], [manifest])
+    result = detect_test_layout([], [manifest])
     assert "pytest" in result["frameworks"]
 
 
@@ -109,7 +109,7 @@ def test_frameworks_deduplicated(tmp_path):
     _write(tmp_path, "tests/test_a.py", "content\n")
     _write(tmp_path, "tests/test_b.py", "content\n")
     manifest, _ = parse_manifest(tmp_path, "requirements.txt")
-    result = detect_test_layout(tmp_path, files, [manifest])
+    result = detect_test_layout(files, [manifest])
     assert result["frameworks"].count("pytest") == 1
 
 

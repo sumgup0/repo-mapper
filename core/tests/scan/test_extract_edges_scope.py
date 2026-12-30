@@ -1,5 +1,6 @@
 """Task 16: non-Python languages are not guessed at (v1 scope guard)."""
 
+from repomapper.scan.edges import scope_warnings
 from repomapper.scan.imports_py import build_module_map, extract_edges
 
 # Reworded 2026-12-17 (owner-approved review fix): it used to say "python only"
@@ -30,7 +31,8 @@ def test_non_python_source_files_produce_zero_edges_and_one_scope_warning(tmp_pa
     assert all(not e["from_path"].endswith((".ts", ".java")) for e in edges)
     assert any(e["from_path"] == "pkg/a.py" for e in edges)
 
-    scope_notes = [str(w) for w in warnings if "cross-language import resolution" in str(w)]
+    assert warnings == []
+    scope_notes = [str(w) for w in scope_warnings(files) if "cross-language import resolution" in str(w)]
     assert len(scope_notes) == 1
     assert scope_notes == [_SCOPE_WARNING]
 
@@ -42,6 +44,7 @@ def test_all_python_repo_has_no_scope_warning(tmp_path):
     module_map = build_module_map(files)
     _edges, warnings = extract_edges(tmp_path, files, module_map)
     assert warnings == []
+    assert scope_warnings(files) == []
 
 
 def test_non_source_non_python_files_do_not_trigger_scope_warning(tmp_path):
@@ -65,6 +68,7 @@ def test_non_source_non_python_files_do_not_trigger_scope_warning(tmp_path):
     module_map = build_module_map(files)
     _edges, warnings = extract_edges(tmp_path, files, module_map)
     assert warnings == []
+    assert scope_warnings(files) == []
 
 
 def test_scope_warning_present_even_when_non_python_files_have_no_imports(tmp_path):
@@ -77,4 +81,5 @@ def test_scope_warning_present_even_when_non_python_files_have_no_imports(tmp_pa
     module_map = build_module_map(files)
     edges, warnings = extract_edges(tmp_path, files, module_map)
     assert edges == []
-    assert [str(w) for w in warnings] == [_SCOPE_WARNING]
+    assert warnings == []
+    assert [str(w) for w in scope_warnings(files)] == [_SCOPE_WARNING]

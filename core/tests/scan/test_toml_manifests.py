@@ -221,7 +221,7 @@ def test_hostile_manifest_does_not_cost_the_rest_of_the_map(tmp_path):
     (tmp_path / "a" / "src").mkdir()
     (tmp_path / "a" / "src" / "main.rs").write_text("", encoding="utf-8")
 
-    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    detail = build_detail(tmp_path, plain_dir=True)
 
     assert {m["path"]: m["declared_dependencies"] for m in detail["manifests"]} == {
         "a/Cargo.toml": [],

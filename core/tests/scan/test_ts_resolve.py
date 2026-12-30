@@ -6,12 +6,11 @@ from __future__ import annotations
 import pytest
 from repomapper.scan.ts_resolve import (
     PackageSummary,
-    build_context,
     resolve_specifier,
     summarize_package,
 )
 
-from .ts_resolve_support import _resolve
+from .ts_resolve_support import _resolve, summarized_context
 
 
 @pytest.mark.parametrize(
@@ -82,7 +81,7 @@ _WORKSPACE = {
 
 
 def _bare(specifier):
-    context = build_context(["packages/api/src/a.ts"], _WORKSPACE)
+    context = summarized_context(["packages/api/src/a.ts"], _WORKSPACE)
     return resolve_specifier("packages/api/src/a.ts", specifier, context)
 
 
@@ -130,7 +129,7 @@ def test_specifier_ending_in_a_dot_segment_names_a_directory(specifier):
 
 def test_directory_with_its_own_package_json_is_not_guessed_through():
     """L1: TypeScript reads that package.json first, which this version does not."""
-    context = build_context(["src/a.ts", "lib/index.ts", "lib/src/main.ts"], {"lib": {"types": "src/main.ts"}})
+    context = summarized_context(["src/a.ts", "lib/index.ts", "lib/src/main.ts"], {"lib": {"types": "src/main.ts"}})
     assert resolve_specifier("src/a.ts", "../lib", context) == (None, "unresolved", "low", "workspace")
 
 
@@ -147,7 +146,9 @@ def test_listed_builtin_subpaths_are_external(specifier):
 
 def test_context_keeps_only_what_resolution_needs():
     """M4: a package.json can be megabytes; the context should not hold it."""
-    context = build_context(["a.ts"], {"": {"name": "a", "scripts": {"x": "y" * 1000}, "dependencies": {"z": "1"}}})
+    context = summarized_context(
+        ["a.ts"], {"": {"name": "a", "scripts": {"x": "y" * 1000}, "dependencies": {"z": "1"}}}
+    )
     assert context.packages[""] == PackageSummary(name="a", declared=frozenset({"z"}), imports=None, oversized=False)
     assert "scripts" not in repr(context)
 

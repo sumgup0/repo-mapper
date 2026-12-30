@@ -19,8 +19,9 @@ import os
 import re
 import sys
 from pathlib import Path, PurePosixPath
-from typing import Any, Union
+from typing import Any, NamedTuple, Union
 
+from .edges import EdgeTarget, import_edge
 from .fsutil import MAX_EDGES_PER_FILE, MAX_READ_BYTES, edges_left_out_warning, read_text
 from .languages import detect_language
 from .plain_text import _MAX_SPECIFIER_LENGTH, is_plain_specifier
@@ -40,41 +41,12 @@ StrPath = Union[str, "os.PathLike[str]"]
 _parse_python = ast.parse  # module-level, so tests can replace it
 
 
-# Languages that count as "source" for the v1-scope warning below: real
-# programming languages with an import/module concept, where a user could
-# plausibly expect cross-file dependency edges. Deliberately excludes
-# config/doc/build-ish classifications from languages.py (yaml, toml, json,
-# markdown, dockerfile, make) so a stray README or config file never
-# triggers a false "cross-language resolution out of scope" note -- only
-# genuine non-Python *code* does.
-_NON_PYTHON_SOURCE_LANGUAGES = frozenset(
-    {
-        "rust",
-        "java",
-        "ruby",
-        "php",
-        "csharp",
-        "kotlin",
-        "swift",
-        "c",
-        "cpp",
-        "shell",
-    }
-)
+class _PyContext(NamedTuple):
+    """What every import in one scan is resolved against, built once per call."""
 
-# Emitted at most once per extract_edges call when the scanned file set
-# contains non-Python source (see _NON_PYTHON_SOURCE_LANGUAGES): those files
-# are never processed for import edges at all in v1 (C4 -- Python-only
-# resolved graph), so this makes the omission explicit rather than silent.
-_CROSS_LANGUAGE_SCOPE_WARNING = (
-    "cross-language import resolution not implemented: import edges come only from Python and Go, "
-    "and from TypeScript and JavaScript when their optional parser runs"
-)
-
-
-def _stdlib_module_names() -> frozenset:
-    """Top-level standard-library module names, for classifying ``external``."""
-    return frozenset(sys.stdlib_module_names)
+    module_map: dict[str, str]
+    stdlib_names: frozenset[str]
+    third_party_names: frozenset[str]
 
 
 def _dotted_module_name(relpath: str) -> str:
@@ -244,18 +216,6 @@ def _climb_packages(package: str, level: int) -> str | None:
     return ".".join(remaining)
 
 
-def _resolve_dotted(base: str, module_map: dict[str, str]) -> tuple[str | None, bool]:
-    """Resolve a fully-dotted module path against ``module_map``.
-
-    Returns ``(to_path, found)``. Used for ``ast.Import`` (exact match only
-    — see ``_resolve_import_alias`` for why no parent fallback is applied
-    there) and as the "does this exact dotted path exist" building block for
-    ``ast.ImportFrom``'s submodule-vs-package resolution.
-    """
-    path = module_map.get(base)
-    return (path, True) if path is not None else (None, False)
-
-
 # --- Declared-dependency evidence (third_party classification) --------------
 #
 # An import that resolves to no file in the scanned set is not one thing. A
@@ -299,7 +259,7 @@ def _normalize_dependency_name(name: str) -> str:
     return re.sub(r"[-_.]+", "_", name.strip().lower())
 
 
-def _third_party_names(manifests: list[dict[str, Any]] | None) -> frozenset:
+def _third_party_names(manifests: list[dict[str, Any]] | None) -> frozenset[str]:
     """Normalized declared-dependency names from Python manifests only.
 
     Tolerates the degraded manifest shape ``parse_manifest`` returns for an
@@ -318,32 +278,26 @@ def _third_party_names(manifests: list[dict[str, Any]] | None) -> frozenset:
     return frozenset(names)
 
 
-def _classify_unresolved_or_external(
-    top_level: str, stdlib_names: frozenset, third_party_names: frozenset = frozenset()
-) -> tuple[str, str]:
+def _classify_unresolved_or_external(top_level: str, context: _PyContext) -> EdgeTarget:
     """Classify a dotted specifier that did not resolve in ``module_map``.
 
     ``top_level`` is the specifier's first dotted segment, which is what
     Python actually looks up on ``sys.path``/stdlib regardless of how many
-    further segments follow.
+    further segments follow. The target has no ``to_path`` and high
+    confidence; a caller that is less sure replaces the confidence.
 
     stdlib is checked first: a repository that declares a dependency
     shadowing a stdlib name does not turn ``import json`` into a third-party
     edge, since the stdlib module is what actually gets imported.
     """
-    if top_level in stdlib_names:
-        return "external", "high"
-    if _normalize_dependency_name(top_level) in third_party_names:
-        return "third_party", "high"
-    return "unresolved", "high"
+    if top_level in context.stdlib_names:
+        return EdgeTarget(None, "external", "high")
+    if _normalize_dependency_name(top_level) in context.third_party_names:
+        return EdgeTarget(None, "third_party", "high")
+    return EdgeTarget(None, "unresolved", "high")
 
 
-def _resolve_import_alias(
-    alias_name: str,
-    module_map: dict[str, str],
-    stdlib_names: frozenset,
-    third_party_names: frozenset = frozenset(),
-) -> tuple[str | None, str, str]:
+def _resolve_import_alias(alias_name: str, context: _PyContext) -> EdgeTarget:
     """Resolve a single ``ast.Import`` alias (e.g. ``"pkg.a"`` from ``import pkg.a``).
 
     Exact match against ``module_map`` only — deliberately **no** fallback to
@@ -356,21 +310,29 @@ def _resolve_import_alias(
     the key asymmetry vs. ``ast.ImportFrom``, where ``from pkg import a`` is
     valid whether ``a`` is a submodule *or* an attribute of ``pkg`` itself.
     """
-    to_path, found = _resolve_dotted(alias_name, module_map)
-    if found:
-        return to_path, "resolved", "high"
-    top_level = alias_name.split(".", 1)[0]
-    resolution, confidence = _classify_unresolved_or_external(top_level, stdlib_names, third_party_names)
-    return None, resolution, confidence
+    to_path = context.module_map.get(alias_name)
+    if to_path is not None:
+        return EdgeTarget(to_path, "resolved", "high")
+    return _classify_unresolved_or_external(alias_name.split(".", 1)[0], context)
 
 
-def _resolve_from_import_name(
-    base: str,
-    name: str,
-    module_map: dict[str, str],
-    stdlib_names: frozenset,
-    third_party_names: frozenset = frozenset(),
-) -> tuple[str | None, str, str]:
+def _resolve_from_base(base: str, name: str, module_map: dict[str, str]) -> EdgeTarget | None:
+    """Steps 1 and 2 of ``_resolve_from_import_name``, which ``_resolve_root_relative`` shares.
+
+    ``f"{base}.{name}"`` in ``module_map`` is the submodule -> resolved, high.
+    Else ``base`` itself is the package ``name`` is presumably defined in ->
+    resolved, low. ``None`` when neither is in ``module_map``.
+    """
+    to_path = module_map.get(f"{base}.{name}")
+    if to_path is not None:
+        return EdgeTarget(to_path, "resolved", "high")
+    to_path = module_map.get(base)
+    if to_path is not None:
+        return EdgeTarget(to_path, "resolved", "low")
+    return None
+
+
+def _resolve_from_import_name(base: str, name: str, context: _PyContext) -> EdgeTarget:
     """Resolve one imported name from ``from <base> import <name>``.
 
     Handles the submodule-vs-attribute ambiguity inherent to ``from``
@@ -381,7 +343,7 @@ def _resolve_from_import_name(
     scanner deliberately never does (§1 non-goals: not a language server).
 
     Resolution order (submodule match strictly preferred when it exists,
-    since it is the unambiguous case):
+    since it is the unambiguous case; steps 1 and 2 are ``_resolve_from_base``):
       1. Try ``f"{base}.{name}"`` in ``module_map`` (submodule interpretation)
          -> resolved, high confidence: unambiguous, ``name`` really is a
          submodule.
@@ -404,26 +366,19 @@ def _resolve_from_import_name(
     if not base:
         # Climbed past the root (see _climb_packages) or otherwise has no
         # usable base at all -- nothing left to resolve against.
-        return None, "unresolved", "low"
+        return EdgeTarget(None, "unresolved", "low")
 
-    submodule = f"{base}.{name}"
-    to_path, found = _resolve_dotted(submodule, module_map)
-    if found:
-        return to_path, "resolved", "high"
+    found = _resolve_from_base(base, name, context.module_map)
+    if found is not None:
+        return found
 
-    to_path, found = _resolve_dotted(base, module_map)
-    if found:
-        return to_path, "resolved", "low"
-
-    top_level = base.split(".", 1)[0]
-    if top_level in stdlib_names:
-        return None, "external", "high"
-    if _normalize_dependency_name(top_level) in third_party_names:
-        return None, "third_party", "low"
-    return None, "unresolved", "low"
+    target = _classify_unresolved_or_external(base.split(".", 1)[0], context)
+    if target.resolution == "external":
+        return target
+    return target._replace(confidence="low")  # steps 4 and 5, see above
 
 
-def _resolve_root_relative(module: str | None, name: str, module_map: dict[str, str]) -> tuple[str | None, str, str]:
+def _resolve_root_relative(module: str | None, name: str, module_map: dict[str, str]) -> EdgeTarget:
     """Resolve ``from .<module> import <name>`` in a file at a package scan root.
 
     The root package's members are the scan's top-level module keys, so this
@@ -433,15 +388,10 @@ def _resolve_root_relative(module: str | None, name: str, module_map: dict[str, 
     ``sys.path``, even when its first segment shares a stdlib or declared name.
     """
     if not module:
-        to_path, found = _resolve_dotted(name, module_map)
-        return (to_path, "resolved", "high") if found else (None, "unresolved", "low")
-    to_path, found = _resolve_dotted(f"{module}.{name}", module_map)
-    if found:
-        return to_path, "resolved", "high"
-    to_path, found = _resolve_dotted(module, module_map)
-    if found:
-        return to_path, "resolved", "low"
-    return None, "unresolved", "low"
+        to_path = module_map.get(name)
+        return EdgeTarget(to_path, "resolved", "high") if to_path is not None else EdgeTarget(None, "unresolved", "low")
+    found = _resolve_from_base(module, name, module_map)
+    return found if found is not None else EdgeTarget(None, "unresolved", "low")
 
 
 class _EdgeCollector:
@@ -456,18 +406,9 @@ class _EdgeCollector:
     ``not_plain``.
     """
 
-    def __init__(
-        self,
-        from_path: str,
-        module_map: dict[str, str],
-        stdlib_names: frozenset,
-        third_party_names: frozenset = frozenset(),
-        root_is_package: bool = False,
-    ) -> None:
+    def __init__(self, from_path: str, context: _PyContext, *, root_is_package: bool) -> None:
         self.from_path = from_path
-        self.module_map = module_map
-        self.stdlib_names = stdlib_names
-        self.third_party_names = third_party_names
+        self.context = context
         self.root_is_package = root_is_package
         self.own_package = _importing_package(from_path)
         self.edges: list[dict[str, Any]] = []
@@ -481,26 +422,11 @@ class _EdgeCollector:
             elif isinstance(node, ast.ImportFrom):
                 self.visit_ImportFrom(node)
 
-    def _emit(
-        self,
-        raw_specifier: str,
-        to_path: str | None,
-        resolution: str,
-        confidence: str,
-    ) -> None:
+    def _emit(self, raw_specifier: str, target: EdgeTarget) -> None:
         if len(self.edges) >= MAX_EDGES_PER_FILE:
             self.left_out += 1
             return
-        self.edges.append(
-            {
-                "from_path": self.from_path,
-                "to_path": to_path,
-                "raw_specifier": raw_specifier,
-                "lang": "python",
-                "resolution": resolution,
-                "confidence": confidence,
-            }
-        )
+        self.edges.append(import_edge(self.from_path, raw_specifier, "python", target))
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
@@ -510,10 +436,7 @@ class _EdgeCollector:
             if not is_plain_specifier(alias.name):
                 self.not_plain += 1
                 continue
-            to_path, resolution, confidence = _resolve_import_alias(
-                alias.name, self.module_map, self.stdlib_names, self.third_party_names
-            )
-            self._emit(alias.name, to_path, resolution, confidence)
+            self._emit(alias.name, _resolve_import_alias(alias.name, self.context))
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         # ast never includes the leading dots in node.module (e.g. for
@@ -547,8 +470,7 @@ class _EdgeCollector:
         # are the top-level keys themselves.
         if node.level == 1 and self.root_is_package and "/" not in self.from_path:
             for name, specifier in plain:
-                to_path, resolution, confidence = _resolve_root_relative(node.module, name, self.module_map)
-                self._emit(specifier, to_path, resolution, confidence)
+                self._emit(specifier, _resolve_root_relative(node.module, name, self.context.module_map))
             return
         if node.level and node.level > 0:
             base_package = _climb_packages(self.own_package, node.level)
@@ -556,21 +478,14 @@ class _EdgeCollector:
                 # Climbed past the root -- record one unresolved edge per
                 # imported name rather than silently dropping them.
                 for _name, specifier in plain:
-                    self._emit(specifier, None, "unresolved", "low")
+                    self._emit(specifier, EdgeTarget(None, "unresolved", "low"))
                 return
             base = f"{base_package}.{node.module}" if node.module else base_package
         else:
             base = node.module or ""
 
         for name, specifier in plain:
-            to_path, resolution, confidence = _resolve_from_import_name(
-                base,
-                name,
-                self.module_map,
-                self.stdlib_names,
-                self.third_party_names,
-            )
-            self._emit(specifier, to_path, resolution, confidence)
+            self._emit(specifier, _resolve_from_import_name(base, name, self.context))
 
 
 def extract_edges(
@@ -593,15 +508,12 @@ def extract_edges(
 
     TypeScript and JavaScript have their own optional path (``imports_ts.py``),
     which states its own gaps, and so does Go (``imports_go.py``). Other
-    non-Python source files (Rust/Java/etc. — see
-    ``_NON_PYTHON_SOURCE_LANGUAGES``) are never processed for edges at all
+    non-Python source files (Rust/Java/etc.) are never processed for edges at all
     (v1 scope, design §3 C4): resolving their imports would require
     per-language parsers this tool does not have, and a best-effort guess
     would risk exactly the false-edge failure mode this scanner exists to
-    prevent. When such files are present in ``files``, a single scope
-    warning is appended (once per call, not once per file) rather than
-    silently omitting them. Config/doc-ish files (YAML, JSON, TOML, Markdown)
-    do not count as "source" for this warning.
+    prevent. Files in languages no scanner reads are reported by
+    ``edges.scope_warnings``, not here.
 
     ``manifests`` is the parsed ``manifests[]`` list (as built by
     ``manifests.parse_manifest``), used only as evidence for the
@@ -619,23 +531,17 @@ def extract_edges(
     ``_climb_packages`` docstrings for the exact resolution algorithm.
     """
     root_path = Path(root)
-    stdlib_names = _stdlib_module_names()
-    third_party_names = _third_party_names(manifests)
+    context = _PyContext(module_map, frozenset(sys.stdlib_module_names), _third_party_names(manifests))
     # Only a scan root holding its own __init__.py is a package that a level-1
     # relative import from a root file can name; without one it stays unresolved.
     root_is_package = "__init__.py" in files
     edges: list[dict[str, Any]] = []
     warnings: list[ScanWarning] = []
 
-    if any(detect_language(f) in _NON_PYTHON_SOURCE_LANGUAGES for f in files):
-        # Once per call, not once per file: this is a scope statement about
-        # the run as a whole, not a per-file diagnostic.
-        warnings.append(ScanWarning(_CROSS_LANGUAGE_SCOPE_WARNING))
-
     for relpath in files:
         if detect_language(relpath) != "python":
             continue  # non-Python files (source or otherwise) are never
-            # processed for edges at all in v1 -- see the scope warning above.
+            # processed for edges at all in v1 -- see edges.scope_warnings.
         source = read_text(root_path / relpath, MAX_READ_BYTES)
         if source is None:
             continue  # binary or unreadable; nothing to parse
@@ -653,7 +559,7 @@ def extract_edges(
             # is kept because it is what ast.parse documents for bad input.
             warnings.append(ScanWarning("could not be parsed, imports not extracted", relpath))
             continue
-        collector = _EdgeCollector(relpath, module_map, stdlib_names, third_party_names, root_is_package)
+        collector = _EdgeCollector(relpath, context, root_is_package=root_is_package)
         collector.collect(tree)
         edges.extend(collector.edges)
         if collector.not_plain:

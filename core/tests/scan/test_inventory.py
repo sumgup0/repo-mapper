@@ -2,7 +2,7 @@ import os
 import subprocess
 
 import pytest
-from repomapper.scan.inventory import GitInventoryError, list_files, list_files_checked
+from repomapper.scan.inventory import GitInventoryError, list_files
 
 
 def _mkrepo(tmp_path):
@@ -18,7 +18,7 @@ def _mkrepo(tmp_path):
 
 def test_lists_tracked_files_sorted(tmp_path):
     root = _mkrepo(tmp_path)
-    assert list_files(root) == ["a.py", "sub/b.py"]  # forward slashes, sorted, untracked excluded
+    assert list_files(root)[0] == ["a.py", "sub/b.py"]  # forward slashes, sorted, untracked excluded
 
 
 def test_unicode_and_space_filename_round_trips(tmp_path):
@@ -29,7 +29,7 @@ def test_unicode_and_space_filename_round_trips(tmp_path):
     # Ensure git does not octal-escape the path (would break byte round-trip).
     subprocess.run(["git", "config", "core.quotepath", "false"], cwd=tmp_path, check=True)
     subprocess.run(["git", "add", name], cwd=tmp_path, check=True)
-    assert list_files(tmp_path) == [name]
+    assert list_files(tmp_path)[0] == [name]
 
 
 def test_git_failure_raises_not_empty(tmp_path):
@@ -50,11 +50,11 @@ def test_nested_ignored_dir_excluded_git_mode_parity(tmp_path):
         cwd=tmp_path,
         check=True,
     )  # nested ignored dir is *tracked*, so only the any-segment filter can drop it
-    git_result = list_files(tmp_path)
+    git_result = list_files(tmp_path)[0]
     assert "pkg/node_modules/x.js" not in git_result
     assert "pkg/real.py" in git_result
     # git and plain modes must agree on the same tree.
-    assert git_result == list_files(tmp_path, plain_dir=True)
+    assert git_result == list_files(tmp_path, plain_dir=True)[0]
 
 
 def test_repository_fsmonitor_command_is_not_run_when_listing_files(tmp_path):
@@ -68,7 +68,7 @@ def test_repository_fsmonitor_command_is_not_run_when_listing_files(tmp_path):
     # git runs the hook from the worktree root, so ../MARKER lands in tmp_path.
     subprocess.run(["git", "config", "core.fsmonitor", "echo ran > ../MARKER; false"], cwd=repo, check=True)
 
-    assert list_files(repo) == ["a.py", "sub/b.py"]
+    assert list_files(repo)[0] == ["a.py", "sub/b.py"]
     assert not (tmp_path / "MARKER").exists()
 
 
@@ -130,11 +130,11 @@ def test_git_names_that_are_absolute_drive_qualified_or_hold_dot_segments_are_re
     bad = ["../outside.txt", "/etc/passwd", "C:/x.txt", "a//b.py", "a/./b.py", "a/../b.py"]
     _install_fake_ls_files(monkeypatch, ["ok.py", *bad, "sub/ok.py"])
 
-    files, warnings = list_files_checked(root)
+    files, warnings = list_files(root)
 
     assert files == ["ok.py", "sub/ok.py"]
     assert [str(w) for w in warnings] == [f"6 {REFUSED_WARNING}"]
-    assert list_files(root) == ["ok.py", "sub/ok.py"]
+    assert list_files(root)[0] == ["ok.py", "sub/ok.py"]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="a backslash is a separator on Windows")
@@ -145,7 +145,7 @@ def test_on_posix_a_git_name_with_backslashes_is_kept_verbatim_not_rewritten_int
     (root / name).write_text("x\n")
     _install_fake_ls_files(monkeypatch, [name])
 
-    files, warnings = list_files_checked(root)
+    files, warnings = list_files(root)
 
     assert files == [name]
     assert "../../x.txt" not in files
@@ -159,14 +159,14 @@ def test_on_windows_a_git_name_with_backslashes_is_normalized_to_forward_slashes
     (root / "sub" / "ok.py").write_text("x=1\n")
     _install_fake_ls_files(monkeypatch, ["sub\\ok.py"])
 
-    assert list_files_checked(root) == (["sub/ok.py"], [])
+    assert list_files(root) == (["sub/ok.py"], [])
 
 
 def test_a_tracked_file_deleted_from_the_working_tree_is_still_listed_without_a_warning(tmp_path):
     root = _mkrepo(tmp_path)
     (root / "sub" / "b.py").unlink()
 
-    assert list_files_checked(root) == (["a.py", "sub/b.py"], [])
+    assert list_files(root) == (["a.py", "sub/b.py"], [])
 
 
 def test_a_directory_listed_by_git_like_a_submodule_entry_is_refused_and_counted(tmp_path, monkeypatch):
@@ -175,22 +175,22 @@ def test_a_directory_listed_by_git_like_a_submodule_entry_is_refused_and_counted
     (root / "a.py").write_text("x=1\n")
     _install_fake_ls_files(monkeypatch, ["a.py", "module"])
 
-    files, warnings = list_files_checked(root)
+    files, warnings = list_files(root)
     assert (files, [str(w) for w in warnings]) == (["a.py"], [f"1 {REFUSED_WARNING}"])
 
 
 def test_an_ordinary_repository_and_plain_directory_give_their_files_and_no_warnings(tmp_path):
     root = _mkrepo(tmp_path)
 
-    assert list_files_checked(root) == (["a.py", "sub/b.py"], [])
-    assert list_files_checked(root, plain_dir=True) == (["a.py", "sub/b.py"], [])
+    assert list_files(root) == (["a.py", "sub/b.py"], [])
+    assert list_files(root, plain_dir=True) == (["a.py", "sub/b.py"], [])
 
 
 def test_a_fresh_repository_with_nothing_tracked_warns_that_git_lists_no_files(tmp_path):
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     (tmp_path / "a.py").write_text("x=1\n")
 
-    files, warnings = list_files_checked(tmp_path)
+    files, warnings = list_files(tmp_path)
     assert (files, [str(w) for w in warnings]) == ([], [NO_TRACKED_WARNING])
 
 
@@ -202,7 +202,7 @@ def test_plain_mode_does_not_list_a_file_link_to_a_file_outside_the_root(tmp_pat
     outside.write_text("secret\n")
     _symlink_or_skip(root / "requirements.txt", outside)
 
-    files, warnings = list_files_checked(root, plain_dir=True)
+    files, warnings = list_files(root, plain_dir=True)
     assert (files, [str(w) for w in warnings]) == (["a.py"], [f"1 {REFUSED_WARNING}"])
 
 
@@ -215,7 +215,7 @@ def test_plain_mode_does_not_walk_into_a_directory_link_to_an_outside_directory(
     (outside / "package.json").write_text("{}\n")
     _symlink_or_skip(root / "linked", outside, target_is_directory=True)
 
-    files, warnings = list_files_checked(root, plain_dir=True)
+    files, warnings = list_files(root, plain_dir=True)
 
     assert files == ["a.py"]
     # The link is pruned from the walk (no file to count) or listed and refused (counted once).
@@ -233,7 +233,7 @@ def test_git_mode_does_not_list_a_committed_symlink_named_requirements_txt_point
     _symlink_or_skip(repo / "requirements.txt", outside)
     _commit_all(repo)
 
-    files, warnings = list_files_checked(repo)
+    files, warnings = list_files(repo)
     assert (files, [str(w) for w in warnings]) == (["a.py"], [f"1 {REFUSED_WARNING}"])
 
 
@@ -248,12 +248,12 @@ def test_plain_mode_does_not_walk_into_a_windows_junction_to_an_outside_director
     (outside / "package.json").write_text("{}\n")
     subprocess.run(["cmd", "/c", "mklink", "/J", str(root / "linked"), str(outside)], check=True, capture_output=True)
 
-    files = list_files(root, plain_dir=True)
+    files = list_files(root, plain_dir=True)[0]
 
     assert "linked/package.json" not in files
     assert files == ["a.py", "sub/b.py"]
     # The folder that was not entered is counted, so the map says something was left out.
-    assert [str(w) for w in list_files_checked(root, plain_dir=True)[1]] == [f"1 {REFUSED_WARNING}"]
+    assert [str(w) for w in list_files(root, plain_dir=True)[1]] == [f"1 {REFUSED_WARNING}"]
 
 
 def test_containment_resolves_each_parent_directory_once_not_once_per_file(tmp_path, monkeypatch):
@@ -274,7 +274,7 @@ def test_containment_resolves_each_parent_directory_once_not_once_per_file(tmp_p
 
     monkeypatch.setattr(inventory.os.path, "realpath", counting_realpath)
 
-    files, warnings = list_files_checked(root)
+    files, warnings = list_files(root)
 
     assert len(files) == 2000
     assert warnings == []

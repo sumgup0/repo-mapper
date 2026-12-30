@@ -182,12 +182,9 @@ def _list_plain(root: Path, ignored: AbstractSet[str]) -> tuple[list[str], int]:
 
 
 def list_files(
-    root: str | os.PathLike[str],
-    *,
-    plain_dir: bool = False,
-    ignored: AbstractSet[str] = DEFAULT_IGNORES,
-) -> list[str]:
-    """Return the repository's files as sorted, POSIX, root-relative paths.
+    root: str | os.PathLike[str], *, plain_dir: bool = False, ignored: AbstractSet[str] = DEFAULT_IGNORES
+) -> tuple[list[str], list[ScanWarning]]:
+    """Return the repository's files, and the warnings for what was left out.
 
     Args:
         root: Repository root directory.
@@ -199,26 +196,18 @@ def list_files(
             kept.
 
     Returns:
-        Sorted list of file paths relative to ``root`` using ``/`` separators.
-        The repo-root prefix is never included.
-
-    Raises:
-        GitInventoryError: In git mode (``plain_dir=False``) when
-            ``git ls-files`` exits non-zero (e.g. ``root`` is not a git repo).
-    """
-    return list_files_checked(root, plain_dir=plain_dir, ignored=ignored)[0]
-
-
-def list_files_checked(
-    root: str | os.PathLike[str], *, plain_dir: bool = False, ignored: AbstractSet[str] = DEFAULT_IGNORES
-) -> tuple[list[str], list[ScanWarning]]:
-    """Like list_files, plus the warnings for what was left out.
+        The file paths, sorted, relative to ``root`` with ``/`` separators and
+        never with the repo-root prefix, and the warnings.
 
     A name is left out when it could make a reader open something other than
     a regular file inside ``root``: a link, a directory, a FIFO or device, a
     file reached through a folder link or junction, or a name that is absolute
     or climbs with ``..``. The scanned repository is untrusted, and every
     content reader opens ``root / name``.
+
+    Raises:
+        GitInventoryError: In git mode (``plain_dir=False``) when
+            ``git ls-files`` exits non-zero (e.g. ``root`` is not a git repo).
     """
     root_path = Path(root)
     listed_any = True

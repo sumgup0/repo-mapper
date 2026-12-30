@@ -17,7 +17,7 @@ from repomapper.scan.imports_ts import (
     MAX_EXPORT_CHARACTERS_PER_SCAN,
     MAX_EXPORTS_PER_FILE,
     MAX_EXPORTS_PER_SCAN,
-    extract_ts_edges,
+    scan_typescript,
 )
 from repomapper.scan.ts_accelerator import Extraction, ExtractionFailed, TsAccelerator, detect_ts_accelerator
 
@@ -53,7 +53,7 @@ def _write(root, files):
 
 def _detail(root, files, accelerator=_FAKE, unavailable=""):
     _write(root, files)
-    return build_detail(root, "HEAD", plain_dir=True, ts_accelerator=accelerator, ts_unavailable=unavailable)
+    return build_detail(root, plain_dir=True, ts_accelerator=accelerator, ts_unavailable=unavailable)
 
 
 def _typescript(detail):
@@ -105,7 +105,7 @@ def test_no_typescript_means_nothing_to_say(tmp_path):
 
 def test_callers_that_do_not_ask_for_typescript_are_told_so(tmp_path):
     _write(tmp_path, {"a.ts": ""})
-    detail = build_detail(tmp_path, "HEAD", plain_dir=True)
+    detail = build_detail(tmp_path, plain_dir=True)
     assert detail["warnings"] == ["typescript imports not extracted (tree-sitter accelerator not requested)"]
 
 
@@ -174,7 +174,7 @@ def test_single_file_components_are_stated_as_not_read(tmp_path, accelerator, na
 def test_unreadable_files_are_named_and_the_rest_is_kept(tmp_path):
     _write(tmp_path, {"a.ts": 'import "./b";', "b.ts": ""})
     (tmp_path / "bin.ts").write_bytes(b"\x00\x01")
-    edges, warnings = extract_ts_edges(tmp_path, ["a.ts", "b.ts", "bin.ts", "gone.ts"], _FAKE, "")
+    edges, warnings, _ = scan_typescript(tmp_path, ["a.ts", "b.ts", "bin.ts", "gone.ts"], _FAKE, "")
     assert [edge["to_path"] for edge in edges] == ["b.ts"]
     assert [str(w) for w in warnings] == [
         "bin.ts: could not be read, typescript imports not extracted",
@@ -189,7 +189,7 @@ def test_file_the_parser_fails_on_is_stated_and_the_rest_is_kept(tmp_path):
         return _fake_extract(source, is_tsx)
 
     _write(tmp_path, {"a.ts": "BAD", "b.ts": 'import "./c";', "c.ts": ""})
-    edges, warnings = extract_ts_edges(tmp_path, ["a.ts", "b.ts", "c.ts"], TsAccelerator({}, extract), "")
+    edges, warnings, _ = scan_typescript(tmp_path, ["a.ts", "b.ts", "c.ts"], TsAccelerator({}, extract), "")
     assert [edge["to_path"] for edge in edges] == ["c.ts"]
     assert [str(w) for w in warnings] == ["a.ts: the typescript parser failed, imports not extracted"]
 
@@ -197,7 +197,7 @@ def test_file_the_parser_fails_on_is_stated_and_the_rest_is_kept(tmp_path):
 def test_file_cut_off_at_the_read_limit_is_stated(tmp_path, monkeypatch):
     monkeypatch.setattr("repomapper.scan.imports_ts.MAX_READ_BYTES", 14)
     _write(tmp_path, {"a.ts": 'import "./b";\nimport "./c";', "b.ts": ""})
-    edges, warnings = extract_ts_edges(tmp_path, ["a.ts", "b.ts"], _FAKE, "")
+    edges, warnings, _ = scan_typescript(tmp_path, ["a.ts", "b.ts"], _FAKE, "")
     assert [edge["raw_specifier"] for edge in edges] == ["./b"]
     assert [str(w) for w in warnings] == ["a.ts: typescript parse errors, imports after the first one were left out"]
 
@@ -222,7 +222,7 @@ def test_generic_warning_stays_for_other_languages_only(tmp_path):
 
 def test_build_map_passes_the_accelerator_on(tmp_path):
     _write(tmp_path, {"a.ts": 'import "./b";', "b.ts": ""})
-    result = build_map(tmp_path, "HEAD", max_tokens=10_000_000, plain_dir=True, ts_accelerator=_FAKE)
+    result = build_map(tmp_path, max_tokens=10_000_000, plain_dir=True, ts_accelerator=_FAKE)
     assert result["summary"]["edge_counts"] == {"resolved": 1}
 
 
@@ -345,10 +345,10 @@ def test_package_json_files_are_not_all_held_in_memory_at_once(tmp_path):
     _write(tmp_path, {"a.ts": 'import "./b";', **{f"p{i}/package.json": body for i in range(8)}})
     files = ["a.ts", *(f"p{i}/package.json" for i in range(8))]
     tracemalloc.start()
-    extract_ts_edges(tmp_path, files[:2], _FAKE, "")
+    scan_typescript(tmp_path, files[:2], _FAKE, "")
     one = tracemalloc.get_traced_memory()[1]
     tracemalloc.reset_peak()
-    extract_ts_edges(tmp_path, files, _FAKE, "")
+    scan_typescript(tmp_path, files, _FAKE, "")
     eight = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
     assert eight < 2 * one
@@ -356,7 +356,7 @@ def test_package_json_files_are_not_all_held_in_memory_at_once(tmp_path):
 
 def test_edges_are_sorted_whatever_the_file_order(tmp_path):
     _write(tmp_path, {"b.ts": 'import "./a";', "a.ts": 'import "./b";'})
-    edges, _ = extract_ts_edges(tmp_path, ["b.ts", "a.ts"], _FAKE, "")
+    edges, _, _ = scan_typescript(tmp_path, ["b.ts", "a.ts"], _FAKE, "")
     assert [edge["from_path"] for edge in edges] == ["a.ts", "b.ts"]
 
 
@@ -369,7 +369,7 @@ def test_parser_never_sees_more_than_the_read_limit(tmp_path, monkeypatch):
 
     monkeypatch.setattr("repomapper.scan.imports_ts.MAX_READ_BYTES", 10)
     _write(tmp_path, {"a.ts": "x" * 50})
-    extract_ts_edges(tmp_path, ["a.ts"], TsAccelerator({}, extract), "")
+    scan_typescript(tmp_path, ["a.ts"], TsAccelerator({}, extract), "")
     assert seen == [10]
 
 
@@ -545,7 +545,7 @@ def test_the_character_limit_counts_names_as_the_map_writes_them(tmp_path, lette
 
 def test_exported_names_are_never_pruned(tmp_path):
     _write(tmp_path, {"a.ts": "export const kept"})
-    built = build_map(tmp_path, "HEAD", plain_dir=True, max_tokens=1, ts_accelerator=_EXPORTS)
+    built = build_map(tmp_path, plain_dir=True, max_tokens=1, ts_accelerator=_EXPORTS)
     assert built["truncation_applied"] is True
     assert built["detail"]["exports"] == ["kept"]
 
@@ -652,7 +652,7 @@ def test_typescript_is_parsed_first_and_javascript_as_jsx(tmp_path):
         return Extraction([], 0, False)
 
     _write(tmp_path, {"a.js": "1", "b.ts": "2", "c.mjs": "3", "d.tsx": "4"})
-    extract_ts_edges(tmp_path, ["a.js", "b.ts", "c.mjs", "d.tsx"], TsAccelerator({}, extract), "")
+    scan_typescript(tmp_path, ["a.js", "b.ts", "c.mjs", "d.tsx"], TsAccelerator({}, extract), "")
     assert seen == [(b"2", False), (b"4", True), (b"1", True), (b"3", True)]
 
 
@@ -720,7 +720,7 @@ def test_package_json_with_exactly_the_limit_of_dependency_names_is_used(tmp_pat
 
 
 def test_over_long_dependency_name_does_not_count_toward_the_limit(tmp_path, monkeypatch):
-    monkeypatch.setattr("repomapper.scan.imports_ts._MAX_DECLARED_NAMES", 1)
+    monkeypatch.setattr("repomapper.scan.imports_ts.MAX_DECLARED_NAMES_PER_MANIFEST", 1)
     files = {"package.json": _manifest(["x" * 215, "zod"]), "a.ts": 'import "zod";'}
     detail = _detail(tmp_path, files)
     assert _resolutions(detail) == {"zod": "third_party"}
@@ -730,7 +730,7 @@ def test_over_long_dependency_name_does_not_count_toward_the_limit(tmp_path, mon
 def test_manifests_past_the_dependency_names_of_a_scan_are_not_used(tmp_path, monkeypatch):
     """Identical copies cost nothing in git, so the whole scan has a limit too.
     A later manifest that still fits is kept."""
-    monkeypatch.setattr("repomapper.scan.imports_ts._MAX_DECLARED_NAMES_PER_SCAN", 3)
+    monkeypatch.setattr("repomapper.scan.imports_ts.MAX_DECLARED_NAMES_PER_SCAN", 3)
     files = {
         "p0/package.json": _manifest(["a", "b"]),
         "p1/package.json": _manifest(["c", "d"]),
@@ -746,8 +746,8 @@ def test_manifests_past_the_dependency_names_of_a_scan_are_not_used(tmp_path, mo
 
 
 def test_manifest_over_its_own_limit_does_not_use_up_the_limit_of_the_scan(tmp_path, monkeypatch):
-    monkeypatch.setattr("repomapper.scan.imports_ts._MAX_DECLARED_NAMES", 2)
-    monkeypatch.setattr("repomapper.scan.imports_ts._MAX_DECLARED_NAMES_PER_SCAN", 2)
+    monkeypatch.setattr("repomapper.scan.imports_ts.MAX_DECLARED_NAMES_PER_MANIFEST", 2)
+    monkeypatch.setattr("repomapper.scan.imports_ts.MAX_DECLARED_NAMES_PER_SCAN", 2)
     files = {"p0/package.json": _manifest(["a", "b", "c"]), "p1/package.json": _manifest(["d", "e"])}
     detail = _detail(tmp_path, {**files, "x.ts": 'import "a"; import "d";'})
     assert _resolutions(detail) == {"a": "unresolved", "d": "third_party"}
@@ -757,7 +757,7 @@ def test_manifest_over_its_own_limit_does_not_use_up_the_limit_of_the_scan(tmp_p
 def test_package_json_not_used_for_its_names_is_treated_as_unreadable(tmp_path, monkeypatch):
     """The same path as a manifest over the read limit: its name and # imports
     are not followed either."""
-    monkeypatch.setattr("repomapper.scan.imports_ts._MAX_DECLARED_NAMES", 1)
+    monkeypatch.setattr("repomapper.scan.imports_ts.MAX_DECLARED_NAMES_PER_MANIFEST", 1)
     manifest = json.dumps({"dependencies": {"a": "1", "b": "1"}, "imports": {"#x": "./x.ts"}})
     detail = _detail(tmp_path, {"package.json": manifest, "a.ts": 'import "#x";', "x.ts": ""})
     assert [(edge["to_path"], edge["confidence"]) for edge in _typescript(detail)] == [(None, "low")]

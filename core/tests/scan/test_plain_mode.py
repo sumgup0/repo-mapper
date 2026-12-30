@@ -24,7 +24,7 @@ def test_plain_mode_never_invokes_git(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess, "run", _boom)
     monkeypatch.setattr(inventory.subprocess, "run", _boom)
 
-    result = list_files(root, plain_dir=True)
+    result = list_files(root, plain_dir=True)[0]
 
     # Same logical set git mode would report: node_modules pruned, sorted, POSIX.
     assert result == ["a.py", "sub/b.py"]

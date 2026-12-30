@@ -19,36 +19,22 @@ from __future__ import annotations
 import os
 import re
 import xml.parsers.expat as expat
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, Union
 
+from . import toml_manifests
 from .fsutil import MAX_READ_BYTES, is_binary
 from .gomod import parse_go_mod
 from .npm import load_json
+from .pep508 import strip_dependency_name
 from .plain_text import is_plain_label, redacted_text
 from .warning import ScanWarning
 
 StrPath = Union[str, "os.PathLike[str]"]
 
-# Basenames recognized as manifests, mapped to the ecosystem they declare.
-# ``requirements*.txt`` and TOML manifests are matched by pattern/suffix
-# below rather than by exact basename.
-_EXACT_MANIFEST_ECOSYSTEM: dict[str, str] = {
-    "package.json": "npm",
-    "go.mod": "go",
-    "pom.xml": "maven",
-    "pyproject.toml": "pypi",
-    "Cargo.toml": "cargo",
-}
-
 _REQUIREMENTS_RE = re.compile(r"^requirements[\w.-]*\.txt$")
 
-# Strips version specifiers/extras/environment markers from a PEP 508 -style
-# dependency entry, e.g. "flask[async]==2.0.1; python_version>='3.8'" ->
-# "flask". Shared by requirements.txt (pip) and PEP 621 `dependencies = [...]`
-# arrays in pyproject.toml (toml_manifests.py), since both use the same
-# name+specifier grammar for a single dependency string.
-_PEP508_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 # A requirements line naming a location rather than a package: a URL
 # ("git+https://...", "file:///...") or a local path ("./pkg", "/abs/pkg").
 _REQUIREMENT_LOCATION_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.-]*://|[./])")
@@ -58,25 +44,24 @@ class ManifestUnparsable(Exception):
     """A recognized manifest whose text could not be parsed; the message says why."""
 
 
-def _empty_result(relpath: str, ecosystem: str = "unknown") -> dict[str, Any]:
+# A parser turns a manifest's text into (dependency names, scripts), or raises
+# ManifestUnparsable. Only npm has scripts; every other parser returns {}.
+_Parser = Callable[[str], tuple[Iterable[str], dict[str, Any]]]
+
+
+def _record(
+    relpath: str, ecosystem: str, names: Iterable[str] = (), scripts: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """The one place a manifest record is built."""
     return {
         "path": relpath,
         "ecosystem": ecosystem,
-        "declared_dependencies": [],
-        "scripts": {},
+        "declared_dependencies": list(names),
+        "scripts": {} if scripts is None else scripts,
     }
 
 
-def _basename_ecosystem(relpath: str) -> str:
-    name = Path(relpath).name
-    if name in _EXACT_MANIFEST_ECOSYSTEM:
-        return _EXACT_MANIFEST_ECOSYSTEM[name]
-    if _REQUIREMENTS_RE.match(name):
-        return "pip"
-    return "unknown"
-
-
-def _parse_package_json(text: str, relpath: str) -> dict[str, Any]:
+def _parse_package_json(text: str) -> tuple[Iterable[str], dict[str, Any]]:
     try:
         data = load_json(text)
     except ValueError:
@@ -93,34 +78,16 @@ def _parse_package_json(text: str, relpath: str) -> dict[str, Any]:
     scripts = data.get("scripts")
     if not isinstance(scripts, dict):
         scripts = {}
-    return {
-        "path": relpath,
-        "ecosystem": "npm",
-        "declared_dependencies": sorted(names),
-        "scripts": scripts,
-    }
+    return sorted(names), scripts
 
 
-def strip_dependency_name(entry: str) -> str:
-    """Extract the bare package/module name from a PEP 508-style entry.
-
-    Handles version specifiers, extras, and environment markers, e.g.
-    ``"flask[async]==2.0.1; python_version>='3.8'"`` -> ``"flask"``. Shared
-    by requirements.txt parsing here and PEP 621 dependency-array parsing in
-    ``toml_manifests.py`` so both use one definition of "bare dependency
-    name" rather than two subtly different regexes.
-    """
-    match = _PEP508_NAME_RE.match(entry)
-    return match.group(1) if match else ""
-
-
-def _parse_requirements_txt(text: str, relpath: str) -> dict[str, Any]:
+def _parse_requirements_txt(text: str) -> tuple[Iterable[str], dict[str, Any]]:
     names = []
     for raw_line in text.splitlines():
         line = raw_line.split("#", 1)[0].strip()
         if not line:
             continue
-        if line.startswith("-") or line.startswith("--"):
+        if line.startswith("-"):
             # Editable installs (-e), nested requirement files (-r), and
             # pip option flags (--index-url, etc.) are not dependencies.
             continue
@@ -131,23 +98,27 @@ def _parse_requirements_txt(text: str, relpath: str) -> dict[str, Any]:
         name = strip_dependency_name(line)
         if name:
             names.append(name)
-    return {
-        "path": relpath,
-        "ecosystem": "pip",
-        "declared_dependencies": sorted(set(names)),
-        "scripts": {},
-    }
+    return sorted(set(names)), {}
 
 
-def _parse_go_mod(text: str, relpath: str) -> dict[str, Any]:
+def _parse_go_mod(text: str) -> tuple[Iterable[str], dict[str, Any]]:
     # gomod.py is the one place that parses go.mod; its requires are already
     # sorted and unique.
-    return {
-        "path": relpath,
-        "ecosystem": "go",
-        "declared_dependencies": list(parse_go_mod(text).requires),
-        "scripts": {},
-    }
+    return list(parse_go_mod(text).requires), {}
+
+
+def _parse_pyproject_toml(text: str) -> tuple[Iterable[str], dict[str, Any]]:
+    data = toml_manifests.parse_toml(text)
+    if data is None:
+        raise ManifestUnparsable("could not be parsed as TOML")
+    return toml_manifests.pyproject_dependencies(data), {}
+
+
+def _parse_cargo_toml(text: str) -> tuple[Iterable[str], dict[str, Any]]:
+    data = toml_manifests.parse_toml(text)
+    if data is None:
+        raise ManifestUnparsable("could not be parsed as TOML")
+    return toml_manifests.cargo_dependencies(data), {}
 
 
 def _local_tag(tag: str) -> str:
@@ -293,17 +264,33 @@ def _extract_pom_dependencies(text: str) -> set:
     return deps
 
 
-def _parse_pom_xml(text: str, relpath: str) -> dict[str, Any]:
+def _parse_pom_xml(text: str) -> tuple[Iterable[str], dict[str, Any]]:
     try:
         deps = _extract_pom_dependencies(text)
     except (expat.ExpatError, _XmlExpansionLimitExceeded):
         raise ManifestUnparsable("could not be parsed as XML") from None
-    return {
-        "path": relpath,
-        "ecosystem": "maven",
-        "declared_dependencies": sorted(deps),
-        "scripts": {},
-    }
+    return sorted(deps), {}
+
+
+# The one place a manifest file name is tied to its ecosystem and parser.
+# ``requirements*.txt`` is matched by pattern in ``_manifest_kind``.
+_MANIFESTS: dict[str, tuple[str, _Parser]] = {
+    "package.json": ("npm", _parse_package_json),
+    "go.mod": ("go", _parse_go_mod),
+    "pom.xml": ("maven", _parse_pom_xml),
+    "pyproject.toml": ("pypi", _parse_pyproject_toml),
+    "Cargo.toml": ("cargo", _parse_cargo_toml),
+}
+
+
+def _manifest_kind(relpath: str) -> tuple[str, _Parser] | None:
+    """The (ecosystem, parser) for a manifest path, or ``None`` if it is not one."""
+    name = Path(relpath).name
+    if name in _MANIFESTS:
+        return _MANIFESTS[name]
+    if _REQUIREMENTS_RE.match(name):
+        return "pip", _parse_requirements_txt
+    return None
 
 
 def parse_manifest(root: StrPath, relpath: str) -> tuple[dict[str, Any], list[ScanWarning]]:
@@ -316,17 +303,18 @@ def parse_manifest(root: StrPath, relpath: str) -> tuple[dict[str, Any], list[Sc
     scripts concept (currently npm); otherwise it is ``{}``.
 
     Unknown or malformed manifests never raise: they return an empty-but-
-    valid record (as ``_empty_result`` produces) and a warning explaining
+    valid record (as ``_record`` produces) and a warning explaining
     why, so a caller can tell "no dependencies found" apart from "manifest was
     recognized but unparsable" without a crash either way.
     """
     path = Path(root) / relpath
-    ecosystem = _basename_ecosystem(relpath)
-    if ecosystem == "unknown":
-        return _empty_result(relpath), []
+    kind = _manifest_kind(relpath)
+    if kind is None:
+        return _record(relpath, "unknown"), []
+    ecosystem, parser = kind
 
     def refused(reason: str) -> tuple[dict[str, Any], list[ScanWarning]]:
-        return _empty_result(relpath, ecosystem), [ScanWarning(reason, relpath)]
+        return _record(relpath, ecosystem), [ScanWarning(reason, relpath)]
 
     # Read first: is_binary also answers True for a path it cannot open, and a
     # missing manifest is "could not read", not "not a text file".
@@ -344,36 +332,15 @@ def parse_manifest(root: StrPath, relpath: str) -> tuple[dict[str, Any], list[Sc
     text = raw.decode("utf-8", "replace").removeprefix("\ufeff")
 
     try:
-        result = _parse_text(text, relpath, ecosystem)
+        names, scripts = parser(text)
     except ManifestUnparsable as problem:
         return refused(str(problem))
-    return _admit(result, relpath)
+    return _admit(relpath, ecosystem, names, scripts)
 
 
-def _parse_text(text: str, relpath: str, ecosystem: str) -> dict[str, Any]:
-    name = Path(relpath).name
-    if name == "package.json":
-        return _parse_package_json(text, relpath)
-    if _REQUIREMENTS_RE.match(name):
-        return _parse_requirements_txt(text, relpath)
-    if name == "go.mod":
-        return _parse_go_mod(text, relpath)
-    if name == "pom.xml":
-        return _parse_pom_xml(text, relpath)
-    if name == "pyproject.toml":
-        from repomapper.scan import toml_manifests
-
-        return toml_manifests.parse_pyproject_toml(text, relpath)
-    if name == "Cargo.toml":
-        from repomapper.scan import toml_manifests
-
-        return toml_manifests.parse_cargo_toml(text, relpath)
-
-    # Recognized ecosystem but no dedicated parser wired up yet.
-    raise ManifestUnparsable(f"no parser implemented for {name}")
-
-
-def _admit(result: dict[str, Any], relpath: str) -> tuple[dict[str, Any], list[ScanWarning]]:
+def _admit(
+    relpath: str, ecosystem: str, names: Iterable[str], scripts: dict[str, Any]
+) -> tuple[dict[str, Any], list[ScanWarning]]:
     """Keep only the dependency names and scripts that may enter the map.
 
     Every parser's output passes through here, so the six parsers need no
@@ -381,32 +348,23 @@ def _admit(result: dict[str, Any], relpath: str) -> tuple[dict[str, Any], list[S
     one printable line and are stored with recognized secrets redacted. What
     is left out is counted in a per-file warning.
     """
-    names = set(result["declared_dependencies"])
-    kept_names = sorted(name for name in names if is_plain_label(name))
-    dropped_names = len(names) - len(kept_names)
+    unique_names = set(names)
+    kept_names = sorted(name for name in unique_names if is_plain_label(name))
+    dropped_names = len(unique_names) - len(kept_names)
 
     kept_scripts: dict[str, str] = {}
-    for script_name, command in result["scripts"].items():
+    for script_name, command in scripts.items():
         text = redacted_text(command) if is_plain_label(script_name) else None
         if text is not None:
             kept_scripts[script_name] = text
-    dropped_scripts = len(result["scripts"]) - len(kept_scripts)
+    dropped_scripts = len(scripts) - len(kept_scripts)
 
-    result["declared_dependencies"] = kept_names
-    result["scripts"] = kept_scripts
     notes: list[ScanWarning] = []
     if dropped_names:
         notes.append(ScanWarning("dependency name(s) left out (not plain names)", relpath, count=dropped_names))
     if dropped_scripts:
         notes.append(ScanWarning("script(s) left out (not plain text)", relpath, count=dropped_scripts))
-    return result, notes
-
-
-# Manifest basenames/patterns recognized by find_manifests. pyproject.toml and
-# Cargo.toml are recognized here even though their full TOML parsing lands in
-# Task 11 (toml_manifests) — parse_manifest currently returns a "no parser
-# implemented" warning for them until that module exists.
-_RECOGNIZED_BASENAMES = frozenset({"package.json", "go.mod", "pom.xml", "pyproject.toml", "Cargo.toml"})
+    return _record(relpath, ecosystem, kept_names, kept_scripts), notes
 
 
 def find_manifests(files: list[str]) -> list[str]:
@@ -418,7 +376,6 @@ def find_manifests(files: list[str]) -> list[str]:
     """
     found = []
     for relpath in files:
-        name = Path(relpath).name
-        if name in _RECOGNIZED_BASENAMES or _REQUIREMENTS_RE.match(name):
+        if _manifest_kind(relpath) is not None:
             found.append(relpath)
     return sorted(found)

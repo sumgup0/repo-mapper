@@ -75,8 +75,7 @@ _KEYWORDS = frozenset(
     }
 )
 
-# Token kinds. A token is (kind, text, has_backslash); text is the identifier or
-# the string's contents, and has_backslash is only ever True for a string.
+# Token kinds.
 _IDENT = "identifier"
 _STRING = "string"
 _SEMI = ";"
@@ -84,7 +83,15 @@ _END = "end"
 _UNEXPECTED = "unexpected"
 _PUNCTUATION = frozenset("().;")
 
-_Token = tuple[str, str, bool]
+
+class _Token(NamedTuple):
+    """One token of the header."""
+
+    kind: str
+    # The identifier or the string's contents.
+    text: str
+    # Only ever True for a string.
+    has_backslash: bool
 
 
 class GoHeader(NamedTuple):
@@ -136,7 +143,7 @@ class _Lexer:
     def _automatic_semicolon(self) -> _Token | None:
         if self.semicolon_due:
             self.semicolon_due = False
-            return (_SEMI, ";", False)
+            return _Token(_SEMI, ";", False)
         return None
 
     def next(self) -> _Token:
@@ -144,7 +151,7 @@ class _Lexer:
         while True:
             i = self.i
             if i >= n:
-                return self._automatic_semicolon() or (_END, "", False)
+                return self._automatic_semicolon() or _Token(_END, "", False)
             c = text[i]
             if c in " \t\r":
                 self.i = i + 1
@@ -175,24 +182,24 @@ class _Lexer:
                 self.i = end
                 word = text[i:end]
                 self.semicolon_due = word not in _KEYWORDS
-                return (_IDENT, word, False)
+                return _Token(_IDENT, word, False)
             elif c in '"`':
                 read = _string(text, i)
                 if read is None:
-                    return (_UNEXPECTED, c, False)
+                    return _Token(_UNEXPECTED, c, False)
                 value, has_backslash, self.i = read
                 self.semicolon_due = True
-                return (_STRING, value, has_backslash)
+                return _Token(_STRING, value, has_backslash)
             elif c in _PUNCTUATION:
                 self.i = i + 1
                 self.semicolon_due = c == ")"
-                return (c, c, False)
+                return _Token(c, c, False)
             else:
-                return (_UNEXPECTED, c, False)
+                return _Token(_UNEXPECTED, c, False)
 
 
 def _is_name(token: _Token) -> bool:
-    return token[0] == _IDENT and token[1] not in _KEYWORDS
+    return token.kind == _IDENT and token.text not in _KEYWORDS
 
 
 # Compared with tree-sitter-go 0.25.0 (tree-sitter 0.27.0) over the 12,453 .go
@@ -214,13 +221,13 @@ def read_go_header(source: bytes) -> GoHeader:
     left_out = 0
 
     token = lexer.next()
-    if token[0] == _END:
+    if token.kind == _END:
         return GoHeader([], 0, True)
     if token != (_IDENT, "package", False):
         return GoHeader([], 0, False)
     # Go refuses "package _", though "_" is a valid import alias.
     package_name = lexer.next()
-    if not _is_name(package_name) or package_name[1] == "_" or lexer.next()[0] != _SEMI:
+    if not _is_name(package_name) or package_name.text == "_" or lexer.next().kind != _SEMI:
         return GoHeader([], 0, False)
 
     while True:
@@ -228,14 +235,14 @@ def read_go_header(source: bytes) -> GoHeader:
         if token != (_IDENT, "import", False):
             return GoHeader(specifiers, left_out, True)
         token = lexer.next()
-        grouped = token[0] == "("
+        grouped = token.kind == "("
         if grouped:
             token = lexer.next()
-        while not (grouped and token[0] == ")"):
+        while not (grouped and token.kind == ")"):
             # An optional package name or "." before the path.
-            if _is_name(token) or token[0] == ".":
+            if _is_name(token) or token.kind == ".":
                 token = lexer.next()
-            if token[0] != _STRING:
+            if token.kind != _STRING:
                 return GoHeader(specifiers, left_out, False)
             _, value, has_backslash = token
             # A path with an escape is counted, not decoded: decoding would let
@@ -247,11 +254,11 @@ def read_go_header(source: bytes) -> GoHeader:
             token = lexer.next()
             if not grouped:
                 break
-            if token[0] == _SEMI:
+            if token.kind == _SEMI:
                 token = lexer.next()
-            elif token[0] != ")":
+            elif token.kind != ")":
                 return GoHeader(specifiers, left_out, False)
         if grouped:
             token = lexer.next()
-        if token[0] != _SEMI:
+        if token.kind != _SEMI:
             return GoHeader(specifiers, left_out, False)

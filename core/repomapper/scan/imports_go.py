@@ -16,19 +16,13 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from .edges import MAX_DECLARED_NAMES_PER_MANIFEST, MAX_DECLARED_NAMES_PER_SCAN, import_edge
 from .fsutil import MAX_EDGES_PER_FILE, MAX_READ_BYTES, StrPath, edges_left_out_warning, read_capped
 from .go_header import read_go_header
 from .go_resolve import build_go_context, governing_module, resolve_go_import
 from .gomod import GoMod, read_go_mod
 from .languages import detect_language
 from .warning import ScanWarning
-
-# Require paths kept from go.mod files: the same limits, for the same reason, as
-# imports_ts._MAX_DECLARED_NAMES and _MAX_DECLARED_NAMES_PER_SCAN for the names
-# of package.json files. The second counts over the whole scan, because
-# identical copies of a large go.mod cost nothing in git (G11).
-_MAX_REQUIRES_PER_MOD = 5000
-_MAX_REQUIRES_PER_SCAN = 200_000
 
 _UNUSABLE = "module path could not be read; go imports under it are classified but not resolved"
 _SHADOWED = "module path starts with a standard-library name; imports of its own packages are left unresolved"
@@ -85,16 +79,7 @@ def scan_go(root: StrPath, files: list[str]) -> tuple[list[dict[str, Any]], list
             reasons[target.reason] += 1
             if target.reason == "shadowed" and governing is not None:
                 shadowed_mods.add(posixpath.join(governing[0], "go.mod"))
-            edges.append(
-                {
-                    "from_path": path,
-                    "to_path": target.to_path,
-                    "raw_specifier": specifier,
-                    "lang": "go",
-                    "resolution": target.resolution,
-                    "confidence": target.confidence,
-                }
-            )
+            edges.append(import_edge(path, specifier, "go", target))
 
     warnings.extend(ScanWarning(_SHADOWED, mod) for mod in sorted(shadowed_mods))
     if reasons["other-module"]:
@@ -125,11 +110,12 @@ def _read_modules(root: Path, files: list[str]) -> tuple[dict[str, GoMod | None]
             continue
         mod = read_go_mod(root, path)
         size = 0 if mod is None else len(mod.requires)
+        # go.mod require paths are held to the same limits as any manifest's dependency names (G11).
         if (
             mod is None
             or mod.module is None
-            or size > _MAX_REQUIRES_PER_MOD
-            or requires_kept + size > _MAX_REQUIRES_PER_SCAN
+            or size > MAX_DECLARED_NAMES_PER_MANIFEST
+            or requires_kept + size > MAX_DECLARED_NAMES_PER_SCAN
         ):
             warnings.append(ScanWarning(_UNUSABLE, path))
             mod = None
