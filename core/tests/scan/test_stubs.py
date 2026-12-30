@@ -235,7 +235,7 @@ def test_hash_comments_are_still_found(tmp_path, relpath):
 def _coverage(tmp_path, files):
     for relpath, content in files.items():
         _write(tmp_path, relpath, content)
-    return stub_coverage_warnings(tmp_path, list(files))
+    return [str(w) for w in stub_coverage_warnings(tmp_path, list(files))]
 
 
 def test_unrecognized_file_types_are_named_with_their_counts(tmp_path):
@@ -297,7 +297,7 @@ def test_a_file_over_the_per_file_cap_keeps_the_first_findings_and_counts_the_re
     _write(tmp_path, "big.py", "# TODO\n" * (5 + 250))
     findings, warnings = stubs.find_stubs_with_warnings(tmp_path, ["big.py"])
     assert [f["line"] for f in findings] == [1, 2, 3, 4, 5]
-    assert warnings == ["big.py: 250 stub marker(s) left out (more than 5 in one file)"]
+    assert [str(w) for w in warnings] == ["big.py: 250 stub marker(s) left out (more than 5 in one file)"]
 
 
 def test_the_filename_mock_finding_counts_toward_the_per_file_cap(tmp_path, monkeypatch):
@@ -309,7 +309,7 @@ def test_the_filename_mock_finding_counts_toward_the_per_file_cap(tmp_path, monk
     findings, warnings = stubs.find_stubs_with_warnings(tmp_path, ["src/fake_db.py"])
     assert len(findings) == 5
     assert findings[0]["marker"] == "mock-or-fake-in-non-test-path"
-    assert warnings == ["src/fake_db.py: 1 stub marker(s) left out (more than 5 in one file)"]
+    assert [str(w) for w in warnings] == ["src/fake_db.py: 1 stub marker(s) left out (more than 5 in one file)"]
 
 
 def test_a_file_under_the_per_file_cap_gives_no_warning(tmp_path, monkeypatch):
@@ -341,7 +341,7 @@ def test_two_files_over_the_per_file_cap_give_one_warning_each(tmp_path, monkeyp
     _write(tmp_path, "two.py", "# FIXME\n" * 12)
     findings, warnings = stubs.find_stubs_with_warnings(tmp_path, ["one.py", "two.py"])
     assert len(findings) == 10
-    assert warnings == [
+    assert [str(w) for w in warnings] == [
         "one.py: 3 stub marker(s) left out (more than 5 in one file)",
         "two.py: 7 stub marker(s) left out (more than 5 in one file)",
     ]

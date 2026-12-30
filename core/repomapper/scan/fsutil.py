@@ -12,6 +12,8 @@ from __future__ import annotations
 import os
 from typing import Union
 
+from .warning import ScanWarning
+
 StrPath = Union[str, "os.PathLike[str]"]
 
 # Upper bound on bytes read from any single file. Files larger than this are
@@ -107,6 +109,6 @@ def read_whole_text(path: StrPath, limit: int) -> str | None:
     return None if raw is None or len(raw) > limit else raw.decode("utf-8", "replace")
 
 
-def edges_left_out_warning(relpath: str, left_out: int) -> str:
+def edges_left_out_warning(relpath: str, left_out: int) -> ScanWarning:
     """The warning for a file that had more import edges than ``MAX_EDGES_PER_FILE``."""
-    return f"{relpath}: {left_out} imports left out, over the limit of {MAX_EDGES_PER_FILE} per file"
+    return ScanWarning(f"imports left out, over the limit of {MAX_EDGES_PER_FILE} per file", relpath, count=left_out)

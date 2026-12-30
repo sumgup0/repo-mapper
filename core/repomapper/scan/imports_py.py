@@ -24,6 +24,7 @@ from typing import Any, Union
 from .fsutil import MAX_EDGES_PER_FILE, MAX_READ_BYTES, edges_left_out_warning, read_text
 from .languages import detect_language
 from .plain_text import _MAX_SPECIFIER_LENGTH, is_plain_specifier
+from .warning import ScanWarning
 
 StrPath = Union[str, "os.PathLike[str]"]
 
@@ -577,7 +578,7 @@ def extract_edges(
     files: list[str],
     module_map: dict[str, str],
     manifests: list[dict[str, Any]] | None = None,
-) -> tuple[list[dict[str, Any]], list[str]]:
+) -> tuple[list[dict[str, Any]], list[ScanWarning]]:
     """Extract Python import edges from ``files``, resolved via ``ast``.
 
     Only files where :func:`~repomapper.scan.languages.detect_language`
@@ -624,12 +625,12 @@ def extract_edges(
     # relative import from a root file can name; without one it stays unresolved.
     root_is_package = "__init__.py" in files
     edges: list[dict[str, Any]] = []
-    warnings: list[str] = []
+    warnings: list[ScanWarning] = []
 
     if any(detect_language(f) in _NON_PYTHON_SOURCE_LANGUAGES for f in files):
         # Once per call, not once per file: this is a scope statement about
         # the run as a whole, not a per-file diagnostic.
-        warnings.append(_CROSS_LANGUAGE_SCOPE_WARNING)
+        warnings.append(ScanWarning(_CROSS_LANGUAGE_SCOPE_WARNING))
 
     for relpath in files:
         if detect_language(relpath) != "python":
@@ -645,20 +646,23 @@ def extract_edges(
         try:
             tree = _parse_python(source, filename=relpath)
         except SyntaxError:
-            warnings.append(f"{relpath}: syntax error, imports not extracted")
+            warnings.append(ScanWarning("syntax error, imports not extracted", relpath))
             continue
         except (ValueError, RecursionError, MemoryError):
             # The parser's own depth limits (see "Hostile source" above). ValueError
             # is kept because it is what ast.parse documents for bad input.
-            warnings.append(f"{relpath}: could not be parsed, imports not extracted")
+            warnings.append(ScanWarning("could not be parsed, imports not extracted", relpath))
             continue
         collector = _EdgeCollector(relpath, module_map, stdlib_names, third_party_names, root_is_package)
         collector.collect(tree)
         edges.extend(collector.edges)
         if collector.not_plain:
             warnings.append(
-                f"{relpath}: {collector.not_plain} python import(s) left out because the specifier "
-                "is not a plain path or name"
+                ScanWarning(
+                    "python import(s) left out because the specifier is not a plain path or name",
+                    relpath,
+                    count=collector.not_plain,
+                )
             )
         if collector.left_out:
             warnings.append(edges_left_out_warning(relpath, collector.left_out))

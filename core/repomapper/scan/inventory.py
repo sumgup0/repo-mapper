@@ -16,6 +16,7 @@ from collections.abc import Set as AbstractSet
 from pathlib import Path
 
 from .gitcmd import GitNotFoundError, run_git
+from .warning import ScanWarning
 
 # Directories that are skipped in addition to anything git already ignores.
 # Mirrors the ``ignored_paths`` set from the design (§6): vendored, generated,
@@ -210,7 +211,7 @@ def list_files(
 
 def list_files_checked(
     root: str | os.PathLike[str], *, plain_dir: bool = False, ignored: AbstractSet[str] = DEFAULT_IGNORES
-) -> tuple[list[str], list[str]]:
+) -> tuple[list[str], list[ScanWarning]]:
     """Like list_files, plus the warnings for what was left out.
 
     A name is left out when it could make a reader open something other than
@@ -228,9 +229,9 @@ def list_files_checked(
         names, listed_any = _list_git(root_path, ignored)
     kept, refused = _filter_contained(root_path, names)
     refused += linked_folders
-    warnings: list[str] = []
+    warnings: list[ScanWarning] = []
     if refused:
-        warnings.append(REFUSED_WARNING.format(refused))
+        warnings.append(ScanWarning(REFUSED_WARNING.format(refused)))
     if not listed_any:
-        warnings.append(NO_TRACKED_WARNING)
+        warnings.append(ScanWarning(NO_TRACKED_WARNING))
     return kept, warnings

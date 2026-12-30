@@ -31,6 +31,7 @@ from .ts_resolve import (
     summarize_package,
 )
 from .tsconfig import load_alias_tables
+from .warning import ScanWarning
 
 # The languages read here, in the order they are parsed. They share the limits of
 # one parser, so a repository's bundled JavaScript cannot use them up before its
@@ -66,13 +67,13 @@ class TsScan(NamedTuple):
     """What the TypeScript and JavaScript files of a scan give the map."""
 
     edges: list[dict[str, Any]]
-    warnings: list[str]
+    warnings: list[ScanWarning]
     exports: list[str]
 
 
 def extract_ts_edges(
     root: StrPath, files: list[str], accelerator: TsAccelerator | None, unavailable: str
-) -> tuple[list[dict[str, Any]], list[str]]:
+) -> tuple[list[dict[str, Any]], list[ScanWarning]]:
     """Return ``(edges, warnings)`` for every scanned file of ``LANGUAGES``.
     See ``scan_typescript``, which also returns the exported names."""
     scan = scan_typescript(root, files, accelerator, unavailable)
@@ -103,16 +104,17 @@ def scan_typescript(root: StrPath, files: list[str], accelerator: TsAccelerator 
     """
     root_path = Path(root)
     lowered = [path.lower() for path in files]
-    warnings = [_COMPONENT_WARNING] if any(path.endswith(_COMPONENT_SUFFIXES) for path in lowered) else []
+    warnings = [ScanWarning(_COMPONENT_WARNING)] if any(path.endswith(_COMPONENT_SUFFIXES) for path in lowered) else []
     if any(path.endswith((".mts", ".cts")) for path in lowered):
-        warnings.append("imports in .mts and .cts files not extracted")
+        warnings.append(ScanWarning("imports in .mts and .cts files not extracted"))
     by_language = {language: [path for path in files if detect_language(path) == language] for language in LANGUAGES}
     sources = [(path, language) for language, paths in by_language.items() for path in paths]
     languages = " and ".join(language for language, paths in by_language.items() if paths)
     if not sources:
         return TsScan([], warnings, [])
     if accelerator is None:
-        return TsScan([], [f"{languages} imports not extracted (tree-sitter accelerator {unavailable})", *warnings], [])
+        unextracted = ScanWarning(f"{languages} imports not extracted (tree-sitter accelerator {unavailable})")
+        return TsScan([], [unextracted, *warnings], [])
 
     packages, package_warnings = _read_packages(root_path, files)
     warnings.extend(package_warnings)
@@ -123,7 +125,9 @@ def scan_typescript(root: StrPath, files: list[str], accelerator: TsAccelerator 
     for directory, table in sorted(context.packages.items()):
         if table is not None and table.oversized:
             manifest = posixpath.join(directory, "package.json")
-            warnings.append(f"{manifest}: imports field too large to follow; its # imports are left unresolved")
+            warnings.append(
+                ScanWarning("imports field too large to follow; its # imports are left unresolved", manifest)
+            )
 
     edges: list[dict[str, Any]] = []
     exports: set[str] = set()
@@ -132,31 +136,37 @@ def scan_typescript(root: StrPath, files: list[str], accelerator: TsAccelerator 
     for path, language in sources:
         source = read_capped(root_path / path, MAX_READ_BYTES)
         if source is None:
-            warnings.append(f"{path}: could not be read, {language} imports not extracted")
+            warnings.append(ScanWarning(f"could not be read, {language} imports not extracted", path))
             continue
         try:
             found = accelerator.extract(
                 source[:MAX_READ_BYTES], language == "javascript" or path.lower().endswith(".tsx")
             )
         except ExtractionFailed as failure:
-            warnings.append(f"{path}: {failure}, imports not extracted")
+            warnings.append(ScanWarning(f"{failure}, imports not extracted", path))
             continue
         if found.has_errors or len(source) > MAX_READ_BYTES:
-            warnings.append(f"{path}: {language} parse errors, imports after the first one were left out")
+            warnings.append(ScanWarning(f"{language} parse errors, imports after the first one were left out", path))
         if found.left_out:
             warnings.append(
-                f"{path}: {found.left_out} {language} import(s) left out because the specifier "
-                "is not a plain path or name"
+                ScanWarning(
+                    f"{language} import(s) left out because the specifier is not a plain path or name",
+                    path,
+                    count=found.left_out,
+                )
             )
         if found.exports_left_out:
-            warnings.append(f"{path}: {found.exports_left_out} {language} export(s) {_UNNAMED}")
+            warnings.append(ScanWarning(f"{language} export(s) {_UNNAMED}", path, count=found.exports_left_out))
         # Unique first: each signature of an overloaded function repeats its name.
         names_of_file = list(dict.fromkeys(found.exports))
         if len(names_of_file) > MAX_EXPORTS_PER_FILE:
             left_out = len(names_of_file) - MAX_EXPORTS_PER_FILE
             warnings.append(
-                f"{path}: {left_out} {language} exported name(s) left out, "
-                f"over the limit of {MAX_EXPORTS_PER_FILE} per file"
+                ScanWarning(
+                    f"{language} exported name(s) left out, over the limit of {MAX_EXPORTS_PER_FILE} per file",
+                    path,
+                    count=left_out,
+                )
             )
         exports.update(names_of_file[:MAX_EXPORTS_PER_FILE])
         if len(found.specifiers) > MAX_EDGES_PER_FILE:
@@ -180,24 +190,26 @@ def scan_typescript(root: StrPath, files: list[str], accelerator: TsAccelerator 
             )
 
     warnings.extend(
-        f"{config}: extends a config that was not followed, so path aliases may be missing"
+        ScanWarning("extends a config that was not followed, so path aliases may be missing", config)
         for config in sorted(incomplete_configs)
     )
     if reasons["workspace"] or reasons["alias"]:
         warnings.append(
-            f"{languages} imports left unresolved: {reasons['workspace']} naming a package "
-            f"of this repository, {reasons['alias']} using a path or build-tool alias"
+            ScanWarning(
+                f"{languages} imports left unresolved: {reasons['workspace']} naming a package "
+                f"of this repository, {reasons['alias']} using a path or build-tool alias"
+            )
         )
     edges.sort(key=lambda edge: (edge["from_path"], edge["raw_specifier"]))
     names, limit_warnings = _limit_exports(sorted(exports), languages)
     return TsScan(edges, [*warnings, *limit_warnings], names)
 
 
-def _read_packages(root: Path, files: list[str]) -> tuple[dict[str, PackageSummary | None], list[str]]:
+def _read_packages(root: Path, files: list[str]) -> tuple[dict[str, PackageSummary | None], list[ScanWarning]]:
     """Summarize every scanned ``package.json`` by directory, ``None`` for one that
     could not be read or declares too many dependency names."""
     packages: dict[str, PackageSummary | None] = {}
-    warnings: list[str] = []
+    warnings: list[ScanWarning] = []
     names_kept = over_scan = 0
     for path in files:
         if posixpath.basename(path) != "package.json":
@@ -206,7 +218,9 @@ def _read_packages(root: Path, files: list[str]) -> tuple[dict[str, PackageSumma
         summary = summarize_package(read_package_json(root, path))
         size = 0 if summary is None else len(summary.declared)
         if size > _MAX_DECLARED_NAMES:
-            warnings.append(f"{path}: more than {_MAX_DECLARED_NAMES} dependency names, not used to resolve imports")
+            warnings.append(
+                ScanWarning(f"more than {_MAX_DECLARED_NAMES} dependency names, not used to resolve imports", path)
+            )
             summary = None
         elif names_kept + size > _MAX_DECLARED_NAMES_PER_SCAN:
             over_scan += 1
@@ -216,20 +230,25 @@ def _read_packages(root: Path, files: list[str]) -> tuple[dict[str, PackageSumma
         packages[posixpath.dirname(path)] = summary
     if over_scan:
         warnings.append(
-            f"{over_scan} package.json file(s) not used to resolve imports, "
-            f"over the limit of {_MAX_DECLARED_NAMES_PER_SCAN} dependency names per scan"
+            ScanWarning(
+                "package.json file(s) not used to resolve imports, "
+                f"over the limit of {_MAX_DECLARED_NAMES_PER_SCAN} dependency names per scan",
+                count=over_scan,
+            )
         )
     return packages, warnings
 
 
-def _limit_exports(names: list[str], languages: str) -> tuple[list[str], list[str]]:
+def _limit_exports(names: list[str], languages: str) -> tuple[list[str], list[ScanWarning]]:
     """Keep the first names of a sorted list within the per-scan limits. Cut
     alphabetically, so which names stay does not depend on file order."""
-    warnings = []
+    warnings: list[ScanWarning] = []
     if len(names) > MAX_EXPORTS_PER_SCAN:
         warnings.append(
-            f"{len(names) - MAX_EXPORTS_PER_SCAN} {languages} exported name(s) left out, "
-            f"over the limit of {MAX_EXPORTS_PER_SCAN} per scan"
+            ScanWarning(
+                f"{languages} exported name(s) left out, over the limit of {MAX_EXPORTS_PER_SCAN} per scan",
+                count=len(names) - MAX_EXPORTS_PER_SCAN,
+            )
         )
         names = names[:MAX_EXPORTS_PER_SCAN]
     total = kept = 0
@@ -240,7 +259,10 @@ def _limit_exports(names: list[str], languages: str) -> tuple[list[str], list[st
         kept += 1
     if kept < len(names):
         warnings.append(
-            f"{len(names) - kept} {languages} exported name(s) left out, "
-            f"over the limit of {MAX_EXPORT_CHARACTERS_PER_SCAN} characters per scan"
+            ScanWarning(
+                f"{languages} exported name(s) left out, "
+                f"over the limit of {MAX_EXPORT_CHARACTERS_PER_SCAN} characters per scan",
+                count=len(names) - kept,
+            )
         )
     return names[:kept], warnings

@@ -15,6 +15,7 @@ import subprocess
 from repomapper.scan import assemble, stubs
 from repomapper.scan.assemble import _collapse_repeated_warnings, build_detail
 from repomapper.scan.inventory import NO_TRACKED_WARNING
+from repomapper.scan.warning import ScanWarning
 
 
 def _run_git(args, cwd):
@@ -277,8 +278,8 @@ def test_collapse_finds_the_path_even_when_it_contains_a_colon():
     # A scanned repository names its own files; Windows cannot create these,
     # so the helper is called directly.
     files = [f"a: {index:02}.py" for index in range(21)]
-    warnings = [f"{path}: syntax error, imports not extracted" for path in files]
-    assert _collapse_repeated_warnings(warnings, files) == [
+    warnings = [ScanWarning("syntax error, imports not extracted", path) for path in files]
+    assert _collapse_repeated_warnings(warnings) == [
         "18 more files: syntax error, imports not extracted",
         "a: 00.py: syntax error, imports not extracted",
         "a: 01.py: syntax error, imports not extracted",
@@ -287,34 +288,36 @@ def test_collapse_finds_the_path_even_when_it_contains_a_colon():
 
 
 def test_collapse_leaves_warnings_about_the_whole_run_alone():
-    files = [f"f{index:02}.py" for index in range(30)]
     run_level = "imports in .mts and .cts files not extracted"
     unknown_path = "not/scanned.py: syntax error, imports not extracted"
-    assert _collapse_repeated_warnings([run_level, unknown_path], files) == [run_level, unknown_path]
+    warnings = [ScanWarning(run_level), ScanWarning("syntax error, imports not extracted", "not/scanned.py")]
+    assert _collapse_repeated_warnings(warnings) == [run_level, unknown_path]
 
 
 def test_collapse_takes_the_longest_path_a_warning_starts_with():
-    # "x" is also a scanned file, so cutting at the first ": " would read the
-    # rest of the longer name as the message.
+    # The path is a field, so a name holding ": " and digits is never cut apart.
     long = "x: " + "9" * 5000 + " d/Cargo.toml"
     warning = f"{long}: could not be read as TOML; left out of the Cargo package graph"
-    assert _collapse_repeated_warnings([warning], ["x", long]) == [warning]
+    record = ScanWarning("could not be read as TOML; left out of the Cargo package graph", long)
+    assert _collapse_repeated_warnings([record]) == [warning]
 
 
 def test_a_message_that_starts_with_a_huge_number_is_not_read_as_a_count():
-    # Python refuses int() on more than 4300 digits.
+    # Digits inside the message are text, never parsed (Python refuses int() past 4300 digits).
     files = [f"f{index:02}.py" for index in range(21)]
-    warnings = [f"{path}: {'9' * 5000} imports left out" for path in files]
-    assert _collapse_repeated_warnings(warnings, files) == [
+    warnings = [ScanWarning(f"{'9' * 5000} imports left out", path) for path in files]
+    assert _collapse_repeated_warnings(warnings) == [
         f"18 more files: {'9' * 5000} imports left out",
-        *sorted(warnings)[:3],
+        *sorted(str(w) for w in warnings)[:3],
     ]
 
 
 def test_what_the_inventory_left_out_is_reported_in_the_map_warnings(tmp_path, monkeypatch):
     (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
     left_out = "2 path(s) left out of the scan: not a regular file inside the scanned directory"
-    monkeypatch.setattr(assemble, "list_files_checked", lambda root, plain_dir=False: (["a.py"], [left_out]))
+    monkeypatch.setattr(
+        assemble, "list_files_checked", lambda root, plain_dir=False: (["a.py"], [ScanWarning(left_out)])
+    )
 
     detail = build_detail(tmp_path, "HEAD", plain_dir=True)
 
@@ -357,3 +360,20 @@ def test_a_sensitive_file_gets_its_kind_whatever_the_case_of_its_name(tmp_path):
         "certs/Server.PEM": "pem",
         "conf/.Env.local": "env",
     }
+
+
+def test_a_manifest_warning_names_the_manifest_it_is_about(tmp_path):
+    # Two broken manifests of one name used to fold into a single line that
+    # named neither: "package.json could not be parsed as JSON".
+    for directory in ("a", "b"):
+        (tmp_path / directory).mkdir()
+        (tmp_path / directory / "package.json").write_text("{", encoding="utf-8")
+    (tmp_path / "requirements.txt").write_bytes(b"flask\n\x00")
+
+    warnings = build_detail(tmp_path, "HEAD", plain_dir=True)["warnings"]
+
+    assert [warning for warning in warnings if "package.json" in warning or "requirements.txt" in warning] == [
+        "a/package.json: could not be parsed as JSON",
+        "b/package.json: could not be parsed as JSON",
+        "requirements.txt: not a text file, not read",
+    ]

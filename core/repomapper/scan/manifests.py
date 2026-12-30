@@ -26,6 +26,7 @@ from .fsutil import MAX_READ_BYTES, is_binary
 from .gomod import parse_go_mod
 from .npm import load_json
 from .plain_text import is_plain_label, redacted_text
+from .warning import ScanWarning
 
 StrPath = Union[str, "os.PathLike[str]"]
 
@@ -53,6 +54,10 @@ _PEP508_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 _REQUIREMENT_LOCATION_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.-]*://|[./])")
 
 
+class ManifestUnparsable(Exception):
+    """A recognized manifest whose text could not be parsed; the message says why."""
+
+
 def _empty_result(relpath: str, ecosystem: str = "unknown") -> dict[str, Any]:
     return {
         "path": relpath,
@@ -75,13 +80,9 @@ def _parse_package_json(text: str, relpath: str) -> dict[str, Any]:
     try:
         data = load_json(text)
     except ValueError:
-        result = _empty_result(relpath, "npm")
-        result["warnings"] = ["package.json could not be parsed as JSON"]
-        return result
+        raise ManifestUnparsable("could not be parsed as JSON") from None
     if not isinstance(data, dict):
-        result = _empty_result(relpath, "npm")
-        result["warnings"] = ["package.json top level is not an object"]
-        return result
+        raise ManifestUnparsable("top level is not an object")
     deps = data.get("dependencies") or {}
     dev_deps = data.get("devDependencies") or {}
     names: set[str] = set()
@@ -296,9 +297,7 @@ def _parse_pom_xml(text: str, relpath: str) -> dict[str, Any]:
     try:
         deps = _extract_pom_dependencies(text)
     except (expat.ExpatError, _XmlExpansionLimitExceeded):
-        result = _empty_result(relpath, "maven")
-        result["warnings"] = ["pom.xml could not be parsed as XML"]
-        return result
+        raise ManifestUnparsable("could not be parsed as XML") from None
     return {
         "path": relpath,
         "ecosystem": "maven",
@@ -307,24 +306,27 @@ def _parse_pom_xml(text: str, relpath: str) -> dict[str, Any]:
     }
 
 
-def parse_manifest(root: StrPath, relpath: str) -> dict[str, Any]:
+def parse_manifest(root: StrPath, relpath: str) -> tuple[dict[str, Any], list[ScanWarning]]:
     """Parse the manifest at ``root/relpath`` into a uniform dependency record.
 
-    Returns ``{"path", "ecosystem", "declared_dependencies", "scripts"}``.
-    ``declared_dependencies`` is a sorted list of bare package/module
-    identifiers (versions and extras stripped). ``scripts`` is only
-    populated for ecosystems that have a scripts concept (currently npm);
-    otherwise it is ``{}``.
+    Returns the record ``{"path", "ecosystem", "declared_dependencies",
+    "scripts"}`` and the warnings about it. ``declared_dependencies`` is a
+    sorted list of bare package/module identifiers (versions and extras
+    stripped). ``scripts`` is only populated for ecosystems that have a
+    scripts concept (currently npm); otherwise it is ``{}``.
 
     Unknown or malformed manifests never raise: they return an empty-but-
-    valid result (as ``_empty_result`` produces) plus a ``warnings`` list
-    explaining why, so a caller can tell "no dependencies found" apart from
-    "manifest was recognized but unparsable" without a crash either way.
+    valid record (as ``_empty_result`` produces) and a warning explaining
+    why, so a caller can tell "no dependencies found" apart from "manifest was
+    recognized but unparsable" without a crash either way.
     """
     path = Path(root) / relpath
     ecosystem = _basename_ecosystem(relpath)
     if ecosystem == "unknown":
-        return _empty_result(relpath)
+        return _empty_result(relpath), []
+
+    def refused(reason: str) -> tuple[dict[str, Any], list[ScanWarning]]:
+        return _empty_result(relpath, ecosystem), [ScanWarning(reason, relpath)]
 
     # Read first: is_binary also answers True for a path it cannot open, and a
     # missing manifest is "could not read", not "not a text file".
@@ -332,22 +334,20 @@ def parse_manifest(root: StrPath, relpath: str) -> dict[str, Any]:
         with open(path, "rb") as handle:
             raw = handle.read(MAX_READ_BYTES + 1)
     except OSError:
-        result = _empty_result(relpath, ecosystem)
-        result["warnings"] = ["could not read manifest file"]
-        return result
+        return refused("could not read manifest file")
     if is_binary(path):
-        result = _empty_result(relpath, ecosystem)
-        result["warnings"] = [f"{relpath}: not a text file, not read"]
-        return result
+        return refused("not a text file, not read")
     if len(raw) > MAX_READ_BYTES:
-        result = _empty_result(relpath, ecosystem)
-        result["warnings"] = [f"{relpath}: larger than the read limit, not read"]
-        return result
+        return refused("larger than the read limit, not read")
     # One leading byte order mark (Windows editors write it) would otherwise
     # glue itself to the first line and lose that dependency.
     text = raw.decode("utf-8", "replace").removeprefix("\ufeff")
 
-    return _admit(_parse_text(text, relpath, ecosystem), relpath)
+    try:
+        result = _parse_text(text, relpath, ecosystem)
+    except ManifestUnparsable as problem:
+        return refused(str(problem))
+    return _admit(result, relpath)
 
 
 def _parse_text(text: str, relpath: str, ecosystem: str) -> dict[str, Any]:
@@ -370,12 +370,10 @@ def _parse_text(text: str, relpath: str, ecosystem: str) -> dict[str, Any]:
         return toml_manifests.parse_cargo_toml(text, relpath)
 
     # Recognized ecosystem but no dedicated parser wired up yet.
-    result = _empty_result(relpath, ecosystem)
-    result["warnings"] = [f"no parser implemented for {name}"]
-    return result
+    raise ManifestUnparsable(f"no parser implemented for {name}")
 
 
-def _admit(result: dict[str, Any], relpath: str) -> dict[str, Any]:
+def _admit(result: dict[str, Any], relpath: str) -> tuple[dict[str, Any], list[ScanWarning]]:
     """Keep only the dependency names and scripts that may enter the map.
 
     Every parser's output passes through here, so the six parsers need no
@@ -396,14 +394,12 @@ def _admit(result: dict[str, Any], relpath: str) -> dict[str, Any]:
 
     result["declared_dependencies"] = kept_names
     result["scripts"] = kept_scripts
-    notes: list[str] = []
+    notes: list[ScanWarning] = []
     if dropped_names:
-        notes.append(f"{relpath}: {dropped_names} dependency name(s) left out (not plain names)")
+        notes.append(ScanWarning("dependency name(s) left out (not plain names)", relpath, count=dropped_names))
     if dropped_scripts:
-        notes.append(f"{relpath}: {dropped_scripts} script(s) left out (not plain text)")
-    if notes:
-        result.setdefault("warnings", []).extend(notes)
-    return result
+        notes.append(ScanWarning("script(s) left out (not plain text)", relpath, count=dropped_scripts))
+    return result, notes
 
 
 # Manifest basenames/patterns recognized by find_manifests. pyproject.toml and

@@ -10,14 +10,11 @@ cheap, deterministic size estimate. Two reconciliation jobs for the detail
 tier are called out explicitly in the implementation plan's M5 integration
 notes and are handled here, not upstream:
 
-1. **Warnings-shape normalization.** ``manifests.py`` embeds a
-   ``warnings: List[str]`` key *inside* each per-manifest result dict;
-   ``entrypoints.py`` has no warnings channel at all; ``imports_py.py``'s
-   ``extract_edges`` returns a call-scoped ``(edges, warnings)`` tuple
-   covering the whole invocation. ``build_detail`` collects all of these
-   into one flat, deduplicated, sorted top-level ``warnings: List[str]``.
-   Each shape was locally sensible for its own module; this is where they
-   converge, not a bug in any of the upstream modules.
+1. **Warnings.** Every scanner returns its degradation notes as
+   ``ScanWarning`` records beside its result. ``build_detail`` gathers them
+   into the one flat, deduplicated, sorted top-level ``warnings: List[str]``,
+   shortening notes that many files share (``_collapse_repeated_warnings``),
+   and writes a manifest's own notes into its ``manifests[]`` entry as well.
 
 2. **``config_files`` shape reconciliation.**
    ``secrets.scan_and_redact_repo_text`` returns
@@ -49,6 +46,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Union
 
@@ -65,6 +63,7 @@ from .secrets import scan_and_redact_repo_text, sensitive_file_kind
 from .stubs import find_stubs_with_warnings, stub_coverage_warnings
 from .tests_layout import detect_test_layout, is_test_file
 from .ts_accelerator import TsAccelerator
+from .warning import ScanWarning
 
 StrPath = Union[str, "os.PathLike[str]"]
 
@@ -92,109 +91,42 @@ def _reshape_config_files(config_files_by_path: dict[str, list[str]]) -> list[di
     ]
 
 
-def _dedupe_sorted(items: list[str]) -> list[str]:
-    return sorted(set(items))
-
-
 # Per-file warnings shared by many files are shortened (2026-12-17): a broken or
 # hostile repository can produce one per file, thousands in all. A message
 # shared by at most _COLLAPSE_ABOVE files keeps a line per file, as before.
 _COLLAPSE_ABOVE = 20
 _COLLAPSE_EXAMPLES = 3
-# The scanner's own messages contain at most one ": ", so a per-file warning's
-# path is found within two lookups from the right. Searching further would cost
-# time growing with the square of a hostile path's length: from the left, 10,000
-# paths of 4 KB made of ": " took 8.9 seconds (2026-12-17).
-_SPLIT_TRIES = 4
-# A leading number longer than this is not read as a count: int() refuses more
-# than 4300 digits, and no count the scanner writes comes near this many.
-_COUNT_DIGITS = 18
 
 
-def _split_path(warning: str, paths: set[str]) -> tuple[str, str] | None:
-    """``(path, message)`` for the longest scanned path ``warning`` starts with.
+def _collapse_repeated_warnings(warnings: Iterable[ScanWarning]) -> list[str]:
+    """Render ``warnings``, shortening per-file ones that more than ``_COLLAPSE_ABOVE`` files share.
 
-    The path must be followed by ``": "``. It is looked up rather than cut at
-    a ``": "``, because a scanned repository chooses its own file names, and
-    the search runs from the right, because the message after the path is the
-    scanner's own text. Gives up after ``_SPLIT_TRIES`` lookups.
+    Files are grouped by message, a count in front of it
+    (``"3 typescript import(s) left out ..."``) being variable. A group past
+    the limit keeps the lines of its first ``_COLLAPSE_EXAMPLES`` paths in
+    sorted order, and one line counts the rest: ``"<n> more files: <message>"``,
+    its leading count, if any, being the sum over those files. Every other
+    warning is kept as it is. Returns a sorted, deduplicated list.
     """
-    end = len(warning)
-    for _ in range(_SPLIT_TRIES):
-        index = warning.rfind(": ", 0, end)
-        if index == -1:
-            return None
-        if warning[:index] in paths:
-            return warning[:index], warning[index + 2 :]
-        end = index
-    return None
-
-
-def _collapse_repeated_warnings(warnings: list[str], files: list[str]) -> list[str]:
-    """Shorten per-file warnings that more than ``_COLLAPSE_ABOVE`` files share.
-
-    A per-file warning is ``"<scanned path>: <message>"``. Files are grouped by
-    message, with a leading count (``"3 typescript import(s) left out ..."``)
-    treated as variable. A group past the limit keeps the lines of its first
-    ``_COLLAPSE_EXAMPLES`` paths in sorted order, and one line counts the rest:
-    ``"<n> more files: <message>"``, its leading count, if any, being the sum
-    over those files. Every other warning is kept as it is. Returns a sorted,
-    deduplicated list.
-    """
-    paths = set(files)
     kept: list[str] = []
-    groups: dict[tuple[bool, str], list[tuple[str, int, str]]] = {}
-    for warning in warnings:
-        split = _split_path(warning, paths)
-        if split is None:
-            kept.append(warning)
-            continue
-        path, message = split
-        head, _, rest = message.partition(" ")
-        counted = head.isascii() and head.isdigit() and len(head) <= _COUNT_DIGITS and bool(rest)
-        key = (True, rest) if counted else (False, message)
-        groups.setdefault(key, []).append((path, int(head) if counted else 0, warning))
+    groups: dict[tuple[bool, str], list[tuple[str, int, ScanWarning]]] = {}
+    for warning in set(warnings):
+        if warning.path is None:
+            kept.append(str(warning))
+        else:
+            key = (warning.count is not None, warning.message)
+            groups.setdefault(key, []).append((warning.path, warning.count or 0, warning))
 
-    for (counted, text), members in groups.items():
+    for (counted, message), members in groups.items():
         if len(members) <= _COLLAPSE_ABOVE:
-            kept.extend(warning for _, _, warning in members)
+            kept.extend(str(warning) for _, _, warning in members)
             continue
-        members.sort()
+        members.sort(key=lambda member: member[:2])
         shown, hidden = members[:_COLLAPSE_EXAMPLES], members[_COLLAPSE_EXAMPLES:]
-        kept.extend(warning for _, _, warning in shown)
-        message = f"{sum(count for _, count, _ in hidden)} {text}" if counted else text
-        kept.append(f"{len(hidden)} more files: {message}")
-    return _dedupe_sorted(kept)
-
-
-def _collect_warnings(
-    manifests: list[dict[str, Any]], edge_warnings: list[str], package_warnings: list[str], files: list[str]
-) -> list[str]:
-    """Fold every M1-M4 warnings shape into one flat, deduped, sorted list.
-
-    Sources (see the module docstring's integration-note-1 section):
-
-    - ``manifests[].warnings``: a ``List[str]`` embedded per-manifest by
-      ``manifests.parse_manifest`` (present only on manifests that hit a
-      degraded/fallback path; absent otherwise).
-    - ``edge_warnings``: the whole-invocation ``List[str]`` returned
-      alongside the edges of ``extract_edges``, ``scan_typescript`` and
-      ``scan_go`` (syntax errors on individual files, the once-per-call
-      cross-language scope note).
-    - ``package_warnings``: the same shape from ``find_cargo_packages``, for
-      dependencies that could not be confirmed as edges.
-    - ``entrypoints.py`` has no warnings channel at all, so there is
-      nothing to fold in from it -- not an omission, just nothing to collect.
-
-    Identical strings across sources (or repeated within one) are
-    deduplicated; the result is sorted for deterministic output. Per-file
-    warnings that many of ``files`` share are shortened by
-    ``_collapse_repeated_warnings``.
-    """
-    collected: list[str] = [*edge_warnings, *package_warnings]
-    for manifest in manifests:
-        collected.extend(manifest.get("warnings", []))
-    return _collapse_repeated_warnings(_dedupe_sorted(collected), files)
+        kept.extend(str(warning) for _, _, warning in shown)
+        rest = ScanWarning(message, count=sum(count for _, count, _ in hidden) if counted else None)
+        kept.append(f"{len(hidden)} more files: {rest}")
+    return sorted(set(kept))
 
 
 def _module_name_for(relpath: str) -> str:
@@ -271,7 +203,7 @@ def build_detail(
     ``find_cargo_packages`` -> ``find_stubs`` ->
     ``scan_and_redact_repo_text``. See the module
     docstring for the two shape-reconciliation jobs this function performs
-    (warnings folding, ``config_files`` reshaping) and ``_module_name_for``
+    (warnings, ``config_files`` reshaping) and ``_module_name_for``
     for the ``modules[]`` grouping rule.
 
     Args:
@@ -321,8 +253,15 @@ def build_detail(
     # left out as not being a regular file inside the root.
     files, inventory_warnings = list_files_checked(root_path, plain_dir=plain_dir)
 
-    manifest_paths = find_manifests(files)
-    manifests = [parse_manifest(root_path, path) for path in manifest_paths]
+    manifests: list[dict[str, Any]] = []
+    manifest_warnings: list[ScanWarning] = []
+    for path in find_manifests(files):
+        manifest, notes = parse_manifest(root_path, path)
+        if notes:
+            # The entry keeps its own notes too, as the schema has it.
+            manifest["warnings"] = [str(note) for note in notes]
+            manifest_warnings.extend(notes)
+        manifests.append(manifest)
 
     entrypoints = find_entrypoints(root_path, files)
     entrypoint_paths = {e["path"] for e in entrypoints}
@@ -371,11 +310,16 @@ def build_detail(
             }
         )
 
-    warnings = _collect_warnings(
-        manifests,
-        [*inventory_warnings, *edge_warnings, *ts_warnings, *go_warnings, *stub_warnings],
-        package_warnings,
-        files,
+    warnings = _collapse_repeated_warnings(
+        [
+            *inventory_warnings,
+            *manifest_warnings,
+            *edge_warnings,
+            *ts_warnings,
+            *go_warnings,
+            *package_warnings,
+            *stub_warnings,
+        ]
     )
 
     return {

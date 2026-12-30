@@ -21,6 +21,7 @@ from .go_header import read_go_header
 from .go_resolve import build_go_context, governing_module, resolve_go_import
 from .gomod import GoMod, read_go_mod
 from .languages import detect_language
+from .warning import ScanWarning
 
 # Require paths kept from go.mod files: the same limits, for the same reason, as
 # imports_ts._MAX_DECLARED_NAMES and _MAX_DECLARED_NAMES_PER_SCAN for the names
@@ -33,7 +34,7 @@ _UNUSABLE = "module path could not be read; go imports under it are classified b
 _SHADOWED = "module path starts with a standard-library name; imports of its own packages are left unresolved"
 
 
-def scan_go(root: StrPath, files: list[str]) -> tuple[list[dict[str, Any]], list[str]]:
+def scan_go(root: StrPath, files: list[str]) -> tuple[list[dict[str, Any]], list[ScanWarning]]:
     """Return ``(edges, warnings)`` for every scanned Go file.
 
     Edges have the shape of the Python and TypeScript ones; a resolved one names
@@ -60,16 +61,22 @@ def scan_go(root: StrPath, files: list[str]) -> tuple[list[dict[str, Any]], list
             without_module += 1
         source = read_capped(root_path / path, MAX_READ_BYTES)
         if source is None:
-            warnings.append(f"{path}: could not be read, go imports not extracted")
+            warnings.append(ScanWarning("could not be read, go imports not extracted", path))
             continue
         header = read_go_header(source[:MAX_READ_BYTES])
         if not header.complete or len(source) > MAX_READ_BYTES:
             warnings.append(
-                f"{path}: go import section could not be read to its end, imports after that point were left out"
+                ScanWarning(
+                    "go import section could not be read to its end, imports after that point were left out", path
+                )
             )
         if header.left_out:
             warnings.append(
-                f"{path}: {header.left_out} go import(s) left out because the specifier is not a plain path or name"
+                ScanWarning(
+                    "go import(s) left out because the specifier is not a plain path or name",
+                    path,
+                    count=header.left_out,
+                )
             )
         if len(header.specifiers) > MAX_EDGES_PER_FILE:
             warnings.append(edges_left_out_warning(path, len(header.specifiers) - MAX_EDGES_PER_FILE))
@@ -89,24 +96,29 @@ def scan_go(root: StrPath, files: list[str]) -> tuple[list[dict[str, Any]], list
                 }
             )
 
-    warnings.extend(f"{mod}: {_SHADOWED}" for mod in sorted(shadowed_mods))
+    warnings.extend(ScanWarning(_SHADOWED, mod) for mod in sorted(shadowed_mods))
     if reasons["other-module"]:
         warnings.append(
-            f"go imports left unresolved: {reasons['other-module']} naming another module of this repository"
+            ScanWarning(
+                f"go imports left unresolved: {reasons['other-module']} naming another module of this repository"
+            )
         )
     if without_module:
         warnings.append(
-            f"{without_module} go file(s) have no go.mod above them; their imports are classified but not resolved"
+            ScanWarning(
+                "go file(s) have no go.mod above them; their imports are classified but not resolved",
+                count=without_module,
+            )
         )
     edges.sort(key=lambda edge: (edge["from_path"], edge["raw_specifier"]))
     return edges, warnings
 
 
-def _read_modules(root: Path, files: list[str]) -> tuple[dict[str, GoMod | None], list[str]]:
+def _read_modules(root: Path, files: list[str]) -> tuple[dict[str, GoMod | None], list[ScanWarning]]:
     """Read every scanned ``go.mod`` by directory, ``None`` for one that is
     unusable: unreadable, without a module path, or past a requires limit (G9)."""
     modules: dict[str, GoMod | None] = {}
-    warnings: list[str] = []
+    warnings: list[ScanWarning] = []
     requires_kept = 0
     for path in files:
         if posixpath.basename(path) != "go.mod":
@@ -119,7 +131,7 @@ def _read_modules(root: Path, files: list[str]) -> tuple[dict[str, GoMod | None]
             or size > _MAX_REQUIRES_PER_MOD
             or requires_kept + size > _MAX_REQUIRES_PER_SCAN
         ):
-            warnings.append(f"{path}: {_UNUSABLE}")
+            warnings.append(ScanWarning(_UNUSABLE, path))
             mod = None
         else:
             requires_kept += size

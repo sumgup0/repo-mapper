@@ -19,7 +19,8 @@ def _write(tmp_path, relpath, content):
 
 def _edges_for(root, files):
     module_map = build_module_map(files)
-    return extract_edges(root, files, module_map)
+    edges, warnings = extract_edges(root, files, module_map)
+    return edges, [str(w) for w in warnings]
 
 
 def test_absolute_import_resolves(tmp_path):

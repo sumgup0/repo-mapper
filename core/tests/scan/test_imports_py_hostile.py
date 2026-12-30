@@ -41,7 +41,8 @@ def _edges(tmp_path, files):
     for name, text in files.items():
         (tmp_path / name).write_text(text, encoding="utf-8")
     names = sorted(files)
-    return extract_edges(tmp_path, names, build_module_map(names))
+    edges, warnings = extract_edges(tmp_path, names, build_module_map(names))
+    return edges, [str(w) for w in warnings]
 
 
 def test_hostile_files_cost_only_themselves_in_a_whole_scan(tmp_path):
@@ -119,7 +120,7 @@ def test_null_byte_after_the_binary_sniff_does_not_stop_a_scan(tmp_path):
     edges, warnings = extract_edges(tmp_path, ["x.py", "y.py"], build_module_map(["x.py", "y.py"]))
     assert [edge["from_path"] for edge in edges] == ["y.py"]
     assert len(warnings) == 1
-    assert warnings[0].startswith("x.py: ")
+    assert str(warnings[0]).startswith("x.py: ")
 
 
 def test_file_the_tokenizer_rejects_is_a_syntax_error(tmp_path):
@@ -138,7 +139,8 @@ def _tree(tmp_path, files):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     names = sorted(files)
-    return extract_edges(tmp_path, names, build_module_map(names))
+    edges, warnings = extract_edges(tmp_path, names, build_module_map(names))
+    return edges, [str(w) for w in warnings]
 
 
 def test_import_from_a_module_name_too_long_for_a_specifier_is_left_out_and_counted(tmp_path):
@@ -218,5 +220,5 @@ def test_many_names_from_one_huge_module_name_do_not_take_memory(tmp_path):
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert (edges, warnings) == ([], [_LEFT_OUT.format("x.py", 5000)])
+    assert (edges, [str(w) for w in warnings]) == ([], [_LEFT_OUT.format("x.py", 5000)])
     assert peak < 50 * 1024 * 1024

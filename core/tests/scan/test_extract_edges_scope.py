@@ -30,7 +30,7 @@ def test_non_python_source_files_produce_zero_edges_and_one_scope_warning(tmp_pa
     assert all(not e["from_path"].endswith((".ts", ".java")) for e in edges)
     assert any(e["from_path"] == "pkg/a.py" for e in edges)
 
-    scope_notes = [w for w in warnings if "cross-language import resolution" in w]
+    scope_notes = [str(w) for w in warnings if "cross-language import resolution" in str(w)]
     assert len(scope_notes) == 1
     assert scope_notes == [_SCOPE_WARNING]
 
@@ -77,4 +77,4 @@ def test_scope_warning_present_even_when_non_python_files_have_no_imports(tmp_pa
     module_map = build_module_map(files)
     edges, warnings = extract_edges(tmp_path, files, module_map)
     assert edges == []
-    assert warnings == [_SCOPE_WARNING]
+    assert [str(w) for w in warnings] == [_SCOPE_WARNING]

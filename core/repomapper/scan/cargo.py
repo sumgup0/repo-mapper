@@ -21,6 +21,7 @@ from typing import Any, NamedTuple
 
 from . import toml_manifests
 from .fsutil import MAX_READ_BYTES, read_whole_text
+from .warning import ScanWarning
 
 MANIFEST_NAME = "Cargo.toml"
 
@@ -379,7 +380,7 @@ def _is_package(data: dict[str, Any] | None) -> bool:
     return is_package_name(_table(data or {}, "package").get("name"))
 
 
-def find_cargo_packages(manifests: Manifests) -> tuple[list[dict[str, Any]], list[str]]:
+def find_cargo_packages(manifests: Manifests) -> tuple[list[dict[str, Any]], list[ScanWarning]]:
     """Build the declared dependency graph between the scanned Cargo packages.
 
     Returns ``(packages, warnings)``. Each package is ``{"path", "name",
@@ -397,22 +398,26 @@ def find_cargo_packages(manifests: Manifests) -> tuple[list[dict[str, Any]], lis
         return [], []
 
     packages: list[dict[str, Any]] = []
-    warnings: list[str] = []
+    warnings: list[ScanWarning] = []
     workspaces = _index_workspaces(manifests)
     for manifest_path in sorted(manifests):
         data = manifests[manifest_path]
         if data is None:
-            warnings.append(f"{manifest_path}: could not be read as TOML; left out of the Cargo package graph")
+            warnings.append(
+                ScanWarning("could not be read as TOML; left out of the Cargo package graph", manifest_path)
+            )
             continue
         if _has_local_override(data):
             warnings.append(
-                f"{manifest_path}: [patch] or [replace] points Cargo at local packages, "
-                "which is not followed; edges may be missing"
+                ScanWarning(
+                    "[patch] or [replace] points Cargo at local packages, which is not followed; edges may be missing",
+                    manifest_path,
+                )
             )
         if not isinstance(data.get("package"), dict):
             continue
         if not _is_package(data):
-            warnings.append(f"{manifest_path}: no valid Cargo package name; left out of the package graph")
+            warnings.append(ScanWarning("no valid Cargo package name; left out of the package graph", manifest_path))
             continue
 
         root_path, _ = _workspace_root(manifest_path, manifests, workspaces)
@@ -425,8 +430,11 @@ def find_cargo_packages(manifests: Manifests) -> tuple[list[dict[str, Any]], lis
             if declared.get("workspace") is True:
                 if root_path is None or key not in shared:
                     warnings.append(
-                        f"{manifest_path}: inherits Cargo dependencies that its workspace manifest "
-                        "does not settle; edges may be missing"
+                        ScanWarning(
+                            "inherits Cargo dependencies that its workspace manifest does not settle; "
+                            "edges may be missing",
+                            manifest_path,
+                        )
                     )
                     continue
                 spec, base = shared[key], posixpath.dirname(root_path)
@@ -437,8 +445,10 @@ def find_cargo_packages(manifests: Manifests) -> tuple[list[dict[str, Any]], lis
             rejected = "git" in spec or "base" in spec or ("workspace" in spec and spec["workspace"] is not True)
             if rejected or not isinstance(spec["path"], str):
                 warnings.append(
-                    f"{manifest_path}: a Cargo dependency is declared in a way that is not followed here; "
-                    "no edge recorded"
+                    ScanWarning(
+                        "a Cargo dependency is declared in a way that is not followed here; no edge recorded",
+                        manifest_path,
+                    )
                 )
                 continue
 
@@ -447,8 +457,10 @@ def find_cargo_packages(manifests: Manifests) -> tuple[list[dict[str, Any]], lis
             wanted = spec.get("package", key)
             if not _is_package(target_data) or _table(target_data or {}, "package")["name"] != wanted:
                 warnings.append(
-                    f"{manifest_path}: a Cargo path dependency does not lead to a scanned package "
-                    "of that name; no edge recorded"
+                    ScanWarning(
+                        "a Cargo path dependency does not lead to a scanned package of that name; no edge recorded",
+                        manifest_path,
+                    )
                 )
             elif target != manifest_path:  # a package may list itself to enable features in tests
                 kinds[target] = min(kind, kinds.get(target, kind), key=_KIND_ORDER.index)

@@ -25,6 +25,7 @@ from typing import Any, Union
 from .fsutil import MAX_READ_BYTES, is_binary, read_text
 from .languages import OTHER, detect_language
 from .tests_layout import is_test_dir_path, is_test_file
+from .warning import ScanWarning
 
 StrPath = Union[str, "os.PathLike[str]"]
 
@@ -198,7 +199,7 @@ def find_stubs(root: StrPath, files: list[str]) -> list[dict[str, Any]]:
     return find_stubs_with_warnings(root, files)[0]
 
 
-def find_stubs_with_warnings(root: StrPath, files: list[str]) -> tuple[list[dict[str, Any]], list[str]]:
+def find_stubs_with_warnings(root: StrPath, files: list[str]) -> tuple[list[dict[str, Any]], list[ScanWarning]]:
     """``find_stubs`` plus a warning for each file over the per-file cap.
 
     At most ``_MAX_FINDINGS_PER_FILE`` findings are kept for one file, the
@@ -207,7 +208,7 @@ def find_stubs_with_warnings(root: StrPath, files: list[str]) -> tuple[list[dict
     """
     root_path = Path(root)
     findings: list[dict[str, Any]] = []
-    warnings: list[str] = []
+    warnings: list[ScanWarning] = []
     for relpath in files:
         file_findings = _mock_fake_finding(relpath)
         matched = len(file_findings)
@@ -221,14 +222,16 @@ def find_stubs_with_warnings(root: StrPath, files: list[str]) -> tuple[list[dict
         left_out = matched - len(file_findings)
         if left_out > 0:
             warnings.append(
-                f"{relpath}: {left_out} stub marker(s) left out (more than {_MAX_FINDINGS_PER_FILE} in one file)"
+                ScanWarning(
+                    f"stub marker(s) left out (more than {_MAX_FINDINGS_PER_FILE} in one file)", relpath, count=left_out
+                )
             )
         findings.extend(file_findings)
     findings.sort(key=lambda finding: (finding["path"], finding["line"]))
     return findings, warnings
 
 
-def stub_coverage_warnings(root: StrPath, files: list[str]) -> list[str]:
+def stub_coverage_warnings(root: StrPath, files: list[str]) -> list[ScanWarning]:
     """Name the file types whose comment style the scan does not know, so a
     count of 0 is not read as "nothing unfinished there".
 
@@ -255,6 +258,8 @@ def stub_coverage_warnings(root: StrPath, files: list[str]) -> list[str]:
     if len(named) < len(unread):
         named.append(f"and {len(unread) - len(named)} more type(s)")
     return [
-        f"TODO and FIXME looked for only after # in {sum(unread.values())} file(s) "
-        f"of unrecognized types: {', '.join(named)}"
+        ScanWarning(
+            f"TODO and FIXME looked for only after # in {sum(unread.values())} file(s) "
+            f"of unrecognized types: {', '.join(named)}"
+        )
     ]
