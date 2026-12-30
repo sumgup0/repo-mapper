@@ -11,7 +11,7 @@ from repomapper.scan.ts_resolve import (
     script_context,
 )
 
-from .ts_resolve_support import _CORE_BUILD
+from .ts_resolve_support import _CORE_BUILD, summarized_context
 
 # --- tsconfig path aliases (R15) ------------------------------------------------
 
@@ -36,7 +36,7 @@ _ALIAS = (None, "unresolved", "low", "alias")
 
 def _aliased(specifier, files, paths=None, *, base_url=None, from_path="ui/src/a.ts", tables=None):
     tables = {"ui": _table(paths or _AT_SRC, base_url=base_url), **(tables or {})}
-    context = build_context([from_path, *files], _ALIASED_WORKSPACE, tables)
+    context = summarized_context([from_path, *files], _ALIASED_WORKSPACE, tables)
     return tuple(resolve_specifier(from_path, specifier, context))
 
 
@@ -113,7 +113,9 @@ def test_alias_that_agrees_with_a_package_entry_does_not_weaken_it(paths):
 def test_package_file_that_an_alias_reaches_only_second_is_not_taken(specifier, files):
     """The alias leads to its first target, so agreeing on a later one proves nothing."""
     core = {"": {}, "ui": {}, "core": {"name": "@acme/core"}}
-    context = build_context(["ui/a.ts", *files], core, {"ui": _table({"@acme/core/*": ["../core/src/*", "../core/*"]})})
+    context = summarized_context(
+        ["ui/a.ts", *files], core, {"ui": _table({"@acme/core/*": ["../core/src/*", "../core/*"]})}
+    )
     assert resolve_specifier("ui/a.ts", specifier, context) == _ALIAS
 
 
@@ -127,7 +129,7 @@ def test_missing_ts_file_beside_another_of_its_name_hides_the_later_targets(besi
 def test_javascript_file_an_alias_leads_to_hides_the_package_file():
     core = {"ui": {}, "core": {"name": "@acme/core"}}
     files = ["ui/a.ts", "core/src/auth.js", "core/auth.ts"]
-    context = build_context(files, core, {"ui": _table({"@acme/core/*": ["../core/src/*"]})})
+    context = summarized_context(files, core, {"ui": _table({"@acme/core/*": ["../core/src/*"]})})
     assert resolve_specifier("ui/a.ts", "@acme/core/auth", context) == _ALIAS
 
 
@@ -165,7 +167,7 @@ def test_alias_to_the_package_itself_comes_before_its_later_targets():
 def test_alias_to_the_package_directory_ignores_its_exports(manifest, files, expected):
     """TypeScript reads ``exports`` only for a package it finds by name."""
     packages = {"ui": {}, "core": {"name": "@acme/core", **manifest}}
-    context = build_context(["ui/a.ts", *files], packages, {"ui": _table({"@acme/core": ["../core"]})})
+    context = summarized_context(["ui/a.ts", *files], packages, {"ui": _table({"@acme/core": ["../core"]})})
     assert resolve_specifier("ui/a.ts", "@acme/core", context) == expected
 
 
@@ -173,7 +175,7 @@ def test_alias_to_the_package_directory_ignores_its_exports(manifest, files, exp
 def test_alias_to_the_directory_of_a_built_package_leads_to_its_source(extra):
     packages = {"ui": {}, "packages/core": {"name": "@acme/core", "main": "./dist/index.js", **extra}}
     tables = {"ui": _table({"@acme/core": ["../packages/core"]}), "packages/core": _CORE_BUILD}
-    context = build_context(["ui/a.ts", "packages/core/src/index.ts"], packages, tables)
+    context = summarized_context(["ui/a.ts", "packages/core/src/index.ts"], packages, tables)
     found = resolve_specifier("ui/a.ts", "@acme/core", context)
     assert found == ("packages/core/src/index.ts", "resolved", "low", "")
 
@@ -182,7 +184,7 @@ def test_alias_to_a_missing_ts_file_beside_its_declaration_is_not_the_package_en
     files = ["core/src/main.ts", "core/src/index.d.ts"]
     packages = {"ui": {}, "core": {"name": "@acme/core", "main": "./src/main.ts"}}
     table = _table({"@acme/core": ["../core/src/index.ts"]})
-    context = build_context(["ui/a.ts", *files], packages, {"ui": table})
+    context = summarized_context(["ui/a.ts", *files], packages, {"ui": table})
     assert resolve_specifier("ui/a.ts", "@acme/core", context) == _ALIAS
 
 
@@ -195,7 +197,7 @@ def test_alias_to_another_package_hides_what_comes_after_it():
     }
     files = ["ui/a.ts", "core/src/a.ts", "core/sub/b.ts", "ui/sub.ts"]
     for targets in (["../core/*"], ["../core/*", "./*"]):
-        context = build_context(files, packages, {"ui": _table({"@acme/core/*": targets})})
+        context = summarized_context(files, packages, {"ui": _table({"@acme/core/*": targets})})
         assert resolve_specifier("ui/a.ts", "@acme/core/sub", context) == _ALIAS
 
 
@@ -268,7 +270,9 @@ def test_node_builtin_is_never_an_alias(specifier):
 
 @pytest.mark.parametrize("specifier", ["npm:x", "jsr:x", "virtual:x"])
 def test_name_with_a_scheme_is_never_an_alias(specifier):
-    without = tuple(resolve_specifier("ui/src/a.ts", specifier, build_context(["ui/src/a.ts"], _ALIASED_WORKSPACE)))
+    without = tuple(
+        resolve_specifier("ui/src/a.ts", specifier, summarized_context(["ui/src/a.ts"], _ALIASED_WORKSPACE))
+    )
     assert _aliased(specifier, [f"ui/src/{specifier}.ts"], {"*": ["./src/*"]}) == without
 
 
@@ -299,7 +303,7 @@ def test_file_above_every_config_has_none():
 
 
 def _from_js(specifier, files, *, from_path="src/a.js", packages=None, aliases=None):
-    context = script_context(build_context([from_path, *files], packages or {}, aliases))
+    context = script_context(summarized_context([from_path, *files], packages or {}, aliases))
     result = resolve_specifier(from_path, specifier, context)
     return result.to_path, result.resolution, result.confidence
 

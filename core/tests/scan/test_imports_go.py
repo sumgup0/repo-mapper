@@ -170,7 +170,7 @@ def test_a_binary_go_mod_is_unusable_and_its_imports_are_classified_but_not_reso
 
 
 def test_the_go_mod_that_passes_the_per_scan_require_limit_is_the_later_one_in_sorted_order(tmp_path, monkeypatch):
-    monkeypatch.setattr("repomapper.scan.imports_go._MAX_REQUIRES_PER_SCAN", 3)
+    monkeypatch.setattr("repomapper.scan.imports_go.MAX_DECLARED_NAMES_PER_SCAN", 3)
     requires = "require example.com/d1 v1.0.0\nrequire example.com/d2 v1.0.0\n"
     detail = _detail(
         tmp_path,

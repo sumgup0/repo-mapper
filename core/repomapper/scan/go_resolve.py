@@ -16,8 +16,9 @@ from __future__ import annotations
 
 import posixpath
 from collections.abc import Mapping
-from typing import Literal, NamedTuple
+from typing import NamedTuple
 
+from .edges import EdgeTarget
 from .gomod import GoMod
 from .languages import detect_language
 
@@ -34,21 +35,13 @@ _STDLIB_NAMES = """
 """
 GO_STDLIB_TOP_LEVEL: frozenset[str] = frozenset(_STDLIB_NAMES.split())
 
-GoReason = Literal["cgo", "own", "own-missing", "shadowed", "other-module", "stdlib", "declared", "none"]
-
-
-class GoTarget(NamedTuple):
-    to_path: str | None
-    resolution: str  # "resolved" | "unresolved" | "external" | "third_party"
-    confidence: str  # "high" | "low"
-    reason: GoReason
-
 
 class GoContext(NamedTuple):
     # Directories that directly hold a non-test Go file: Go's package directories.
     package_dirs: frozenset[str]
-    # Directory of each scanned go.mod to its GoMod, or None when unusable (G9).
-    modules: Mapping[str, GoMod | None]
+    # Directory of each scanned go.mod to its module path, or None when the
+    # go.mod is unusable (G9).
+    modules: Mapping[str, str | None]
     # Module paths of the usable scanned go.mod files, for rule 5.
     module_paths: frozenset[str]
     # The requires of each usable go.mod, by directory, as sets for rule 6.
@@ -59,17 +52,20 @@ def build_go_context(files: list[str], modules: dict[str, GoMod | None]) -> GoCo
     package_dirs = frozenset(
         posixpath.dirname(path) for path in files if detect_language(path) == "go" and not path.endswith("_test.go")
     )
-    usable = {directory: mod for directory, mod in modules.items() if mod is not None and mod.module}
-    # The repeated ``if mod.module`` below narrows the type for mypy only.
+    paths = {directory: mod.module if mod is not None and mod.module else None for directory, mod in modules.items()}
     return GoContext(
         package_dirs=package_dirs,
-        modules=dict(modules),
-        module_paths=frozenset(mod.module for mod in usable.values() if mod.module),
-        requires={directory: frozenset(mod.requires) for directory, mod in usable.items()},
+        modules=paths,
+        module_paths=frozenset(path for path in paths.values() if path is not None),
+        requires={
+            directory: frozenset(mod.requires)
+            for directory, mod in modules.items()
+            if mod is not None and paths[directory] is not None
+        },
     )
 
 
-def governing_module(from_path: str, context: GoContext) -> tuple[str, GoMod | None] | None:
+def governing_module(from_path: str, context: GoContext) -> tuple[str, str | None] | None:
     """The nearest scanned go.mod at or above ``from_path`` (G10).
 
     An unusable go.mod still ends the search: Go itself would stop there, so a
@@ -90,7 +86,7 @@ def _prefixes(specifier: str) -> list[str]:
     return ["/".join(elements[:count]) for count in range(len(elements), 0, -1)]
 
 
-def _resolve_own(elements: list[str], module_path: str, module_dir: str, context: GoContext) -> GoTarget:
+def _resolve_own(elements: list[str], module_path: str, module_dir: str, context: GoContext) -> EdgeTarget:
     """Rule 3: the specifier names ``module_path`` or the path ``elements`` below it.
 
     Rule 2 has already refused an empty, ``.`` or ``..`` element, so the target
@@ -99,20 +95,20 @@ def _resolve_own(elements: list[str], module_path: str, module_dir: str, context
     if module_path.split("/", 1)[0] in GO_STDLIB_TOP_LEVEL:
         # Go itself would take the standard library package, so the edge the
         # author meant cannot be told apart (AE8).
-        return GoTarget(None, "unresolved", "low", "shadowed")
+        return EdgeTarget(None, "unresolved", "low", "shadowed")
     target = posixpath.join(module_dir, *elements) if elements else module_dir
     directory = target
     while directory != module_dir:
         if directory in context.modules:
             # A nested go.mod makes the target part of another module (AE6).
-            return GoTarget(None, "unresolved", "low", "other-module")
+            return EdgeTarget(None, "unresolved", "low", "other-module")
         directory = posixpath.dirname(directory)
     if target in context.package_dirs:
-        return GoTarget(target or ".", "resolved", "high", "own")
-    return GoTarget(None, "unresolved", "high", "own-missing")
+        return EdgeTarget(target or ".", "resolved", "high", "own")
+    return EdgeTarget(None, "unresolved", "high", "own-missing")
 
 
-def resolve_go_import(from_path: str, specifier: str, context: GoContext) -> GoTarget:
+def resolve_go_import(from_path: str, specifier: str, context: GoContext) -> EdgeTarget:
     """Where the import ``specifier`` written in ``from_path`` leads.
 
     The rules apply in order and the first that decides wins:
@@ -131,26 +127,28 @@ def resolve_go_import(from_path: str, specifier: str, context: GoContext) -> GoT
 
     Prefixes are looked up in sets, so the cost depends on the length of the
     specifier and not on the number of modules.
+
+    The reason of each target is one of "cgo", "own", "own-missing",
+    "shadowed", "other-module", "stdlib", "declared" and "none".
     """
     if specifier == "C":
-        return GoTarget(None, "external", "high", "cgo")
+        return EdgeTarget(None, "external", "high", "cgo")
     if any(element in ("", ".", "..") for element in specifier.split("/")):
-        return GoTarget(None, "unresolved", "high", "none")
+        return EdgeTarget(None, "unresolved", "high", "none")
     governing = governing_module(from_path, context)
-    module_dir, module = governing if governing is not None else ("", None)
-    module_path = module.module if module is not None else None
+    module_dir, module_path = governing if governing is not None else ("", None)
     if module_path:
         if specifier == module_path:
             return _resolve_own([], module_path, module_dir, context)
         if specifier.startswith(module_path + "/"):
             return _resolve_own(specifier[len(module_path) + 1 :].split("/"), module_path, module_dir, context)
     if specifier.split("/", 1)[0] in GO_STDLIB_TOP_LEVEL:
-        return GoTarget(None, "external", "high", "stdlib")
+        return EdgeTarget(None, "external", "high", "stdlib")
     if module_path:
         prefixes = _prefixes(specifier)
         if any(prefix in context.module_paths for prefix in prefixes):
-            return GoTarget(None, "unresolved", "low", "other-module")
+            return EdgeTarget(None, "unresolved", "low", "other-module")
         requires = context.requires.get(module_dir, frozenset())
         if any(prefix in requires for prefix in prefixes):
-            return GoTarget(None, "third_party", "high", "declared")
-    return GoTarget(None, "unresolved", "high", "none")
+            return EdgeTarget(None, "third_party", "high", "declared")
+    return EdgeTarget(None, "unresolved", "high", "none")

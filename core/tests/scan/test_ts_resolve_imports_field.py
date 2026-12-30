@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import pytest
-from repomapper.scan.ts_resolve import build_context, resolve_specifier
+from repomapper.scan.ts_resolve import resolve_specifier
 
-from .ts_resolve_support import _resolve
+from .ts_resolve_support import _resolve, summarized_context
 
 # --- The package.json "imports" field -------------------------------------------
 
@@ -167,7 +167,7 @@ def test_imports_field_is_indexed_once_not_per_lookup():
     time growing with n squared."""
     imports = _CountingDict({f"#k{i}/*": "./x/*" for i in range(50)})
     imports.update({f"#e{i}": "./x.ts" for i in range(5000)})
-    context = build_context(["ui/a.ts", "ui/x.ts"], {"ui": {"imports": imports}})
+    context = summarized_context(["ui/a.ts", "ui/x.ts"], {"ui": {"imports": imports}})
     _CountingDict.reads = 0
     for i in range(2000):
         resolve_specifier("ui/a.ts", f"#e{i}", context)
@@ -176,7 +176,7 @@ def test_imports_field_is_indexed_once_not_per_lookup():
 
 
 def test_oversized_imports_field_is_flagged_for_a_warning():
-    context = build_context(["ui/a.ts"], {"ui": {"imports": {f"#p{i}/*": "./x/*" for i in range(101)}}})
+    context = summarized_context(["ui/a.ts"], {"ui": {"imports": {f"#p{i}/*": "./x/*" for i in range(101)}}})
     assert context.packages["ui"].oversized is True
 
 
@@ -186,12 +186,12 @@ def test_oversized_imports_field_is_flagged_for_a_warning():
 @pytest.mark.parametrize("nearest", [None, {"imports": {f"#k{i}": "./x.ts" for i in range(1001)}}])
 def test_hash_import_under_a_manifest_that_was_not_read_is_low_confidence(nearest):
     """L3: not reading the manifest says nothing about the import."""
-    context = build_context(["ui/a.ts", "ui/x.ts"], {"ui": nearest})
+    context = summarized_context(["ui/a.ts", "ui/x.ts"], {"ui": nearest})
     assert resolve_specifier("ui/a.ts", "#k1", context) == (None, "unresolved", "low", "")
 
 
 def test_more_keys_than_the_limit_is_oversized():
-    context = build_context(["ui/a.ts"], {"ui": {"imports": {f"#k{i}": "./x.ts" for i in range(1001)}}})
+    context = summarized_context(["ui/a.ts"], {"ui": {"imports": {f"#k{i}": "./x.ts" for i in range(1001)}}})
     assert context.packages["ui"].oversized is True
 
 
@@ -236,7 +236,7 @@ def test_imports_targets_made_of_stars_do_not_make_lookups_slow():
 
     imports = {"#*": {str(i): "*" * 150 for i in range(19)}}
     packages = {"ui": {"imports": imports}}
-    context = build_context(["ui/src/a.ts"], packages)
+    context = summarized_context(["ui/src/a.ts"], packages)
     specifier = "#" + "a" * 199
     start = time.perf_counter()
     for _ in range(5000):

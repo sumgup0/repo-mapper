@@ -17,6 +17,8 @@ import re
 from collections.abc import Mapping
 from typing import Any, NamedTuple
 
+from .edges import EdgeTarget
+
 # TypeScript's own order: a file beats a directory's index, and .ts beats .tsx
 # beats .d.ts.
 _EXTENSIONS = (".ts", ".tsx", ".d.ts")
@@ -135,20 +137,6 @@ class AliasTable(NamedTuple):
     source_root: str | None = None  # rootDir, from the repository root
 
 
-# Directory ("" for the repository root) -> its package.json, parsed or
-# summarized, or None when that file could not be read.
-Packages = Mapping[str, dict[str, Any] | PackageSummary | None]
-
-
-class Resolution(NamedTuple):
-    """Where a specifier leads, in the terms of ``import_edges[]``."""
-
-    to_path: str | None
-    resolution: str
-    confidence: str
-    reason: str = ""  # "workspace" or "alias" when R19 applies
-
-
 class ResolveContext(NamedTuple):
     files: frozenset[str]
     # Directory -> its PackageSummary, or None when its package.json could not
@@ -164,20 +152,20 @@ class ResolveContext(NamedTuple):
     script: bool = False
 
 
-_UNRESOLVED = Resolution(None, "unresolved", "high")
-_UNRESOLVED_ALIAS = Resolution(None, "unresolved", "low", "alias")
-_UNRESOLVED_WORKSPACE = Resolution(None, "unresolved", "low", "workspace")
+_UNRESOLVED = EdgeTarget(None, "unresolved", "high")
+_UNRESOLVED_ALIAS = EdgeTarget(None, "unresolved", "low", "alias")
+_UNRESOLVED_WORKSPACE = EdgeTarget(None, "unresolved", "low", "workspace")
 
 
-def summarize_package(data: dict[str, Any] | PackageSummary | None) -> PackageSummary | None:
+def summarize_package(data: dict[str, Any] | None) -> PackageSummary | None:
     """Keep only what resolution needs of one parsed ``package.json``.
 
     Call it as soon as each file is parsed: a hostile one can be 2 MB that
     parses into 50 MB, and identical copies cost nothing in git, so holding
     them all at once could exhaust memory (review, 2026-12-17).
     """
-    if data is None or isinstance(data, PackageSummary):
-        return data
+    if data is None:
+        return None
     declared = [names for key in ("dependencies", "devDependencies") if isinstance(names := data.get(key), dict)]
     table = _index_imports(data.get("imports"))
     return PackageSummary(
@@ -198,12 +186,13 @@ def summarize_package(data: dict[str, Any] | PackageSummary | None) -> PackageSu
 
 
 def build_context(
-    files: list[str], packages: Packages, aliases: Mapping[str, AliasTable] | None = None
+    files: list[str], packages: Mapping[str, PackageSummary | None], aliases: Mapping[str, AliasTable] | None = None
 ) -> ResolveContext:
-    """Prepare what every lookup in one scan shares. ``packages`` may hold
-    parsed ``package.json`` files or the output of ``summarize_package``;
-    ``aliases`` comes from ``tsconfig.load_alias_tables``."""
-    tables = {directory: summarize_package(data) for directory, data in packages.items()}
+    """Prepare what every lookup in one scan shares. ``packages`` maps each
+    directory ("" for the repository root) to the output of ``summarize_package``
+    for its ``package.json``, used as given; ``aliases`` comes from
+    ``tsconfig.load_alias_tables``."""
+    tables = dict(packages)
     names = frozenset(table.name for table in tables.values() if table is not None and table.name)
     declared = frozenset().union(*(table.declared for table in tables.values() if table is not None))
     owners: dict[str, list[str]] = {}
@@ -368,14 +357,14 @@ def _names_script(path: str, context: ResolveContext) -> bool:
     return any(path + extension in context.files for extension in _JAVASCRIPT)
 
 
-def _resolve_relative(from_path: str, specifier: str, context: ResolveContext) -> Resolution:
+def _resolve_relative(from_path: str, specifier: str, context: ResolveContext) -> EdgeTarget:
     """R11, R13. A miss is a finding about the repository, so it is confident."""
     path = _join(posixpath.dirname(from_path), specifier)
     names_directory = specifier.endswith(("/", "/.", "/..")) or specifier in (".", "..")
     if not names_directory:
         found = _find_exact(path, context) or _find_with_extension(path, context)
         if found:
-            return Resolution(found, "resolved", "high")
+            return EdgeTarget(found, "resolved", "high")
     if path in context.packages:
         package = context.packages[path]
         if context.script and package is not None:
@@ -388,16 +377,16 @@ def _resolve_relative(from_path: str, specifier: str, context: ResolveContext) -
         # node10 setting TypeScript takes the index, so neither is drawn.
         return _UNRESOLVED
     found = _find_index(path, context)
-    return Resolution(found, "resolved", "high") if found else _UNRESOLVED
+    return EdgeTarget(found, "resolved", "high") if found else _UNRESOLVED
 
 
-def _resolve_bare(specifier: str, context: ResolveContext, *, follow_workspace: bool = True) -> Resolution:
+def _resolve_bare(specifier: str, context: ResolveContext, *, follow_workspace: bool = True) -> EdgeTarget:
     """R12, R14, R19, R22. Say what kind of thing a package specifier names. Only
     one that names a workspace package is followed to a file, and not when
     ``follow_workspace`` is off."""
     scheme, colon, rest = specifier.partition(":")
     if colon and scheme in _RUNTIME_SCHEMES:
-        return Resolution(None, "external", "high")
+        return EdgeTarget(None, "external", "high")
     if colon and scheme == "npm":
         # npm:name@version names a registry package, judged like a bare one. A
         # scoped name starts with @, so the version is after the second @.
@@ -409,7 +398,7 @@ def _resolve_bare(specifier: str, context: ResolveContext, *, follow_workspace: 
         return _UNRESOLVED  # a registry package.json cannot declare
     package = "/".join(specifier.split("/", 2)[: 2 if specifier.startswith("@") else 1])
     if specifier.startswith("node:") or specifier in NODE_BUILTINS or specifier in NODE_BUILTIN_SUBPATHS:
-        return Resolution(None, "external", "high")
+        return EdgeTarget(None, "external", "high")
     # Before the dependency check: a workspace package is usually declared as a
     # dependency too, but it is this repository's own code.
     if package in context.names:
@@ -419,7 +408,7 @@ def _resolve_bare(specifier: str, context: ResolveContext, *, follow_workspace: 
         return _resolve_workspace(package, subpath, context)
     if not _PACKAGE_NAME_RE.fullmatch(package):
         return _UNRESOLVED_ALIAS
-    return Resolution(None, "third_party", "high") if package in context.declared else _UNRESOLVED
+    return EdgeTarget(None, "third_party", "high") if package in context.declared else _UNRESOLVED
 
 
 # What TypeScript compiles into a file with each extension, longest first.
@@ -453,7 +442,7 @@ def _find_source(owner: str, path: str, context: ResolveContext) -> str | None:
     return found.pop() if len(found) == 1 else None
 
 
-def _find_package_file(owner: str, relative: str, context: ResolveContext) -> Resolution:
+def _find_package_file(owner: str, relative: str, context: ResolveContext) -> EdgeTarget:
     """Find a file that a workspace package names as it is written, or the source of
     one that is build output. Anything less certain stays ``unresolved``/``low``
     with the ``workspace`` reason, so the run-level warning still counts it."""
@@ -462,9 +451,9 @@ def _find_package_file(owner: str, relative: str, context: ResolveContext) -> Re
     path = _join(owner, relative)
     found = _find_exact(path, context)
     if found:
-        return Resolution(found, "resolved", "high")
+        return EdgeTarget(found, "resolved", "high")
     found = _find_source(owner, path, context)
-    return Resolution(found, "resolved", "low") if found else _UNRESOLVED_WORKSPACE
+    return EdgeTarget(found, "resolved", "low") if found else _UNRESOLVED_WORKSPACE
 
 
 def _stays_in_package(relative: str) -> bool:
@@ -472,7 +461,7 @@ def _stays_in_package(relative: str) -> bool:
     return {"", ".", "..", "node_modules"}.isdisjoint(relative.split("/"))
 
 
-def _resolve_workspace(name: str, subpath: str | None, context: ResolveContext) -> Resolution:
+def _resolve_workspace(name: str, subpath: str | None, context: ResolveContext) -> EdgeTarget:
     """Follow the name of a workspace package to its entry (R14), or a path below
     the name to a file of the package (R22)."""
     owners = context.owners.get(name, ())
@@ -492,10 +481,10 @@ def _resolve_workspace(name: str, subpath: str | None, context: ResolveContext) 
     # Node loads x.js for a subpath x where TypeScript reads x/index.ts, so with
     # both there nothing is drawn.
     found, followed = _find_target(owner, subpath, "", context)
-    return Resolution(found, "resolved", "low") if found and followed else _UNRESOLVED_WORKSPACE
+    return EdgeTarget(found, "resolved", "low") if found and followed else _UNRESOLVED_WORKSPACE
 
 
-def _find_entry(owner: str, entry: PackageEntry | None, context: ResolveContext) -> Resolution:
+def _find_entry(owner: str, entry: PackageEntry | None, context: ResolveContext) -> EdgeTarget:
     """Find the file an entry names. Node and TypeScript take a target of
     ``exports`` as it is written, and TypeScript searches from the other fields."""
     if entry is None:
@@ -514,7 +503,7 @@ def _find_entry(owner: str, entry: PackageEntry | None, context: ResolveContext)
     result = _find_package_file(owner, relative, context)
     if result.to_path is None and entry.field != "exports" and _stays_in_package(relative):
         found = _find_by_search(_join(owner, relative), context)
-        result = Resolution(found, "resolved", "low") if found else result
+        result = EdgeTarget(found, "resolved", "low") if found else result
     if result.to_path is None or _comes_second(owner, entry, result.to_path, context):
         return _UNRESOLVED_WORKSPACE
     return result._replace(confidence="low") if entry.field == "module" else result
@@ -580,7 +569,7 @@ def _import_targets(entry: Any) -> list[str]:
     return targets
 
 
-def _resolve_import_target(target: str, package_dir: str, context: ResolveContext) -> Resolution:
+def _resolve_import_target(target: str, package_dir: str, context: ResolveContext) -> EdgeTarget:
     if target.startswith("#"):
         return _UNRESOLVED  # Node does not follow one entry to another
     if target.startswith(".") and not target.startswith("./"):
@@ -593,17 +582,17 @@ def _resolve_import_target(target: str, package_dir: str, context: ResolveContex
     path = _join(package_dir, target)
     found = _find_exact(path, context)
     if found:
-        return Resolution(found, "resolved", "high")
+        return EdgeTarget(found, "resolved", "high")
     # Node would stop here. Bundlers go on to search, so the target is likely
     # but not certain. They take a script before the directory, and it is not
     # followed here.
     found = _find_with_extension(path, context)
     if found is None and not _names_script(path, context):
         found = _find_index(path, context)
-    return Resolution(found, "resolved", "low") if found else _UNRESOLVED
+    return EdgeTarget(found, "resolved", "low") if found else _UNRESOLVED
 
 
-def _resolve_package_import(from_path: str, specifier: str, context: ResolveContext) -> Resolution:
+def _resolve_package_import(from_path: str, specifier: str, context: ResolveContext) -> EdgeTarget:
     """R18. Resolve ``#name`` through the nearest ``package.json``, as Node does."""
     directory = posixpath.dirname(from_path)
     while directory and directory not in context.packages:
@@ -611,7 +600,7 @@ def _resolve_package_import(from_path: str, specifier: str, context: ResolveCont
     package = context.packages.get(directory)
     if directory in context.packages and (package is None or package.oversized):
         # The manifest was not read, so whether it defines this name is unknown.
-        return Resolution(None, "unresolved", "low")
+        return EdgeTarget(None, "unresolved", "low")
     table = package.imports if package is not None else None
     if table is None:
         return _UNRESOLVED
@@ -621,7 +610,7 @@ def _resolve_package_import(from_path: str, specifier: str, context: ResolveCont
         return results.pop()
     paths = {result.to_path for result in results}
     if len(paths) == 1 and None not in paths:
-        return Resolution(paths.pop(), "resolved", "low")  # same file, not equally sure
+        return EdgeTarget(paths.pop(), "resolved", "low")  # same file, not equally sure
     if any(_names_workspace_package(target, context) for target in targets):
         return _UNRESOLVED_WORKSPACE  # a limit of this scan, not a finding about the repository
     return _UNRESOLVED
@@ -704,7 +693,7 @@ def _find_by_directory(directory: str, entry: PackageEntry | None, context: Reso
     return found or _find_entry(directory, entry, context).to_path  # build output has a source (R21)
 
 
-def _resolve_alias(from_path: str, specifier: str, otherwise: Resolution, context: ResolveContext) -> Resolution:
+def _resolve_alias(from_path: str, specifier: str, otherwise: EdgeTarget, context: ResolveContext) -> EdgeTarget:
     """R15. Follow the alias rule of the nearest ``tsconfig.json`` that matches, or
     its ``baseUrl`` when none does. ``otherwise`` is what the specifier is without
     them. It stays the answer when they lead nowhere, except that a rule made for
@@ -748,12 +737,12 @@ def _resolve_alias(from_path: str, specifier: str, otherwise: Resolution, contex
         # that was not scanned, so which file is meant is not known.
         return _UNRESOLVED_ALIAS
     if found:
-        return Resolution(found[0], "resolved", "low")
+        return EdgeTarget(found[0], "resolved", "low")
     particular = rule is not None and rule.particular
     return _UNRESOLVED_ALIAS if particular and otherwise == _UNRESOLVED else otherwise
 
 
-def resolve_specifier(from_path: str, specifier: str, context: ResolveContext) -> Resolution:
+def resolve_specifier(from_path: str, specifier: str, context: ResolveContext) -> EdgeTarget:
     """Resolve one specifier, exactly as written in ``from_path``."""
     if specifier in (".", "..") or specifier.startswith(("./", "../")):
         return _resolve_relative(from_path, specifier, context)

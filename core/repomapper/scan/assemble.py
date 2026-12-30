@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Any, Union
 
 from .cargo import find_cargo_packages, read_manifests
+from .edges import DIRECTORY_TARGET_LANGUAGES, scope_warnings
 from .entrypoints import find_entrypoints
 from .imports_go import scan_go
 from .imports_py import build_module_map, extract_edges
@@ -153,6 +154,19 @@ def _module_name_for(relpath: str) -> str:
     if len(parts) == 1:
         return "."  # repo-root file, no containing directory
     return parts[0]
+
+
+def _target_module(edge: dict[str, Any]) -> str:
+    """The module bucket a full-shaped edge leads into, ``"(external)"`` when it leads nowhere in the scan."""
+    to_path: str | None = edge["to_path"]
+    if to_path is None:
+        return "(external)"
+    if edge["lang"] in DIRECTORY_TARGET_LANGUAGES:
+        # The target is a package directory, not a file (G22): "store" is the
+        # module "store", where _module_name_for would read it as a file at
+        # the root. The root package is ".", which this also keeps.
+        return to_path.split("/", 1)[0]
+    return _module_name_for(to_path)
 
 
 def _build_modules(files: list[str]) -> list[dict[str, Any]]:
@@ -313,6 +327,7 @@ def build_detail(
     warnings = _collapse_repeated_warnings(
         [
             *inventory_warnings,
+            *scope_warnings(files),
             *manifest_warnings,
             *edge_warnings,
             *ts_warnings,
@@ -523,19 +538,9 @@ def _collapse_edges_to_module_counts(detail: dict[str, Any]) -> dict[str, Any]:
     under the synthetic target module ``"(external)"`` -- still counted,
     never silently dropped.
     """
-    counts: dict[tuple, int] = {}
+    counts: dict[tuple[str, str], int] = {}
     for edge in detail["import_edges"]:
-        from_module = _module_name_for(edge["from_path"])
-        if edge["to_path"] is None:
-            to_module = "(external)"
-        elif edge["lang"] == "go":
-            # A Go to_path is a package directory, not a file (G22): "store" is
-            # the module "store", where _module_name_for would read it as a file
-            # at the root. The root package is ".", which this also keeps.
-            to_module = edge["to_path"].split("/", 1)[0]
-        else:
-            to_module = _module_name_for(edge["to_path"])
-        key = (from_module, to_module)
+        key = (_module_name_for(edge["from_path"]), _target_module(edge))
         counts[key] = counts.get(key, 0) + 1
     collapsed = [
         {"from_module": from_module, "to_module": to_module, "count": counts[(from_module, to_module)]}
